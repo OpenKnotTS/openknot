@@ -9,19 +9,29 @@ import {
   PostCommitError,
   publisher,
   unitOfWork,
+  upserted,
   writer,
 } from "../src/index.ts";
 import type {} from "../src/wire.ts";
 import { recording } from "./fixtures/unit-of-work.ts";
-import { error, failure, reader, success } from "@openknot-ts/behavior";
-import type { Definition, ValueOverride } from "@openknot-ts/wire";
-import { composeModule, defineApplication, optional, override, plug, runApplication, unit } from "@openknot-ts/wire";
+import { deleted, error, failure, model, reader, success } from "@openknot-ts/behavior";
+import type { Decoration, Definition, ValueOverride } from "@openknot-ts/wire";
+import {
+  composeModule,
+  decorate,
+  defineApplication,
+  optional,
+  override,
+  plug,
+  runApplication,
+  unit,
+} from "@openknot-ts/wire";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
 // One test per execution contract, over every consumer of a port and every way a port can be bound or required.
 
-function start(definitions: readonly Definition[], overrides: readonly ValueOverride[] = []) {
+function start(definitions: readonly (Definition | Decoration)[], overrides: readonly ValueOverride[] = []) {
   return runApplication(
     defineApplication({ modules: [composeModule({ providers: definitions.map((source) => ({ source })) })] }),
     { overrides, stopOn: [] },
@@ -220,6 +230,176 @@ test("another execution's classified failure from a port is this execution's int
       } finally {
         await app.stop();
       }
+    }
+  }
+});
+
+test("model writer methods do not start after their caller is cancelled", async () => {
+  const Item = model<{ id: string }>()({});
+  const items = writer(Item);
+  for (const method of ["upsert", "upsertAll", "delete", "deleteAll"] as const) {
+    const calls: string[] = [];
+    const cancelled = new AbortController();
+    const input = { id: "one" };
+    const implementation = {
+      upsert: async (state: typeof input) => (calls.push("upsert"), upserted(state)),
+      upsertAll: async (states: readonly (typeof input)[]) => (calls.push("upsertAll"), states.map(upserted)),
+      delete: async (state: typeof input) => (calls.push("delete"), deleted(state)),
+      deleteAll: async (states: readonly (typeof input)[]) => (calls.push("deleteAll"), states.map(deleted)),
+    };
+    const work = command({
+      requirements: { items },
+      run: async (_, ctx) => {
+        cancelled.abort();
+        switch (method) {
+          case "upsert":
+            await ctx.items.upsert(input);
+            break;
+          case "upsertAll":
+            await ctx.items.upsertAll([input]);
+            break;
+          case "delete":
+            await ctx.items.delete(input);
+            break;
+          case "deleteAll":
+            await ctx.items.deleteAll([input]);
+            break;
+        }
+        return success();
+      },
+    });
+    const app = await start([work, plug({ port: items, bind: () => implementation })]);
+    try {
+      const result = await app.withScope((scope) => scope.resolve(work)(undefined, { signal: cancelled.signal }));
+      assert.ok(result.isError && result.error.type === "InputCancelledError", method);
+      assert.deepEqual(calls, [], method);
+    } finally {
+      await app.stop();
+    }
+  }
+});
+
+test("a writer override remains the exact resolved value and an absent optional port remains absent", async () => {
+  const save = writer<(value: string) => string>();
+  const find = reader<() => string>();
+  const replacement = (value: string) => value;
+  const consumer = unit({
+    lifetime: "scoped",
+    requirements: { save, find: optional(find) },
+    factory: (values) => values,
+  });
+  const app = await start([consumer], [override(save, replacement)]);
+  try {
+    await app.withScope((scope) => {
+      assert.equal(scope.resolve(save), replacement);
+      assert.equal(scope.resolve(consumer).save, replacement);
+      assert.equal(scope.resolve(consumer).find, undefined);
+    });
+  } finally {
+    await app.stop();
+  }
+});
+
+test("known boundary difference: a decorator swallowing a write failure rolls back a plug but not a native unit", async () => {
+  // The unit case contradicts the write-failure rollback guarantee in README.md (Unit of Work).
+  for (const binding of ["plug", "unit"] as const) {
+    const outcomes: string[] = [];
+    const failure = new Error("storage failed");
+    const save = writer<() => Promise<void>>();
+    const database = unitOfWork();
+    const source = async () => {
+      throw failure;
+    };
+    const decorateSave = decorate(save, {
+      wrap: (inner) => async () => {
+        try {
+          await inner();
+        } catch {
+          /* handled */
+        }
+      },
+    });
+    const work = command({
+      unitOfWork: database,
+      requirements: { save },
+      run: async (_, ctx) => {
+        await ctx.save();
+        return success();
+      },
+    });
+    const app = await start([
+      work,
+      decorateSave,
+      plug({ port: database, bind: () => recording(outcomes) }),
+      binding === "plug"
+        ? plug({ port: save, bind: () => source })
+        : unit({ provides: save, lifetime: "scoped", factory: () => source }),
+    ]);
+    try {
+      const result = await app.withScope((scope) => scope.resolve(work)());
+      assert.equal(result.isError, binding === "plug", binding);
+      assert.deepEqual(outcomes, binding === "plug" ? ["rollback"] : ["commit"], binding);
+    } finally {
+      await app.stop();
+    }
+  }
+});
+
+test("unawaited decorated writes finish their decorator before commit, and late failures roll back", async () => {
+  for (const shouldFail of [false, true]) {
+    const events: string[] = [];
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const fault = new Error("after write");
+    const save = writer<() => Promise<void>>();
+    const database = unitOfWork();
+    const decorated = decorate(save, {
+      wrap: (inner) => async () => {
+        await inner();
+        events.push("decorator entered");
+        entered.resolve();
+        await release.promise;
+        events.push("decorator finished");
+        if (shouldFail) {
+          throw fault;
+        }
+      },
+    });
+    const work = command({
+      unitOfWork: database,
+      requirements: { save },
+      run: (_, ctx) => {
+        void ctx.save();
+        return success();
+      },
+    });
+    const app = await start([
+      work,
+      decorated,
+      plug({ port: database, bind: () => recording(events) }),
+      plug({
+        port: save,
+        bind: () => async () => {
+          events.push("plug");
+        },
+      }),
+    ]);
+    try {
+      const result = app.withScope((scope) => scope.resolve(work)());
+      await entered.promise;
+      assert.deepEqual(events, ["plug", "decorator entered"]);
+      release.resolve();
+      const completed = await result;
+      assert.equal(completed.isError, shouldFail);
+      assert.deepEqual(
+        events,
+        shouldFail
+          ? ["plug", "decorator entered", "decorator finished", "rollback"]
+          : ["plug", "decorator entered", "decorator finished", "commit"],
+      );
+    } finally {
+      release.resolve();
+      await app.stop();
     }
   }
 });

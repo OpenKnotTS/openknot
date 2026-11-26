@@ -1,5 +1,5 @@
 import { integration } from "./internal/integration.ts";
-import { DefinitionIntegrationMarker } from "@openknot-ts/wire/internal/marker";
+import { DefinitionIntegrationMarker, define } from "@openknot-ts/wire/internal/marker";
 
 const CapabilityMarker: unique symbol = Symbol.for("@openknot-ts/behavior/capability");
 declare const CapabilityTypes: unique symbol;
@@ -29,10 +29,8 @@ export function capability<Fields extends object>() {
     if (!options.name || new Set(options.fields).size !== options.fields.length) {
       throw new TypeError("Invalid capability definition.");
     }
-    return Object.freeze({
-      [CapabilityMarker]: true as const,
+    return define(CapabilityMarker, "capability", {
       [DefinitionIntegrationMarker]: integration(),
-      kind: "capability" as const,
       name: options.name,
       fields: Object.freeze([...options.fields]),
     });

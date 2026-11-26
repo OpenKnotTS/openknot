@@ -147,20 +147,20 @@ test("standalone contracts delegate to native operations and return the exact na
 });
 
 test("native implementation methods keep their object as this after binding", async () => {
-  const native = () => ({
-    calls: [] as string[],
+  class Native {
+    calls: string[] = [];
     publish(): void {
       this.calls.push("publish");
-    },
+    }
     subscribe(): AsyncIterable<never> {
       this.calls.push("subscribe");
       return empty();
-    },
-  });
+    }
+  }
   const changes = topic<"roles", number>()({}),
     logs = broadcast<string>()({});
-  const roles = native(),
-    messages = native();
+  const roles = new Native(),
+    messages = new Native();
   const app = await runApplication(
     defineApplication({
       modules: [

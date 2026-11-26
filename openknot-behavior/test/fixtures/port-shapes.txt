@@ -1,0 +1,74 @@
+reader frozen=true {kind:E--="reader" [behavior/reader]:E--=true [wire/definition-integration]:E--=object [wire/bind-port]:E--=function}
+reader integration {name:E--="@openknot-ts/behavior" references:E--=object load:E--=function} frozen=true references=[] frozen=true adapter=@openknot-ts/behavior
+capability frozen=true {kind:E--="capability" name:E--="stamp" fields:E--=object [behavior/capability]:E--=true [wire/definition-integration]:E--=object}
+capability integration {name:E--="@openknot-ts/behavior" references:E--=object load:E--=function} frozen=true references=[] frozen=true adapter=@openknot-ts/behavior
+readerComposition frozen=true {kind:E--="reader-composition" members:E--=object [wire/definition-integration]:E--=object [wire/group]:E--=true [behavior/reader-composition]:E--=true}
+readerComposition integration {name:E--="@openknot-ts/behavior" references:E--=object load:E--=function} frozen=true references=[reader,reader2] frozen=true adapter=@openknot-ts/behavior
+readerBinding frozen=true {reader:E--=object implementation:E--=function [behavior/implementation-binding]:E--=true [behavior/reader-binding]:E--=true [wire/definition-integration]:E--=object}
+readerBinding integration {name:E--="@openknot-ts/behavior" references:E--=object load:E--=function} frozen=true references=[reader] frozen=true adapter=@openknot-ts/behavior
+capability fields frozen=true {0:E--="revision" length:---=number}
+readerComposition members frozen=true {a:E--=object b:E--=object}
+readerBinding implementation same=true
+bindPort own=true length=1
+reader bind(undefined) -> TypeError: A reader's implementation must be a function.
+reader bind(null) -> TypeError: A reader's implementation must be a function.
+reader bind(number) -> TypeError: A reader's implementation must be a function.
+reader bind(string) -> TypeError: A reader's implementation must be a function.
+reader bind(function) -> ok
+reader bind(object) -> TypeError: A reader's implementation must be a function.
+reader bind(array) -> TypeError: A reader's implementation must be a function.
+reader bind(methods) -> TypeError: A reader's implementation must be a function.
+reader bind(prototype methods) -> TypeError: A reader's implementation must be a function.
+reader detached -> ok
+reader other receiver -> ok | ok
+declare -> TypeError: Invalid capability definition.
+declare -> TypeError: Invalid capability definition.
+declare -> TypeError: reader.compose() requires a non-empty named object of readers.
+declare -> TypeError: Duplicate reader in reader.compose().
+predicates isReader isReaderBinding isReaderComposition isCapability isImplementationBinding copy isReader copy isReaderBinding copy isReaderComposition copy isCapability
+reader                           1 0 0 0 0 1 0 0 0
+readerBinding                    0 1 0 0 1 0 1 0 0
+readerComposition                0 0 1 0 0 0 0 1 0
+capability                       0 0 0 1 0 0 0 0 1
+undefined                        0 0 0 0 0 0 0 0 0
+null                             0 0 0 0 0 0 0 0 0
+number                           0 0 0 0 0 0 0 0 0
+function                         0 0 0 0 0 0 0 0 0
+{}                               0 0 0 0 0 0 0 0 0
+proxy reader                     1 0 0 0 0 1 0 0 0
+proxy readerBinding              0 1 0 0 1 0 1 0 0
+proxy readerComposition          0 0 1 0 0 0 0 1 0
+proxy capability                 0 0 0 1 0 0 0 0 1
+greedy proxy                     1 0 1 1 0 1 0 1 1
+copy reader                      1 0 0 0 0 1 0 0 0
+copy readerBinding               0 1 0 0 1 0 1 0 0
+copy readerComposition           0 0 1 0 0 0 0 1 0
+copy capability                  0 0 0 1 0 0 0 0 1
+without binding marker           0 0 0 0 1 0 0 0 0
+without implementation marker    0 0 0 0 0 0 0 0 0
+without implementation           0 0 0 0 0 0 0 0 0
+implementation object            0 0 0 0 0 0 0 0 0
+reference 1                      0 0 0 0 1 0 0 0 0
+reference group                  0 0 0 0 1 0 0 0 0
+reference capability             0 0 0 0 1 0 0 0 0
+without reference                0 0 0 0 1 0 0 0 0
+implementation methods           0 0 0 0 0 0 0 0 0
+implementation null              0 0 0 0 0 0 0 0 0
+proxy hiding reader              0 !TypeError 0 0 1 0 !TypeError 0 0
+proxy hiding implementation      0 !TypeError 0 0 !TypeError 0 !TypeError 0 0
+operations of the reader predicates on a binding that logs what is asked of it and of its parts
+readerBinding isReaderBinding => 1: get [behavior/implementation-binding], has implementation, get implementation, get [behavior/reader-binding], has reader, get reader, reader.get [behavior/reader]
+reader isReaderBinding => 0: get [behavior/implementation-binding]
+readerBinding isImplementationBinding => 1: get [behavior/implementation-binding], has implementation, get implementation
+reader isImplementationBinding => 0: get [behavior/implementation-binding]
+readerBinding isReader => 0: get [behavior/reader]
+reader isReader => 1: get [behavior/reader]
+readerBinding isReaderComposition => 0: get [behavior/reader-composition]
+reader isReaderComposition => 0: get [behavior/reader-composition]
+readerBinding isCapability => 0: has [behavior/capability]
+reader isCapability => 0: has [behavior/capability]
+operations of the reader [BindPort] on an implementation that logs what is asked of it
+reader bind(function) => ok kept=given: nothing
+reader bind(methods) => TypeError: A reader's implementation must be a function.: nothing
+reader bind(prototype methods) => TypeError: A reader's implementation must be a function.: nothing
+reader bind(empty) => TypeError: A reader's implementation must be a function.: nothing

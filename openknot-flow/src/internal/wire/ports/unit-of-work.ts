@@ -1,9 +1,16 @@
-import type { HookDefinition, ResolvedHook } from "../../hook.ts";
-import type { UnitOfWorkDefinition, UnitOfWorkImplementation, UowHooks } from "../../unit-of-work.ts";
-import { defaultUnitOfWork, isUnitOfWork } from "../../unit-of-work.ts";
-import type { RuntimeUnitOfWork } from "../uow-runtime.ts";
-import type { FamilyAdapter } from "./shared.ts";
-import { lifetime } from "./shared.ts";
+import type { HookDefinition, ResolvedHook } from "../../../hook.ts";
+import { outputKinds } from "../../../output.ts";
+import type {
+  UnitOfWorkBinding,
+  UnitOfWorkDefinition,
+  UnitOfWorkImplementation,
+  UowHooks,
+} from "../../../unit-of-work.ts";
+import { defaultUnitOfWork } from "../../../unit-of-work.ts";
+import type { RuntimeUnitOfWork } from "../../uow-runtime.ts";
+import type { PortKind } from "../output-plug.ts";
+import { fromBinding } from "../output-plug.ts";
+import { lifetime } from "../shared.ts";
 import type { Definition } from "@openknot-ts/wire";
 import { unit } from "@openknot-ts/wire";
 
@@ -14,11 +21,11 @@ function hookEntries(port: UnitOfWorkDefinition) {
   return entries.flatMap(([phase, hooks]) => hooks.map((hook, index) => ({ phase, hook, key: `__${phase}${index}` })));
 }
 
-export function hookRequirements(port: UnitOfWorkDefinition): Readonly<Record<string, Definition>> {
+function hookRequirements(port: UnitOfWorkDefinition): Readonly<Record<string, Definition>> {
   return Object.fromEntries(hookEntries(port).map(({ key, hook }) => [key, hook]));
 }
 
-export function resolvedUnitOfWork(
+function resolvedUnitOfWork(
   port: UnitOfWorkDefinition,
   implementation: UnitOfWorkImplementation,
   values: Readonly<Record<string, unknown>>,
@@ -33,13 +40,14 @@ export function resolvedUnitOfWork(
   return Object.freeze({ kind: "unit-of-work", reference: port, implementation, hooks: Object.freeze(hooks) });
 }
 
-/** Only the default UoW has logical staging as its own default. */
-export const adaptUnitOfWork: FamilyAdapter = (definition) => {
-  if (isUnitOfWork(definition)) {
-    return {
+export function unitOfWorkPort(): PortKind<UnitOfWorkDefinition, UnitOfWorkBinding> {
+  const kind = outputKinds.unitOfWork;
+  return {
+    ...kind,
+    // Only the default Unit of Work has logical staging of its own; any other is a contract to bind.
+    contract: (definition) => ({
       reference: definition,
       pure: true,
-      // Only the default Unit of Work has logical staging of its own; any other is a contract to bind.
       provider:
         definition === defaultUnitOfWork
           ? unit({
@@ -48,7 +56,13 @@ export const adaptUnitOfWork: FamilyAdapter = (definition) => {
               factory: (values) => resolvedUnitOfWork(definition, logicalTransaction, values),
             })
           : unit.contract({ lifetime }),
-    };
-  }
-  return undefined;
-};
+    }),
+    needs: (members) => ({
+      references: members.flatMap((member) => Object.values(member.hooks).flat()),
+      requirements: {},
+    }),
+    provide: fromBinding(kind, hookRequirements, (binding, values) =>
+      resolvedUnitOfWork(binding.unitOfWork, binding.implementation, values),
+    ),
+  };
+}

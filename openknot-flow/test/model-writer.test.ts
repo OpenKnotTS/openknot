@@ -34,28 +34,27 @@ const stampImplementation = unit({ provides: stamp, factory: () => ({ value: 1 }
 const data = { id: "a", entity: "item" as const, revision: 1 };
 
 test("model writer methods reach the plug and journal", async () => {
-  const calls: string[] = [];
-  const storage = plug({
-    port: items,
-    bind: () => ({
-      upsert: async (s) => {
-        calls.push("upsert");
-        return upserted({ ...s, revision: 1 });
-      },
-      upsertAll: async (ss) => {
-        calls.push("upsertAll");
-        return ss.map((s) => upserted({ ...s, revision: 1 }));
-      },
-      delete: async (s) => {
-        calls.push("delete");
-        return deleted(s);
-      },
-      deleteAll: async (ss) => {
-        calls.push("deleteAll");
-        return ss.map(deleted);
-      },
-    }),
-  });
+  class Storage {
+    calls: string[] = [];
+    async upsert(state: DraftOf<typeof Item>) {
+      this.calls.push("upsert");
+      return upserted({ ...state, revision: 1 });
+    }
+    async upsertAll(states: readonly DraftOf<typeof Item>[]) {
+      this.calls.push("upsertAll");
+      return states.map((state) => upserted({ ...state, revision: 1 }));
+    }
+    async delete(state: typeof data) {
+      this.calls.push("delete");
+      return deleted(state);
+    }
+    async deleteAll(states: readonly (typeof data)[]) {
+      this.calls.push("deleteAll");
+      return states.map(deleted);
+    }
+  }
+  const implementation = new Storage();
+  const storage = plug({ port: items, bind: () => implementation });
   const change = command({
     requirements: { items },
     run: async (_, ctx) => {
@@ -80,7 +79,7 @@ test("model writer methods reach the plug and journal", async () => {
       return scope.resolve(change)();
     });
     assert.ok(!result.isError);
-    assert.deepEqual(calls, ["upsert", "upsertAll", "delete", "deleteAll"]);
+    assert.deepEqual(implementation.calls, ["upsert", "upsertAll", "delete", "deleteAll"]);
     assert.deepEqual(changes, ["a:delete", "b:delete"]);
   } finally {
     await app.stop();

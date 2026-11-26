@@ -1,11 +1,13 @@
 import { InputCancelledError } from "../errors.ts";
 import type { GuardDefinition, GuardExecutionOptions, Guards } from "../guard.ts";
 import { GuardRun, guardInputReader } from "../guard.ts";
+import type { HookDefinition, HookExecutionContext } from "../hook.ts";
+import { HookRun } from "../hook.ts";
 import type { CheckSignals } from "./cancellation.ts";
 import { checkSignals } from "./cancellation.ts";
 import type { ExecutionEnvironment } from "./execution-runtime.ts";
-import { executionError, inheritPlugFailure, requireGuardOutcome } from "./safety.ts";
-import type { Failure, Outcome } from "@openknot-ts/behavior";
+import { executionError, inheritPlugFailure, requireGuardOutcome, requireVoidOutcome } from "./safety.ts";
+import type { Outcome } from "@openknot-ts/behavior";
 import { failure, success } from "@openknot-ts/behavior";
 import { protectAsync } from "@openknot-ts/behavior/internal/safety";
 
@@ -42,63 +44,49 @@ export function guardAdmission(guards: Guards): (request: object) => GuardCheck 
   };
 }
 
-/**
- * The signals a guard or hook runs under, or the internal failure of a caller's signal that is none: the check
- * returns an Outcome, so what it cannot even start with is its failure, not a rejection.
- */
-export function protectedSignals(
-  ambient: AbortSignal | undefined,
-  supplied: AbortSignal | undefined,
-  fallback: AbortSignal | undefined,
-): CheckSignals | Failure<Error> {
-  try {
-    return checkSignals(ambient, supplied, fallback);
-  } catch (error) {
-    return failure(executionError(error, undefined));
-  }
-}
+type CheckPolicy<Context> = {
+  readonly kind: "guard" | "hook";
+  readonly reference: object;
+  readonly signal: (context: Context) => AbortSignal | undefined;
+  readonly actor: (context: Context) => HookExecutionContext["actor"];
+  readonly run: (
+    input: unknown,
+    context: Context,
+    signal: AbortSignal,
+    visible: AbortSignal,
+  ) => Outcome<void, Error> | PromiseLike<Outcome<void, Error>>;
+  readonly require: (value: Outcome<void, Error>) => void;
+};
 
-/** Captures resolved dependencies, while every invocation receives its own signal. */
-export function createGuardExecutor(
-  definition: GuardDefinition,
-  dependencies: object,
-  environment?: ExecutionEnvironment,
-): RuntimeGuard {
+/** Both checks follow their caller's execution and finish the lifetime they own. */
+function createCheckExecutor<Context>(policy: CheckPolicy<Context>, environment?: ExecutionEnvironment) {
   const uow = environment?.uow;
-  return async (input, options = {}) => {
-    // The check's port calls follow `signal`; see `checkSignals`.
+  return async (input: unknown, context: Context): Promise<Outcome<void, Error>> => {
     const ambient = uow?.executionSignal;
-    const signals = protectedSignals(ambient, options.signal, environment?.signal);
-
-    if ("isError" in signals) {
-      return signals;
+    const supplied = policy.signal(context);
+    const fallback = environment?.signal;
+    // A caller's invalid signal is a failed check, not a rejected promise.
+    let signals: CheckSignals;
+    try {
+      signals = checkSignals(ambient, supplied, fallback);
+    } catch (error) {
+      return failure(executionError(error, undefined));
     }
-
     const { lifetime, signal, visible } = signals;
     try {
-      const execute = async () =>
+      const execute = () =>
         protectAsync(
-          async () => {
-            if (signal.aborted) {
-              return failure(InputCancelledError(signal.reason));
-            }
-            const ctx = Object.freeze({
-              ...dependencies,
-              signal: visible,
-              actor: environment?.execution.actor,
-            });
-            return await definition[GuardRun](input as never, ctx as never);
-          },
+          () => policy.run(input, context, signal, visible),
           (error) => executionError(error, signal),
-          requireGuardOutcome,
+          policy.require,
         );
       const run =
         uow === undefined
           ? execute
-          : () =>
-              uow.withExecution({ signal, actor: environment?.execution.actor, propagation: uow.propagation }, execute);
-      const result = await (environment?.trace({ kind: "guard", reference: definition }, run, signal) ?? run());
-      // A check under a signal of its own fails with what its plug threw; its caller sees that same failure.
+          : () => uow.withExecution({ signal, actor: policy.actor(context), propagation: uow.propagation }, execute);
+      const result = await (environment?.trace({ kind: policy.kind, reference: policy.reference }, run, signal) ??
+        run());
+      // A check under a signal of its own passes its plug's failure to the caller's execution.
       if (result.isError) {
         inheritPlugFailure(result.error, signal, ambient);
       }
@@ -107,4 +95,53 @@ export function createGuardExecutor(
       lifetime?.end();
     }
   };
+}
+
+/** Captures resolved dependencies, while every guard invocation receives its own signal. */
+export function createGuardExecutor(
+  definition: GuardDefinition,
+  dependencies: object,
+  environment?: ExecutionEnvironment,
+): RuntimeGuard {
+  const execute = createCheckExecutor<GuardExecutionOptions>(
+    {
+      kind: "guard",
+      reference: definition,
+      signal: (options) => options.signal,
+      actor: () => environment?.execution.actor,
+      run: async (input, _options, signal, visible) => {
+        if (signal.aborted) {
+          return failure(InputCancelledError(signal.reason));
+        }
+        return await definition[GuardRun](
+          input as never,
+          Object.freeze({ ...dependencies, signal: visible, actor: environment?.execution.actor }) as never,
+        );
+      },
+      require: requireGuardOutcome,
+    },
+    environment,
+  );
+  return async (input, options = {}) => execute(input, options);
+}
+
+/** Hooks use the caller's context, even when its signal is already aborted. */
+export function createHookExecutor(
+  definition: HookDefinition,
+  dependencies: object,
+  environment: ExecutionEnvironment,
+) {
+  const execute = createCheckExecutor<HookExecutionContext>(
+    {
+      kind: "hook",
+      reference: definition,
+      signal: (context) => context.signal,
+      actor: (context) => context.actor,
+      run: (input, context, _signal, visible) =>
+        definition[HookRun](input as never, Object.freeze({ ...dependencies, ...context, signal: visible }) as never),
+      require: (result) => requireVoidOutcome(result, "Hook run() must return a void Outcome"),
+    },
+    environment,
+  );
+  return async (input: unknown, context: HookExecutionContext) => execute(input, context);
 }

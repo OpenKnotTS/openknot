@@ -7,6 +7,7 @@ import type { Topic } from "./topic.ts";
 import type { UnitOfWorkDefinition, UnitOfWorkBinding } from "./unit-of-work.ts";
 import { isUnitOfWork, isUnitOfWorkBinding } from "./unit-of-work.ts";
 import type {
+  ModelReference,
   ModelWriter,
   ModelWriterBinding,
   Writer,
@@ -62,38 +63,67 @@ export type OutputBindings<P> = P extends OutputComposition
   ? { readonly [K in keyof P["members"]]: OutputBinding<P["members"][K]> }
   : OutputBinding<P>;
 
-export type FunctionOutputBinding = ReaderBinding | WriterBinding | PublisherBinding;
+export type ImplementationOutputBinding =
+  | ReaderBinding
+  | WriterBinding
+  | ModelWriterBinding<ModelReference>
+  | PublisherBinding;
 
-export type RuntimeOutputBinding = FunctionOutputBinding | SubscriptionBinding | UnitOfWorkBinding;
+export type RuntimeOutputBinding = ImplementationOutputBinding | SubscriptionBinding | UnitOfWorkBinding;
+
+/**
+ * What a kind of output port is, whatever adapts it: its definitions, its bindings and what a binding refers to, and the
+ * compositions that name its members. The adapters in `internal/wire` extend it with how they adapt it.
+ */
+export interface OutputKind<Member extends OutputMember = OutputMember, Binding extends object = RuntimeOutputBinding> {
+  isDefinition(value: unknown): value is Member;
+  isBinding(value: unknown): value is Binding;
+  reference(binding: Binding): Member;
+  isComposition?(value: unknown): value is OutputComposition;
+}
+
+const kind = <Member extends OutputMember, Binding extends object>(declared: OutputKind<Member, Binding>) => declared;
+
+export const outputKinds = {
+  unitOfWork: kind({ isDefinition: isUnitOfWork, isBinding: isUnitOfWorkBinding, reference: (b) => b.unitOfWork }),
+  subscription: kind({ isDefinition: isSubscription, isBinding: isSubscriptionBinding, reference: (b) => b.port }),
+  reader: kind({
+    isDefinition: isReader,
+    isBinding: isReaderBinding,
+    reference: (b) => b.reader,
+    isComposition: isReaderComposition,
+  }),
+  writer: kind({
+    isDefinition: isWriter,
+    isBinding: isWriterBinding,
+    reference: (b) => b.writer,
+    isComposition: isWriterComposition,
+  }),
+  publisher: kind({ isDefinition: isPublisher, isBinding: isPublisherBinding, reference: (b) => b.publisher }),
+};
+
+/** In the order a binding is told apart: one that is no other's is read as a publisher's. */
+const kinds: readonly OutputKind[] = Object.values(outputKinds);
 
 export function isOutputPort(value: unknown): value is OutputPort {
-  return (
-    isReader(value) ||
-    isWriter(value) ||
-    isPublisher(value) ||
-    isSubscription(value) ||
-    isUnitOfWork(value) ||
-    isReaderComposition(value) ||
-    isWriterComposition(value)
-  );
+  return kinds.some((kind) => kind.isDefinition(value) || kind.isComposition?.(value) === true);
+}
+
+const isMember = (port: OutputPort): port is OutputMember => kinds.some((kind) => kind.isDefinition(port));
+
+/** The members a composition names, or nothing for a port that is none. */
+export function compositionMembers(port: OutputPort): Readonly<Record<string, OutputMember>> | undefined {
+  return isMember(port) ? undefined : port.members;
 }
 
 export function normalizeOutputPorts(port: OutputPort): readonly OutputMember[] {
-  return isReaderComposition(port) || isWriterComposition(port) ? Object.values(port.members) : [port];
+  return isMember(port) ? [port] : Object.values(port.members);
 }
 
 export function bindingReference(binding: RuntimeOutputBinding): OutputMember {
-  return isUnitOfWorkBinding(binding)
-    ? binding.unitOfWork
-    : isSubscriptionBinding(binding)
-      ? binding.port
-      : isReaderBinding(binding)
-        ? binding.reader
-        : isWriterBinding(binding)
-          ? binding.writer
-          : binding.publisher;
+  return (kinds.find((kind) => kind.isBinding(binding)) ?? outputKinds.publisher).reference(binding);
 }
 
-export function resolveOutputBinding(binding: FunctionOutputBinding): unknown {
+export function resolveOutputBinding(binding: ImplementationOutputBinding): unknown {
   return isPublisherBinding(binding) ? resolvePublisher(binding) : binding.implementation;
 }

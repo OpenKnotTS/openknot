@@ -46,7 +46,7 @@ const flowErrors: readonly ErrorKind<FlowExecutionError>[] = [
  * A typed error a plug throws, made with `error()`: a capability's own failure, which the caller narrows with the
  * factory's `is()`. It is not part of the inferred error unions, as no thrown error is.
  */
-export type PlugFailure = TypedError<string>;
+type PlugFailure = TypedError<string>;
 
 /** Every error Flow itself defines: another execution's failure, which a plug may carry but never declares. */
 const flowOwnErrors: readonly ErrorKind<Error>[] = [...flowErrors, InputUnavailableError, ActorAuthenticationError];
@@ -95,16 +95,25 @@ export function isDefect(error: unknown, signal: AbortSignal | undefined): boole
   return defects.some((kind) => kind.is(error)) || (plugFailuresOf(signal).is(error) && !isExpectedError(error));
 }
 
+const isCancelled = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
+
+/** Cancellation takes precedence over a port call failure. */
+export function unlessCancelled(error: unknown, signal: AbortSignal | undefined): unknown {
+  return isCancelled(signal) ? signal?.reason : error;
+}
+
 /**
  * A plug's failure is infrastructure for the execution that called it: a classified Flow error it carries belongs to
  * another execution, so it becomes this one's internal failure. A typed error made with `error()` is the plug's
  * own failure and keeps its identity, wherever the execution rethrows it, though it is a defect unless its factory
  * declared it expected; any other throw is unexpected. While this execution is cancelled, any failure of its port
- * calls is that cancellation.
+ * calls, including Unit of Work failures, is that cancellation. A writer plug's failure is classified by this rule under
+ * the signal of the execution that is running when it is called, whoever calls it; outside any execution there is no
+ * signal, so only a Flow error of another execution is changed.
  */
 export function plugFailure(error: unknown, signal: AbortSignal | undefined): unknown {
-  if (signal?.aborted === true) {
-    return signal.reason;
+  if (isCancelled(signal)) {
+    return signal?.reason;
   }
   if (isFlowError(error)) {
     return InternalFlowError(error);

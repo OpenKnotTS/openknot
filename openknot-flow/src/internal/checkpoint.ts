@@ -1,109 +1,110 @@
 import type { Requirements } from "../definitions.ts";
 import { isPublisher } from "../publisher.ts";
 import { isSubscription } from "../subscription.ts";
-import { isModelWriter, isWriter } from "../writer.ts";
+import { isModelWriter, isWriter, modelWriterMethods } from "../writer.ts";
+import type { ModelReference, ModelWriter } from "../writer.ts";
 import type { ExecutionEnvironment } from "./execution-runtime.ts";
-import { mapWrites } from "./map-writes.ts";
-import type { PublishingPort } from "./publication.ts";
-import { scopedPublication } from "./publication.ts";
-import { isRecorded } from "./recorded-write.ts";
+import type { Publishing, PublishingPort } from "./publication.ts";
+import { consumerPublication } from "./publication.ts";
 import { plugFailure } from "./safety.ts";
+import type { UnitOfWorkExecutor } from "./uow-runtime.ts";
+import type { Call } from "./write-recording.ts";
+import { invariants, wrapCalls } from "./write-recording.ts";
 import { InternalBehaviorError, isOperation, isReader } from "@openknot-ts/behavior";
-import { ValidateModel } from "@openknot-ts/behavior/internal/model-validation";
 import { isOptionalDependency } from "@openknot-ts/wire";
 import { mapFailure } from "@openknot-ts/wire/internal/synchronous";
 
-type Call = (...args: never[]) => unknown;
-type Publishing = { readonly publish: (...args: never[]) => Promise<void> };
+type Model = ModelWriter<ModelReference>;
+type Boundary = (value: unknown, environment: ExecutionEnvironment) => unknown;
+type PortCall = { readonly key: string; readonly bind: Boundary };
 
-/**
- * The requirements where application code leaves its execution, fixed per definition and also when optional:
- * calls to readers, writers and operations, and publications to publishers, topics and broadcasts.
- */
-type PortCall =
-  | { readonly key: string; readonly kind: "call"; readonly reference: object }
-  | { readonly key: string; readonly kind: "publication"; readonly reference: PublishingPort };
+/** A cancelled execution starts no more work; a settling Unit of Work is never interrupted. */
+function checkpoint(uow: UnitOfWorkExecutor): AbortSignal | undefined {
+  const signal = uow.executionSignal;
+  signal?.throwIfAborted();
+  return signal;
+}
 
+/** Failures, including thenable rejections, belong to the plug; a foreign Flow error becomes internal. */
+function mapped(call: Call, uow: UnitOfWorkExecutor, operation: boolean): Call {
+  return (...args: never[]) => {
+    const signal = checkpoint(uow);
+    // An operation belongs to this execution, so its own InternalBehaviorError passes through.
+    const failed = (error: unknown) =>
+      operation && signal?.aborted !== true && InternalBehaviorError.is(error) ? error : plugFailure(error, signal);
+    return mapFailure(() => call(...args), failed);
+  };
+}
+
+/** Writes classify failures and cancellation in the execution that called them; the cancellation checkpoint comes first. */
+function written(
+  call: Call,
+  reference: object,
+  uow: UnitOfWorkExecutor,
+  check?: (args: readonly unknown[]) => void,
+): Call {
+  return (...args: never[]) => {
+    checkpoint(uow);
+    check?.(args);
+    return uow.write(() => call(...args), args, reference);
+  };
+}
+
+/** Each policy declares its boundary once, independently of the consumer or binding. */
+const policies = {
+  reader: (): Boundary => (value, environment) =>
+    wrapCalls(value, undefined, (call) => mapped(call, environment.uow, false)),
+  operation: (): Boundary => (value, environment) =>
+    wrapCalls(value, undefined, (call) => mapped(call, environment.uow, true)),
+  writer:
+    (reference: object): Boundary =>
+    (value, environment) =>
+      wrapCalls(value, undefined, (call) => written(call, reference, environment.uow)),
+  model:
+    (reference: Model): Boundary =>
+    (value, environment) =>
+      wrapCalls(value, modelWriterMethods, (call, name) =>
+        written(call, reference, environment.uow, invariants(reference, name)),
+      ),
+  // A publication stages in a Unit of Work; otherwise it inherits the execution's signal and trace.
+  publication:
+    (reference: PublishingPort): Boundary =>
+    (value, environment) =>
+      consumerPublication(value as Publishing, environment, reference),
+};
+
+/** A port is an execution boundary whatever consumes it and however it is bound. */
 export function portKeys(requirements: Requirements): readonly PortCall[] {
   return Object.freeze(
     Object.entries(requirements).flatMap(([key, required]): PortCall[] => {
       const reference = isOptionalDependency(required) ? required.reference : required;
-      if (isPublisher(reference) || isSubscription(reference)) {
-        return [{ key, kind: "publication", reference }];
-      }
-      return isReader(reference) || isWriter(reference) || isOperation(reference)
-        ? [{ key, kind: "call", reference }]
-        : [];
+      const bind =
+        isPublisher(reference) || isSubscription(reference)
+          ? policies.publication(reference)
+          : isModelWriter(reference)
+            ? policies.model(reference)
+            : isWriter(reference)
+              ? policies.writer(reference)
+              : isOperation(reference)
+                ? policies.operation()
+                : isReader(reference)
+                  ? policies.reader()
+                  : undefined;
+      return bind === undefined ? [] : [{ key, bind }];
     }),
   );
 }
 
-/**
- * Makes each resolved port a boundary of the execution, whatever consumes it and however it is bound. A
- * publication stages within a Unit of Work and otherwise inherits the execution's signal and trace. A cancellation
- * checkpoint precedes each call, as at a suspension point: a cancelled execution stops there instead of starting
- * more work; a settling Unit of Work is never interrupted. The call's failure, also a thenable's rejection, is the
- * plug's own, except a Flow error of another execution, which becomes an internal failure of this one. An operation
- * belongs to this execution, so its internal failure passes through. An absent optional port stays absent.
- */
+/** An absent optional port stays absent. */
 export function addCheckpoints(
   values: Record<string, unknown>,
   ports: readonly PortCall[],
   environment: ExecutionEnvironment,
 ): void {
-  const uow = environment.uow;
-
-  for (const port of ports) {
-    const { key, reference } = port;
+  for (const { key, bind } of ports) {
     const value = values[key];
-
-    if (value === undefined) {
-      continue;
+    if (value !== undefined) {
+      values[key] = bind(value, environment);
     }
-
-    if (port.kind === "publication") {
-      values[key] = scopedPublication(value as Publishing, environment, port.reference);
-      continue;
-    }
-
-    if (isModelWriter(reference)) {
-      values[key] = mapWrites(value, (call, name) => (...args: never[]) => {
-        uow.executionSignal?.throwIfAborted();
-        if (name === "upsert" || name === "upsertAll") {
-          const states = name === "upsertAll" ? (args[0] as unknown as readonly unknown[]) : [args[0]];
-          for (const state of states) {
-            const result = reference.model[ValidateModel](state);
-            if (result.isError) {
-              throw result.error;
-            }
-          }
-        }
-        return isRecorded(call) ? call(...args) : uow.write(() => call(...args), args, reference);
-      });
-      continue;
-    }
-
-    if (typeof value !== "function") {
-      continue;
-    }
-
-    const call = value as Call;
-    const operation = isOperation(reference);
-
-    values[key] = (...args: never[]) => {
-      const signal = uow.executionSignal;
-      signal?.throwIfAborted();
-
-      // A writer's plug is mapped where the Unit of Work runs it, so that only the plug's failure is, and not the
-      // Unit of Work's own around it.
-      if (isWriter(reference)) {
-        return isRecorded(call) ? call(...args) : uow.write(() => call(...args), args, reference);
-      }
-
-      const failed = (error: unknown): unknown =>
-        operation && signal?.aborted !== true && InternalBehaviorError.is(error) ? error : plugFailure(error, signal);
-
-      return mapFailure(() => call(...args), failed);
-    };
   }
 }

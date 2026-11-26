@@ -118,10 +118,10 @@ export type {
   OutputMembers,
   OutputPort,
 } from "./output.ts";
-export { isWriter, isWriterBinding, isWriterComposition, persist, upserted, writer } from "./writer.ts";
+export { persist } from "./persist.ts";
+export type { Persisted, PersistWriters } from "./persist.ts";
+export { isWriter, isWriterBinding, isWriterComposition, upserted, writer } from "./writer.ts";
 export type {
-  Persisted,
-  PersistWriters,
   CapabilityBinding,
   CapabilityBindings,
   CapabilityWitness,

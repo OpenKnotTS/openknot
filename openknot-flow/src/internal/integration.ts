@@ -1,9 +1,5 @@
-import type { DefinitionIntegration } from "@openknot-ts/wire";
+import { integrationOf } from "@openknot-ts/behavior/internal/bindable";
 
-export function integration(references: readonly object[] = []): DefinitionIntegration {
-  return Object.freeze({
-    name: "@openknot-ts/flow",
-    references: Object.freeze([...references]),
-    load: async () => (await import("./wire/adapter.ts")).createFlowAdapter(),
-  });
-}
+export const integration = integrationOf("@openknot-ts/flow", async () =>
+  (await import("./wire/adapter.ts")).createFlowAdapter(),
+);

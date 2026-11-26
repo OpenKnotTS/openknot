@@ -19,3 +19,18 @@ export const InputMarker = Symbol.for("@openknot-ts/wire/input");
 export function hasMarker(value: unknown, marker: symbol): value is object {
   return typeof value === "object" && value !== null && Reflect.get(value, marker) === true;
 }
+
+/**
+ * A definition: frozen, marked and of one kind, followed by its own fields in the order they are given. Layers build
+ * their definitions with it, so what every definition shares is written once.
+ */
+export function define<const Marker extends symbol, const Kind extends string, Fields extends object>(
+  marker: Marker,
+  kind: Kind,
+  fields: Fields,
+): Readonly<Record<Marker, true> & { readonly kind: Kind } & Fields> {
+  // TypeScript cannot track the generic computed symbol marker.
+  return Object.freeze({ [marker]: true as const, kind, ...fields }) as Readonly<
+    Record<Marker, true> & { readonly kind: Kind } & Fields
+  >;
+}

@@ -1,9 +1,9 @@
 import type { Bindable, BindingFunction, ImplementationBinding } from "./internal/bindable.ts";
-import { bindable, ImplementationBindingMarker, isBindableBinding } from "./internal/bindable.ts";
+import { callable, portFamily } from "./internal/bindable.ts";
 import type { Composition } from "./internal/composable.ts";
 import { composable } from "./internal/composable.ts";
 import { integration } from "./internal/integration.ts";
-import { BindPort, DefinitionIntegrationMarker, hasMarker } from "@openknot-ts/wire/internal/marker";
+import { DefinitionIntegrationMarker, hasMarker } from "@openknot-ts/wire/internal/marker";
 
 /** Erases heterogeneous function parameters without allowing unsafe any. */
 export type ReaderFunction = BindingFunction;
@@ -23,32 +23,21 @@ export interface ReaderBinding<F extends ReaderFunction = ReaderFunction> extend
   readonly reader: Reader<F>;
 }
 
+const readers = portFamily<ReaderDefinition, ReaderBinding>({
+  integration,
+  marker: ReaderMarker,
+  bindingMarker: ReaderBindingMarker,
+  key: "reader",
+  rule: callable,
+});
+
 function createReader<F extends ReaderFunction>(): Reader<F> {
-  return bindable<F, Reader<F>, ReaderBinding<F>>({
-    name: "reader",
-    define: (bindPort) => ({
-      [ReaderMarker]: true,
-      [DefinitionIntegrationMarker]: integration(),
-      kind: "reader",
-      [BindPort]: bindPort,
-    }),
-    bind: (reader, implementation) => ({
-      [ImplementationBindingMarker]: true,
-      [ReaderBindingMarker]: true,
-      [DefinitionIntegrationMarker]: integration([reader]),
-      reader,
-      implementation,
-    }),
-  });
+  return readers.create<Reader<F>>({ kind: "reader" });
 }
 
-export function isReader(value: unknown): value is ReaderDefinition {
-  return hasMarker(value, ReaderMarker);
-}
+export const isReader = readers.isDefinition;
 
-export function isReaderBinding(value: unknown): value is ReaderBinding {
-  return isBindableBinding(value, ReaderBindingMarker, "reader", isReader);
-}
+export const isReaderBinding = readers.isBinding;
 
 export const ReaderCompositionMarker = Symbol.for("@openknot-ts/behavior/reader-composition");
 

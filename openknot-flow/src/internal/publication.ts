@@ -12,6 +12,7 @@ import type { UnitOfWorkExecutor } from "./uow-runtime.ts";
 import type { PropagationCarrier } from "@openknot-ts/tracing";
 import { bindTrace, capturePropagation } from "@openknot-ts/tracing";
 
+/** A unit can pass a Flow publication on under another port. */
 const Publication = Symbol("publication");
 
 interface PublicationContext {
@@ -21,12 +22,20 @@ interface PublicationContext {
 
 export type PublishingPort = PublisherDefinition | SubscriptionDefinition;
 
+export type Publishing = { readonly publish: (...args: never[]) => Promise<void> };
+
 export function optionsIndex(port: PublishingPort): number {
   return port.kind === "topic" ? 2 : 1;
 }
 
+/** Both publication boundaries admit a call before invoking its target. */
+function admit(args: unknown[], index: number, uow: UnitOfWorkExecutor): void {
+  (args[index] as TraceOptions | undefined)?.signal?.throwIfAborted();
+  uow.executionSignal?.throwIfAborted();
+}
+
 /** One immutable resolved port: publish stages, publishNow explicitly sends immediately. */
-export function publication<T extends { readonly publish: (...args: never[]) => Promise<void> }>(
+function publication<T extends Publishing>(
   source: T,
   uow: UnitOfWorkExecutor,
   reference: PublishingPort,
@@ -35,7 +44,6 @@ export function publication<T extends { readonly publish: (...args: never[]) => 
   if (Publication in source) {
     return source;
   }
-
   const index = optionsIndex(reference);
   const messageIndex = index - 1;
   const transactional = isTransactional(source);
@@ -47,10 +55,9 @@ export function publication<T extends { readonly publish: (...args: never[]) => 
       ...(input.propagation === undefined ? {} : { propagation: Object.freeze({ ...input.propagation }) }),
       ...(input.traceAttributes === undefined ? {} : { traceAttributes: Object.freeze({ ...input.traceAttributes }) }),
     };
-    supplied.signal?.throwIfAborted();
+    admit(args, index, uow);
 
     const signal = uow.executionSignal;
-    signal?.throwIfAborted();
 
     const factory =
       typeof args[messageIndex] === "function"
@@ -127,8 +134,18 @@ export function publication<T extends { readonly publish: (...args: never[]) => 
   }) as T;
 }
 
-/** Outside a Unit of Work, publications inherit the scoped execution metadata and signal. */
-export function scopedPublication<T extends { readonly publish: (...args: never[]) => Promise<void> }>(
+/** The publication boundary a plug provides. */
+export function plugPublication<T extends Publishing>(
+  source: T,
+  uow: UnitOfWorkExecutor,
+  reference: PublishingPort,
+  fallback?: () => PublicationContext,
+): T {
+  return publication(source, uow, reference, fallback);
+}
+
+/** A consumer wraps an unmanaged publication with its execution context. */
+export function consumerPublication<T extends Publishing>(
   source: T,
   environment: ExecutionEnvironment,
   reference: PublishingPort,

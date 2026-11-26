@@ -3,9 +3,8 @@ import { integration } from "./internal/integration.ts";
 import { isTransactional, markTransactional } from "./internal/transactional.ts";
 import type { CommitContext } from "./unit-of-work.ts";
 import type { Bindable, ImplementationBinding } from "@openknot-ts/behavior/internal/bindable";
-import { bindable, ImplementationBindingMarker, isBindableBinding } from "@openknot-ts/behavior/internal/bindable";
+import { callable, portFamily } from "@openknot-ts/behavior/internal/bindable";
 import type { Tracing } from "@openknot-ts/tracing";
-import { BindPort, DefinitionIntegrationMarker, hasMarker } from "@openknot-ts/wire/internal/marker";
 
 export const PublisherMarker = Symbol.for("@openknot-ts/flow/publisher");
 export const PublisherBindingMarker = Symbol.for("@openknot-ts/flow/publisher-binding");
@@ -41,33 +40,22 @@ export interface ResolvedPublisher<Message> {
   publishNow(message: Message, options?: PublishOptions): Promise<void>;
 }
 
+const publishers = portFamily<PublisherDefinition, PublisherBinding>({
+  integration,
+  marker: PublisherMarker,
+  bindingMarker: PublisherBindingMarker,
+  key: "publisher",
+  rule: callable,
+});
+
 /** Output messaging contract. Broker identity and delivery policies belong to its plug. */
 export function publisher<Message>(): Publisher<Message> {
-  return bindable<Publish<Message>, Publisher<Message>, PublisherBinding<Message>>({
-    name: "publisher",
-    define: (bindPort) => ({
-      [PublisherMarker]: true,
-      [DefinitionIntegrationMarker]: integration(),
-      kind: "publisher",
-      [BindPort]: bindPort,
-    }),
-    bind: (publisher, implementation) => ({
-      [ImplementationBindingMarker]: true,
-      [PublisherBindingMarker]: true,
-      [DefinitionIntegrationMarker]: integration([publisher]),
-      publisher,
-      implementation,
-    }),
-  });
+  return publishers.create<Publisher<Message>>({ kind: "publisher" });
 }
 
-export function isPublisher(value: unknown): value is PublisherDefinition {
-  return hasMarker(value, PublisherMarker);
-}
+export const isPublisher = publishers.isDefinition;
 
-export function isPublisherBinding(value: unknown): value is PublisherBinding {
-  return isBindableBinding(value, PublisherBindingMarker, "publisher", isPublisher);
-}
+export const isPublisherBinding = publishers.isBinding;
 
 /** Native binding view. UoW staging and factories are added by the execution integration. */
 export function resolvePublisher<Message>(binding: PublisherBinding<Message>): {

@@ -1,18 +1,18 @@
-import type { ExecutionIdentity, ExecutionActor, ExecutionOptions } from "../../execution.ts";
+import type { ExecutionIdentity, ExecutionOptions } from "../../execution.ts";
+import type { GuardDefinition } from "../../guard.ts";
 import { isGuard } from "../../guard.ts";
 import { HandlerRun, isHandler } from "../../handlers.ts";
 import type { HandlerDefinition } from "../../handlers.ts";
-import { HookRun, isHook } from "../../hook.ts";
+import type { HookDefinition } from "../../hook.ts";
+import { isHook } from "../../hook.ts";
 import type { UnitOfWorkContext, UnitOfWorkMode } from "../../unit-of-work.ts";
 import { addCheckpoints, portKeys } from "../checkpoint.ts";
 import type { ExecutionEnvironment } from "../execution-runtime.ts";
-import { createGuardExecutor, protectedSignals } from "../guard-execution.ts";
-import { executionError, inheritPlugFailure, requireVoidOutcome } from "../safety.ts";
+import { createGuardExecutor, createHookExecutor } from "../guard-execution.ts";
 import type { RuntimeUnitOfWork } from "../uow-runtime.ts";
 import type { AdapterRuntime, FamilyAdapter } from "./shared.ts";
 import { lifetime } from "./shared.ts";
 import type { Outcome } from "@openknot-ts/behavior";
-import { protectAsync } from "@openknot-ts/behavior/internal/safety";
 import type { Definition } from "@openknot-ts/wire";
 import { unit } from "@openknot-ts/wire";
 
@@ -31,8 +31,8 @@ interface Gateway {
   ): Promise<Outcome<unknown, Error>>;
 }
 
-/** Handlers, hooks and guards: internal dependencies executed within a scope. */
-export function createHandlerAdapter(runtime: AdapterRuntime): FamilyAdapter {
+/** Commands and queries: internal dependencies executed within a scope. */
+export function adaptHandlers(runtime: AdapterRuntime): FamilyAdapter {
   // One gateway for commands and queries; each call carries its own Unit of Work mode.
   const gateway = unit({
     requirements: { environment: runtime.environment },
@@ -91,78 +91,40 @@ export function createHandlerAdapter(runtime: AdapterRuntime): FamilyAdapter {
         }),
       };
     }
-    if (isHook(definition)) {
-      const ports = portKeys(definition.requirements);
-      return {
-        reference: definition,
-        pure: true,
-        provider: unit({
-          lifetime,
-          requirements: { ...definition.requirements, __environment: runtime.environment } as Readonly<
-            Record<string, Definition>
-          >,
-          factory: ({ __environment, ...dependencies }) => {
-            const environment = __environment as ExecutionEnvironment;
-            addCheckpoints(dependencies, ports, environment);
-            const uow = environment.uow;
-            return async (input: never, ctx: { signal: AbortSignal; actor: ExecutionActor | undefined }) => {
-              // As a guard's, its port calls follow the execution that calls it and the signal it was called with.
-              const ambient = uow.executionSignal;
-              const signals = protectedSignals(ambient, ctx.signal, environment.signal);
-
-              if ("isError" in signals) {
-                return signals;
-              }
-
-              const { lifetime: own, signal, visible } = signals;
-              try {
-                const result = await environment.trace(
-                  { kind: "hook", reference: definition },
-                  async () =>
-                    uow.withExecution({ signal, actor: ctx.actor, propagation: uow.propagation }, () =>
-                      protectAsync(
-                        () =>
-                          definition[HookRun](
-                            input,
-                            Object.freeze({ ...dependencies, ...ctx, signal: visible }) as never,
-                          ),
-                        (error) => executionError(error, signal),
-                        (result) => requireVoidOutcome(result, "Hook run() must return a void Outcome"),
-                      ),
-                    ),
-                  signal,
-                );
-                // A hook under a signal of its own fails with what its plug threw; its caller sees that same failure.
-                if (result.isError) {
-                  inheritPlugFailure(result.error, signal, ambient);
-                }
-                return result;
-              } finally {
-                own?.end();
-              }
-            };
-          },
-        }),
-      };
-    }
-    if (isGuard(definition)) {
-      const ports = portKeys(definition.requirements);
-      return {
-        reference: definition,
-        pure: true,
-        provider: unit({
-          lifetime,
-          requirements: { ...definition.requirements, __environment: runtime.environment } as Readonly<
-            Record<string, Definition>
-          >,
-          factory: ({ __environment, ...dependencies }) => {
-            const environment = __environment as ExecutionEnvironment;
-            addCheckpoints(dependencies, ports, environment);
-            return createGuardExecutor(definition, dependencies, environment);
-          },
-        }),
-      };
-    }
     return undefined;
   };
 }
+
+/**
+ * Hooks and guards are internal dependencies executed within a scope, which read their execution from the environment:
+ * they are built from their requirements alone, once unless one of those is scoped.
+ */
+function checks<Check extends HookDefinition | GuardDefinition>(
+  isCheck: (value: unknown) => value is Check,
+  executor: (check: Check, dependencies: Record<string, unknown>, environment: ExecutionEnvironment) => unknown,
+): (runtime: AdapterRuntime) => FamilyAdapter {
+  return (runtime) => (definition) => {
+    if (!isCheck(definition)) {
+      return undefined;
+    }
+    const ports = portKeys(definition.requirements);
+    return {
+      reference: definition,
+      pure: true,
+      provider: unit({
+        lifetime,
+        requirements: { ...definition.requirements, __environment: runtime.environment } as Readonly<
+          Record<string, Definition>
+        >,
+        factory: ({ __environment, ...dependencies }) => {
+          const environment = __environment as ExecutionEnvironment;
+          addCheckpoints(dependencies, ports, environment);
+          return executor(definition, dependencies, environment);
+        },
+      }),
+    };
+  };
+}
+
+export const adaptHooks = checks(isHook, createHookExecutor);
+export const adaptGuards = checks(isGuard, createGuardExecutor);

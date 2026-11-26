@@ -5,7 +5,9 @@ import { guardedReferences, snapshotGuardOptions } from "./guard.ts";
 import { integration } from "./internal/integration.ts";
 import type { PublishOptions } from "./publisher.ts";
 import type { Topic, TopicImplementation } from "./topic.ts";
-import { BindPort, DefinitionIntegrationMarker, hasMarker, InputMarker } from "@openknot-ts/wire/internal/marker";
+import { holdsMethods, portFamily } from "@openknot-ts/behavior/internal/bindable";
+import type { BindPort } from "@openknot-ts/wire/internal/marker";
+import { InputMarker } from "@openknot-ts/wire/internal/marker";
 import type { NoRequirements } from "@openknot-ts/wire/internal/requirements";
 
 export const SubscriptionMarker = Symbol.for("@openknot-ts/flow/subscription");
@@ -52,56 +54,42 @@ export interface SubscriptionContract extends SubscriptionDefinition {
   [BindPort](implementation: NativeSubscription): SubscriptionBinding;
 }
 
+/** A subscription binds a native pair, which it keeps bound to the object that implements it. */
+const subscriptions = portFamily<SubscriptionDefinition, SubscriptionBinding>({
+  integration,
+  marker: SubscriptionMarker,
+  bindingMarker: SubscriptionBindingMarker,
+  key: "port",
+  rule: {
+    marked: false,
+    read: (implementation) => {
+      if (typeof implementation !== "object" || implementation === null) {
+        return undefined;
+      }
+      const { subscribe, publish } = implementation as Partial<NativeSubscription>;
+      if (typeof subscribe !== "function" || typeof publish !== "function") {
+        return undefined;
+      }
+      return Object.freeze({ subscribe: subscribe.bind(implementation), publish: publish.bind(implementation) });
+    },
+    after: (binding) => holdsMethods(binding, ["subscribe", "publish"]),
+    message: (kind) => `A ${kind}'s implementation requires subscribe and publish functions`,
+  },
+});
+
 export function subscriptionDefinition(
   kind: SubscriptionDefinition["kind"],
   options: GuardOptions<Guards | undefined>,
 ): SubscriptionContract {
   const { guards } = snapshotGuardOptions(options);
   const requirements = Object.freeze({});
-  const definition = Object.freeze({
-    [SubscriptionMarker]: true as const,
-    [InputMarker]: true as const,
+  return subscriptions.create<SubscriptionContract>({
     kind,
-    guards,
-    requirements,
-    [DefinitionIntegrationMarker]: integration(guardedReferences({ guards, requirements })),
-    [BindPort](implementation: NativeSubscription) {
-      if (typeof implementation !== "object" || implementation === null) {
-        throw new TypeError(`A ${kind}'s implementation requires subscribe and publish functions`);
-      }
-      const { subscribe, publish } = implementation;
-      if (typeof subscribe !== "function" || typeof publish !== "function") {
-        throw new TypeError(`A ${kind}'s implementation requires subscribe and publish functions`);
-      }
-      return Object.freeze({
-        [SubscriptionBindingMarker]: true as const,
-        [DefinitionIntegrationMarker]: integration([definition]),
-        port: definition,
-        implementation: Object.freeze({
-          subscribe: subscribe.bind(implementation),
-          publish: publish.bind(implementation),
-        }),
-      });
-    },
+    fields: { [InputMarker]: true, guards, requirements },
+    references: guardedReferences({ guards, requirements }),
   });
-  return definition;
 }
 
-export function isSubscription(value: unknown): value is SubscriptionDefinition {
-  return hasMarker(value, SubscriptionMarker);
-}
+export const isSubscription = subscriptions.isDefinition;
 
-export function isSubscriptionBinding(value: unknown): value is SubscriptionBinding {
-  return (
-    hasMarker(value, SubscriptionBindingMarker) &&
-    "port" in value &&
-    isSubscription(value.port) &&
-    "implementation" in value &&
-    typeof value.implementation === "object" &&
-    value.implementation !== null &&
-    "subscribe" in value.implementation &&
-    typeof value.implementation.subscribe === "function" &&
-    "publish" in value.implementation &&
-    typeof value.implementation.publish === "function"
-  );
-}
+export const isSubscriptionBinding = subscriptions.isBinding;

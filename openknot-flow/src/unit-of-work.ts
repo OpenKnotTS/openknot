@@ -4,7 +4,8 @@ import { isHook } from "./hook.ts";
 import { integration } from "./internal/integration.ts";
 import type { Upserted } from "./writer.ts";
 import type { Deleted } from "@openknot-ts/behavior";
-import { BindPort, DefinitionIntegrationMarker, hasMarker } from "@openknot-ts/wire/internal/marker";
+import { hasMethods, holdsMethods, portFamily } from "@openknot-ts/behavior/internal/bindable";
+import type { BindPort } from "@openknot-ts/wire/internal/marker";
 
 export const UnitOfWorkMarker = Symbol.for("@openknot-ts/flow/unit-of-work");
 export const UnitOfWorkBindingMarker = Symbol.for("@openknot-ts/flow/unit-of-work-binding");
@@ -75,6 +76,23 @@ export interface UnitOfWorkBinding {
   readonly implementation: UnitOfWorkImplementation;
 }
 
+/** A unit of work binds a native driver, which it keeps bound to the object that implements it. */
+const unitsOfWork = portFamily<UnitOfWorkDefinition, UnitOfWorkBinding>({
+  integration,
+  marker: UnitOfWorkMarker,
+  bindingMarker: UnitOfWorkBindingMarker,
+  key: "unitOfWork",
+  rule: {
+    marked: false,
+    read: (implementation) =>
+      hasMethods(implementation, ["transaction"])
+        ? Object.freeze({ transaction: implementation.transaction.bind(implementation) })
+        : undefined,
+    after: (binding) => holdsMethods(binding, ["transaction"]),
+    message: () => "A unit of work's implementation requires transaction()",
+  },
+});
+
 export function unitOfWork(options: { readonly hooks?: UowHooks } = {}): UnitOfWorkDefinition {
   const hooks: Record<string, readonly HookDefinition[]> = {};
 
@@ -98,48 +116,16 @@ export function unitOfWork(options: { readonly hooks?: UowHooks } = {}): UnitOfW
 
   const snapshot = Object.freeze(hooks) as UowHooks;
 
-  const definition: UnitOfWorkDefinition = Object.freeze({
-    [UnitOfWorkMarker]: true as const,
-    kind: "unit-of-work" as const,
-    hooks: snapshot,
-    [DefinitionIntegrationMarker]: integration(Object.values(snapshot).flat()),
-    [BindPort](implementation: UnitOfWorkImplementation): UnitOfWorkBinding {
-      if (
-        typeof implementation !== "object" ||
-        implementation === null ||
-        typeof implementation.transaction !== "function"
-      ) {
-        throw new TypeError("A unit of work's implementation requires transaction()");
-      }
-
-      return Object.freeze({
-        [UnitOfWorkBindingMarker]: true as const,
-        unitOfWork: definition,
-        implementation: Object.freeze({ transaction: implementation.transaction.bind(implementation) }),
-        [DefinitionIntegrationMarker]: integration([definition]),
-      });
-    },
+  return unitsOfWork.create<UnitOfWorkDefinition>({
+    kind: "unit-of-work",
+    fields: { hooks: snapshot },
+    references: Object.values(snapshot).flat(),
   });
-
-  return definition;
 }
 
 /** Logical UoW by default. Bind it with a native driver for storage atomicity. */
 export const defaultUnitOfWork = unitOfWork();
 
-export function isUnitOfWork(value: unknown): value is UnitOfWorkDefinition {
-  return hasMarker(value, UnitOfWorkMarker);
-}
+export const isUnitOfWork = unitsOfWork.isDefinition;
 
-export function isUnitOfWorkBinding(value: unknown): value is UnitOfWorkBinding {
-  return (
-    hasMarker(value, UnitOfWorkBindingMarker) &&
-    "unitOfWork" in value &&
-    isUnitOfWork(value.unitOfWork) &&
-    "implementation" in value &&
-    typeof value.implementation === "object" &&
-    value.implementation !== null &&
-    "transaction" in value.implementation &&
-    typeof value.implementation.transaction === "function"
-  );
-}
+export const isUnitOfWorkBinding = unitsOfWork.isBinding;

@@ -1,0 +1,1010 @@
+## definitions
+reader frozen=true {kind:E--="reader" [behavior/reader]:E--=true [wire/definition-integration]:E--=object:name+references+load [wire/bind-port]:E--=function}
+reader integration {name:E--="@openknot-ts/behavior" references:E--=object:length load:E--=function} frozen=true references=[] frozen=true adapter=@openknot-ts/behavior
+reader references copy the source array: true
+reader bindPort own=true length=1 proto=true
+writer frozen=true {kind:E--="writer" [flow/writer]:E--=true [wire/definition-integration]:E--=object:name+references+load [wire/bind-port]:E--=function}
+writer integration {name:E--="@openknot-ts/flow" references:E--=object:length load:E--=function} frozen=true references=[] frozen=true adapter=@openknot-ts/flow
+writer references copy the source array: true
+writer bindPort own=true length=1 proto=true
+modelWriter frozen=true {kind:E--="writer" model:E--=Item requirements:E--=object:stamp [flow/writer]:E--=true [wire/definition-integration]:E--=object:name+references+load [wire/bind-port]:E--=function}
+modelWriter integration {name:E--="@openknot-ts/flow" references:E--=object:0+length load:E--=function} frozen=true references=[stamp] frozen=true adapter=@openknot-ts/flow
+modelWriter references copy the source array: true
+modelWriter nested requirements frozen=true {stamp:E--=stamp}
+modelWriter nested model frozen=true {capabilities:E--=object:0+length [behavior/model-validation]:E--=function}
+modelWriter bindPort own=true length=1 proto=true
+publisher frozen=true {kind:E--="publisher" [flow/publisher]:E--=true [wire/definition-integration]:E--=object:name+references+load [wire/bind-port]:E--=function}
+publisher integration {name:E--="@openknot-ts/flow" references:E--=object:length load:E--=function} frozen=true references=[] frozen=true adapter=@openknot-ts/flow
+publisher references copy the source array: true
+publisher bindPort own=true length=1 proto=true
+topic frozen=true {kind:E--="topic" guards:E--=object: requirements:E--=object: [flow/subscription]:E--=true [wire/input]:E--=true [wire/definition-integration]:E--=object:name+references+load [wire/bind-port]:E--=function}
+topic integration {name:E--="@openknot-ts/flow" references:E--=object:length load:E--=function} frozen=true references=[] frozen=true adapter=@openknot-ts/flow
+topic references copy the source array: true
+topic nested requirements frozen=true {}
+topic nested guards frozen=true {}
+topic bindPort own=true length=1 proto=true
+guardedTopic frozen=true {kind:E--="topic" guards:E--=object:access requirements:E--=object: [flow/subscription]:E--=true [wire/input]:E--=true [wire/definition-integration]:E--=object:name+references+load [wire/bind-port]:E--=function}
+guardedTopic integration {name:E--="@openknot-ts/flow" references:E--=object:0+length load:E--=function} frozen=true references=[access] frozen=true adapter=@openknot-ts/flow
+guardedTopic references copy the source array: true
+guardedTopic nested requirements frozen=true {}
+guardedTopic nested guards frozen=true {access:E--=access}
+guardedTopic guards.access=access
+guardedTopic bindPort own=true length=1 proto=true
+broadcast frozen=true {kind:E--="broadcast" guards:E--=object: requirements:E--=object: [flow/subscription]:E--=true [wire/input]:E--=true [wire/definition-integration]:E--=object:name+references+load [wire/bind-port]:E--=function}
+broadcast integration {name:E--="@openknot-ts/flow" references:E--=object:length load:E--=function} frozen=true references=[] frozen=true adapter=@openknot-ts/flow
+broadcast references copy the source array: true
+broadcast nested requirements frozen=true {}
+broadcast nested guards frozen=true {}
+broadcast bindPort own=true length=1 proto=true
+guardedBroadcast frozen=true {kind:E--="broadcast" guards:E--=object:access requirements:E--=object: [flow/subscription]:E--=true [wire/input]:E--=true [wire/definition-integration]:E--=object:name+references+load [wire/bind-port]:E--=function}
+guardedBroadcast integration {name:E--="@openknot-ts/flow" references:E--=object:0+length load:E--=function} frozen=true references=[access] frozen=true adapter=@openknot-ts/flow
+guardedBroadcast references copy the source array: true
+guardedBroadcast nested requirements frozen=true {}
+guardedBroadcast nested guards frozen=true {access:E--=access}
+guardedBroadcast guards.access=access
+guardedBroadcast bindPort own=true length=1 proto=true
+unitOfWork frozen=true {kind:E--="unit-of-work" hooks:E--=object: [flow/unit-of-work]:E--=true [wire/definition-integration]:E--=object:name+references+load [wire/bind-port]:E--=function}
+unitOfWork integration {name:E--="@openknot-ts/flow" references:E--=object:length load:E--=function} frozen=true references=[] frozen=true adapter=@openknot-ts/flow
+unitOfWork references copy the source array: true
+unitOfWork nested hooks frozen=true {}
+unitOfWork bindPort own=true length=1 proto=true
+hookedUnitOfWork frozen=true {kind:E--="unit-of-work" hooks:E--=object:beforeCommit+afterCommit [flow/unit-of-work]:E--=true [wire/definition-integration]:E--=object:name+references+load [wire/bind-port]:E--=function}
+hookedUnitOfWork integration {name:E--="@openknot-ts/flow" references:E--=object:0+1+2+length load:E--=function} frozen=true references=[before,after,after] frozen=true adapter=@openknot-ts/flow
+hookedUnitOfWork references copy the source array: true
+hookedUnitOfWork nested hooks frozen=true {beforeCommit:E--=object:0+length afterCommit:E--=object:0+1+length}
+hookedUnitOfWork hooks.beforeCommit frozen=true
+hookedUnitOfWork hooks.afterCommit frozen=true
+hookedUnitOfWork bindPort own=true length=1 proto=true
+defaultUnitOfWork frozen=true {kind:E--="unit-of-work" hooks:E--=object: [flow/unit-of-work]:E--=true [wire/definition-integration]:E--=object:name+references+load [wire/bind-port]:E--=function}
+defaultUnitOfWork integration {name:E--="@openknot-ts/flow" references:E--=object:length load:E--=function} frozen=true references=[] frozen=true adapter=@openknot-ts/flow
+defaultUnitOfWork references copy the source array: true
+defaultUnitOfWork nested hooks frozen=true {}
+defaultUnitOfWork bindPort own=true length=1 proto=true
+capability frozen=true {kind:E--="capability" name:E--="stamp" fields:E--=object:0+length [behavior/capability]:E--=true [wire/definition-integration]:E--=object:name+references+load}
+capability integration {name:E--="@openknot-ts/behavior" references:E--=object:length load:E--=function} frozen=true references=[] frozen=true adapter=@openknot-ts/behavior
+capability references copy the source array: true
+capability nested fields frozen=true {0:E--="revision" length:---=1}
+## compositions
+readerComposition frozen=true {kind:E--="reader-composition" members:E--=object:a+b [wire/definition-integration]:E--=object:name+references+load [wire/group]:E--=true [behavior/reader-composition]:E--=true} members frozen=true {a:E--=reader b:E--=reader2}
+readerComposition integration {name:E--="@openknot-ts/behavior" references:E--=object:0+1+length load:E--=function} frozen=true references=[reader,reader2] frozen=true adapter=@openknot-ts/behavior
+writerComposition frozen=true {kind:E--="writer-composition" members:E--=object:a+m [wire/definition-integration]:E--=object:name+references+load [wire/group]:E--=true [flow/writer-composition]:E--=true} members frozen=true {a:E--=writer m:E--=modelWriter}
+writerComposition integration {name:E--="@openknot-ts/flow" references:E--=object:0+1+length load:E--=function} frozen=true references=[writer,modelWriter] frozen=true adapter=@openknot-ts/flow
+## binding
+reader bind(undefined) -> TypeError: A reader's implementation must be a function.
+reader bind(null) -> TypeError: A reader's implementation must be a function.
+reader bind(number) -> TypeError: A reader's implementation must be a function.
+reader bind(string) -> TypeError: A reader's implementation must be a function.
+reader bind(function) -> ok
+reader bind(object) -> TypeError: A reader's implementation must be a function.
+reader bind(array) -> TypeError: A reader's implementation must be a function.
+reader bind(subscribe only) -> TypeError: A reader's implementation must be a function.
+reader bind(publish only) -> TypeError: A reader's implementation must be a function.
+reader bind(subscribe+publish) -> TypeError: A reader's implementation must be a function.
+reader bind(subscribe+publish non-function) -> TypeError: A reader's implementation must be a function.
+reader bind(transaction) -> TypeError: A reader's implementation must be a function.
+reader bind(transaction non-function) -> TypeError: A reader's implementation must be a function.
+reader bind(four methods) -> TypeError: A reader's implementation must be a function.
+reader bind(four methods one missing) -> TypeError: A reader's implementation must be a function.
+reader bind(four methods one non-function) -> TypeError: A reader's implementation must be a function.
+reader bind(prototype methods) -> TypeError: A reader's implementation must be a function.
+reader detached -> ok | TypeError: A reader's implementation must be a function.
+reader other receiver -> TypeError: A reader's implementation must be a function. | ok
+writer bind(undefined) -> TypeError: A writer's implementation must be a function.
+writer bind(null) -> TypeError: A writer's implementation must be a function.
+writer bind(number) -> TypeError: A writer's implementation must be a function.
+writer bind(string) -> TypeError: A writer's implementation must be a function.
+writer bind(function) -> ok
+writer bind(object) -> TypeError: A writer's implementation must be a function.
+writer bind(array) -> TypeError: A writer's implementation must be a function.
+writer bind(subscribe only) -> TypeError: A writer's implementation must be a function.
+writer bind(publish only) -> TypeError: A writer's implementation must be a function.
+writer bind(subscribe+publish) -> TypeError: A writer's implementation must be a function.
+writer bind(subscribe+publish non-function) -> TypeError: A writer's implementation must be a function.
+writer bind(transaction) -> TypeError: A writer's implementation must be a function.
+writer bind(transaction non-function) -> TypeError: A writer's implementation must be a function.
+writer bind(four methods) -> TypeError: A writer's implementation must be a function.
+writer bind(four methods one missing) -> TypeError: A writer's implementation must be a function.
+writer bind(four methods one non-function) -> TypeError: A writer's implementation must be a function.
+writer bind(prototype methods) -> TypeError: A writer's implementation must be a function.
+writer detached -> ok | TypeError: A writer's implementation must be a function.
+writer other receiver -> TypeError: A writer's implementation must be a function. | ok
+modelWriter bind(undefined) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(null) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(number) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(string) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(function) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(object) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(array) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(subscribe only) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(publish only) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(subscribe+publish) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(subscribe+publish non-function) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(transaction) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(transaction non-function) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(four methods) -> ok
+modelWriter bind(four methods one missing) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(four methods one non-function) -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+modelWriter bind(prototype methods) -> ok
+modelWriter detached -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions. | ok
+modelWriter other receiver -> ok | TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
+publisher bind(undefined) -> TypeError: A publisher's implementation must be a function.
+publisher bind(null) -> TypeError: A publisher's implementation must be a function.
+publisher bind(number) -> TypeError: A publisher's implementation must be a function.
+publisher bind(string) -> TypeError: A publisher's implementation must be a function.
+publisher bind(function) -> ok
+publisher bind(object) -> TypeError: A publisher's implementation must be a function.
+publisher bind(array) -> TypeError: A publisher's implementation must be a function.
+publisher bind(subscribe only) -> TypeError: A publisher's implementation must be a function.
+publisher bind(publish only) -> TypeError: A publisher's implementation must be a function.
+publisher bind(subscribe+publish) -> TypeError: A publisher's implementation must be a function.
+publisher bind(subscribe+publish non-function) -> TypeError: A publisher's implementation must be a function.
+publisher bind(transaction) -> TypeError: A publisher's implementation must be a function.
+publisher bind(transaction non-function) -> TypeError: A publisher's implementation must be a function.
+publisher bind(four methods) -> TypeError: A publisher's implementation must be a function.
+publisher bind(four methods one missing) -> TypeError: A publisher's implementation must be a function.
+publisher bind(four methods one non-function) -> TypeError: A publisher's implementation must be a function.
+publisher bind(prototype methods) -> TypeError: A publisher's implementation must be a function.
+publisher detached -> ok | TypeError: A publisher's implementation must be a function.
+publisher other receiver -> TypeError: A publisher's implementation must be a function. | ok
+topic bind(undefined) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(null) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(number) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(string) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(function) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(object) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(array) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(subscribe only) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(publish only) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(subscribe+publish) -> ok
+topic bind(subscribe+publish non-function) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(transaction) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(transaction non-function) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(four methods) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(four methods one missing) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(four methods one non-function) -> TypeError: A topic's implementation requires subscribe and publish functions
+topic bind(prototype methods) -> ok
+topic detached -> TypeError: A topic's implementation requires subscribe and publish functions | ok
+topic other receiver -> ok | TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(undefined) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(null) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(number) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(string) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(function) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(object) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(array) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(subscribe only) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(publish only) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(subscribe+publish) -> ok
+guardedTopic bind(subscribe+publish non-function) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(transaction) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(transaction non-function) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(four methods) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(four methods one missing) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(four methods one non-function) -> TypeError: A topic's implementation requires subscribe and publish functions
+guardedTopic bind(prototype methods) -> ok
+guardedTopic detached -> TypeError: A topic's implementation requires subscribe and publish functions | ok
+guardedTopic other receiver -> ok | TypeError: A topic's implementation requires subscribe and publish functions
+broadcast bind(undefined) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(null) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(number) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(string) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(function) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(object) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(array) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(subscribe only) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(publish only) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(subscribe+publish) -> ok
+broadcast bind(subscribe+publish non-function) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(transaction) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(transaction non-function) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(four methods) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(four methods one missing) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(four methods one non-function) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+broadcast bind(prototype methods) -> ok
+broadcast detached -> TypeError: A broadcast's implementation requires subscribe and publish functions | ok
+broadcast other receiver -> ok | TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(undefined) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(null) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(number) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(string) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(function) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(object) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(array) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(subscribe only) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(publish only) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(subscribe+publish) -> ok
+guardedBroadcast bind(subscribe+publish non-function) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(transaction) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(transaction non-function) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(four methods) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(four methods one missing) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(four methods one non-function) -> TypeError: A broadcast's implementation requires subscribe and publish functions
+guardedBroadcast bind(prototype methods) -> ok
+guardedBroadcast detached -> TypeError: A broadcast's implementation requires subscribe and publish functions | ok
+guardedBroadcast other receiver -> ok | TypeError: A broadcast's implementation requires subscribe and publish functions
+unitOfWork bind(undefined) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(null) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(number) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(string) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(function) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(object) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(array) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(subscribe only) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(publish only) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(subscribe+publish) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(subscribe+publish non-function) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(transaction) -> ok
+unitOfWork bind(transaction non-function) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(four methods) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(four methods one missing) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(four methods one non-function) -> TypeError: A unit of work's implementation requires transaction()
+unitOfWork bind(prototype methods) -> ok
+unitOfWork detached -> TypeError: A unit of work's implementation requires transaction() | ok
+unitOfWork other receiver -> ok | TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(undefined) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(null) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(number) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(string) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(function) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(object) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(array) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(subscribe only) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(publish only) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(subscribe+publish) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(subscribe+publish non-function) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(transaction) -> ok
+hookedUnitOfWork bind(transaction non-function) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(four methods) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(four methods one missing) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(four methods one non-function) -> TypeError: A unit of work's implementation requires transaction()
+hookedUnitOfWork bind(prototype methods) -> ok
+hookedUnitOfWork detached -> TypeError: A unit of work's implementation requires transaction() | ok
+hookedUnitOfWork other receiver -> ok | TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(undefined) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(null) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(number) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(string) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(function) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(object) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(array) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(subscribe only) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(publish only) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(subscribe+publish) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(subscribe+publish non-function) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(transaction) -> ok
+defaultUnitOfWork bind(transaction non-function) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(four methods) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(four methods one missing) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(four methods one non-function) -> TypeError: A unit of work's implementation requires transaction()
+defaultUnitOfWork bind(prototype methods) -> ok
+defaultUnitOfWork detached -> TypeError: A unit of work's implementation requires transaction() | ok
+defaultUnitOfWork other receiver -> ok | TypeError: A unit of work's implementation requires transaction()
+## bindings
+reader frozen=true {reader:E--=reader implementation:E--=function [behavior/implementation-binding]:E--=true [behavior/reader-binding]:E--=true [wire/definition-integration]:E--=object:name+references+load}
+reader integration {name:E--="@openknot-ts/behavior" references:E--=object:0+length load:E--=function} frozen=true references=[reader] frozen=true adapter=@openknot-ts/behavior
+reader implementation same frozen=- 
+reader reference reader
+writer frozen=true {writer:E--=writer implementation:E--=function [behavior/implementation-binding]:E--=true [flow/writer-binding]:E--=true [wire/definition-integration]:E--=object:name+references+load}
+writer integration {name:E--="@openknot-ts/flow" references:E--=object:0+length load:E--=function} frozen=true references=[writer] frozen=true adapter=@openknot-ts/flow
+writer implementation same frozen=- 
+writer reference writer
+modelWriter frozen=true {writer:E--=modelWriter implementation:E--=object:upsert+upsertAll+delete+deleteAll [behavior/implementation-binding]:E--=true [flow/writer-binding]:E--=true [wire/definition-integration]:E--=object:name+references+load}
+modelWriter integration {name:E--="@openknot-ts/flow" references:E--=object:0+length load:E--=function} frozen=true references=[modelWriter] frozen=true adapter=@openknot-ts/flow
+modelWriter implementation same frozen=false {upsert:EWC=function upsertAll:EWC=function delete:EWC=function deleteAll:EWC=function}
+modelWriter method upsert same=true this=undefined
+modelWriter method upsertAll same=true this=undefined
+modelWriter method delete same=true this=undefined
+modelWriter method deleteAll same=true this=undefined
+modelWriter reference writer
+publisher frozen=true {publisher:E--=publisher implementation:E--=function [behavior/implementation-binding]:E--=true [flow/publisher-binding]:E--=true [wire/definition-integration]:E--=object:name+references+load}
+publisher integration {name:E--="@openknot-ts/flow" references:E--=object:0+length load:E--=function} frozen=true references=[publisher] frozen=true adapter=@openknot-ts/flow
+publisher implementation same frozen=- 
+publisher reference publisher
+topic frozen=true {port:E--=topic implementation:E--=object:subscribe+publish [flow/subscription-binding]:E--=true [wire/definition-integration]:E--=object:name+references+load}
+topic integration {name:E--="@openknot-ts/flow" references:E--=object:0+length load:E--=function} frozen=true references=[topic] frozen=true adapter=@openknot-ts/flow
+topic implementation new frozen=true {subscribe:E--=function publish:E--=function}
+topic method subscribe same=false this=implementation
+topic method publish same=false this=implementation
+topic reference port
+guardedTopic frozen=true {port:E--=guardedTopic implementation:E--=object:subscribe+publish [flow/subscription-binding]:E--=true [wire/definition-integration]:E--=object:name+references+load}
+guardedTopic integration {name:E--="@openknot-ts/flow" references:E--=object:0+length load:E--=function} frozen=true references=[guardedTopic] frozen=true adapter=@openknot-ts/flow
+guardedTopic implementation new frozen=true {subscribe:E--=function publish:E--=function}
+guardedTopic method subscribe same=false this=implementation
+guardedTopic method publish same=false this=implementation
+guardedTopic reference port
+broadcast frozen=true {port:E--=broadcast implementation:E--=object:subscribe+publish [flow/subscription-binding]:E--=true [wire/definition-integration]:E--=object:name+references+load}
+broadcast integration {name:E--="@openknot-ts/flow" references:E--=object:0+length load:E--=function} frozen=true references=[broadcast] frozen=true adapter=@openknot-ts/flow
+broadcast implementation new frozen=true {subscribe:E--=function publish:E--=function}
+broadcast method subscribe same=false this=implementation
+broadcast method publish same=false this=implementation
+broadcast reference port
+guardedBroadcast frozen=true {port:E--=guardedBroadcast implementation:E--=object:subscribe+publish [flow/subscription-binding]:E--=true [wire/definition-integration]:E--=object:name+references+load}
+guardedBroadcast integration {name:E--="@openknot-ts/flow" references:E--=object:0+length load:E--=function} frozen=true references=[guardedBroadcast] frozen=true adapter=@openknot-ts/flow
+guardedBroadcast implementation new frozen=true {subscribe:E--=function publish:E--=function}
+guardedBroadcast method subscribe same=false this=implementation
+guardedBroadcast method publish same=false this=implementation
+guardedBroadcast reference port
+unitOfWork frozen=true {unitOfWork:E--=unitOfWork implementation:E--=object:transaction [flow/unit-of-work-binding]:E--=true [wire/definition-integration]:E--=object:name+references+load}
+unitOfWork integration {name:E--="@openknot-ts/flow" references:E--=object:0+length load:E--=function} frozen=true references=[unitOfWork] frozen=true adapter=@openknot-ts/flow
+unitOfWork implementation new frozen=true {transaction:E--=function}
+unitOfWork method transaction same=false this=implementation
+unitOfWork reference unitOfWork
+hookedUnitOfWork frozen=true {unitOfWork:E--=hookedUnitOfWork implementation:E--=object:transaction [flow/unit-of-work-binding]:E--=true [wire/definition-integration]:E--=object:name+references+load}
+hookedUnitOfWork integration {name:E--="@openknot-ts/flow" references:E--=object:0+length load:E--=function} frozen=true references=[hookedUnitOfWork] frozen=true adapter=@openknot-ts/flow
+hookedUnitOfWork implementation new frozen=true {transaction:E--=function}
+hookedUnitOfWork method transaction same=false this=implementation
+hookedUnitOfWork reference unitOfWork
+defaultUnitOfWork frozen=true {unitOfWork:E--=defaultUnitOfWork implementation:E--=object:transaction [flow/unit-of-work-binding]:E--=true [wire/definition-integration]:E--=object:name+references+load}
+defaultUnitOfWork integration {name:E--="@openknot-ts/flow" references:E--=object:0+length load:E--=function} frozen=true references=[defaultUnitOfWork] frozen=true adapter=@openknot-ts/flow
+defaultUnitOfWork implementation new frozen=true {transaction:E--=function}
+defaultUnitOfWork method transaction same=false this=implementation
+defaultUnitOfWork reference unitOfWork
+topic late replacement -> kept
+## predicates isReader isReaderBinding isReaderComposition isWriter isModelWriter isWriterBinding isWriterComposition isPublisher isPublisherBinding isSubscription isSubscriptionBinding isTopic isBroadcast isUnitOfWork isUnitOfWorkBinding isCapability isImplementationBinding isOutputPort
+reader                                           1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+writer                                           0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+modelWriter                                      0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 1
+publisher                                        0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 1
+topic                                            0 0 0 0 0 0 0 0 0 1 0 1 0 0 0 0 0 1
+guardedTopic                                     0 0 0 0 0 0 0 0 0 1 0 1 0 0 0 0 0 1
+broadcast                                        0 0 0 0 0 0 0 0 0 1 0 0 1 0 0 0 0 1
+guardedBroadcast                                 0 0 0 0 0 0 0 0 0 1 0 0 1 0 0 0 0 1
+unitOfWork                                       0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 1
+hookedUnitOfWork                                 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 1
+defaultUnitOfWork                                0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 1
+capability                                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0
+reader binding                                   0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+writer binding                                   0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 1 0
+modelWriter binding                              0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+publisher binding                                0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 1 0
+topic binding                                    0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+guardedTopic binding                             0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+broadcast binding                                0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+guardedBroadcast binding                         0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+unitOfWork binding                               0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+hookedUnitOfWork binding                         0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+defaultUnitOfWork binding                        0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+readerComposition                                0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+writerComposition                                0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 1
+undefined                                        0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+null                                             0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+number                                           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+string                                           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+function                                         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+{}                                               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+[]                                               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+true marker only                                 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+greedy proxy                                     1 0 1 1 1 0 1 1 0 1 0 0 0 1 0 1 0 1
+revoked proxy                                    !TypeError !TypeError !TypeError !TypeError !TypeError !TypeError !TypeError !TypeError !TypeError !TypeError !TypeError !TypeError !TypeError !TypeError !TypeError !TypeError !TypeError !TypeError
+proxy reader                                     1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+proxy writer                                     0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+proxy modelWriter                                0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 1
+proxy publisher                                  0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 1
+proxy topic                                      0 0 0 0 0 0 0 0 0 1 0 1 0 0 0 0 0 1
+proxy guardedTopic                               0 0 0 0 0 0 0 0 0 1 0 1 0 0 0 0 0 1
+proxy broadcast                                  0 0 0 0 0 0 0 0 0 1 0 0 1 0 0 0 0 1
+proxy guardedBroadcast                           0 0 0 0 0 0 0 0 0 1 0 0 1 0 0 0 0 1
+proxy unitOfWork                                 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 1
+proxy hookedUnitOfWork                           0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 1
+proxy defaultUnitOfWork                          0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 1
+proxy capability                                 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0
+proxy reader binding                             0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+proxy writer binding                             0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 1 0
+proxy modelWriter binding                        0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+proxy publisher binding                          0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 1 0
+proxy topic binding                              0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+proxy guardedTopic binding                       0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+proxy broadcast binding                          0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+proxy guardedBroadcast binding                   0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+proxy unitOfWork binding                         0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+proxy hookedUnitOfWork binding                   0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+proxy defaultUnitOfWork binding                  0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+copy writer                                      0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+copy modelWriter                                 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 1
+copy publisher                                   0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 1
+copy topic                                       0 0 0 0 0 0 0 0 0 1 0 1 0 0 0 0 0 1
+copy broadcast                                   0 0 0 0 0 0 0 0 0 1 0 0 1 0 0 0 0 1
+copy unitOfWork                                  0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 1
+copy writer binding                              0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 1 0
+copy modelWriter binding                         0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+copy publisher binding                           0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 1 0
+copy topic binding                               0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+copy broadcast binding                           0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+copy unitOfWork binding                          0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+copy writerComposition                           0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 1
+reader without binding marker                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader without implementation marker             0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+reader without integration                       0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader without implementation                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+reader without reference                         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader implementation 1                          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+reader implementation null                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+reader implementation {}                         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+reader implementation function                   0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader implementation methods                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+reader reference 1                               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader reference {}                              0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader reference writer                          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader reference modelWriter                     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader reference publisher                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader reference topic                           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader reference guardedTopic                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader reference broadcast                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader reference guardedBroadcast                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader reference unitOfWork                      0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader reference hookedUnitOfWork                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader reference defaultUnitOfWork               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader implementation subscribe only             0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+reader implementation publish only               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+reader implementation subscribe+publish non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+reader implementation transaction only           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+reader implementation transaction non-function   0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+reader implementation three methods              0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+reader implementation four methods               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+reader implementation four methods one non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+reader proxy hiding reader                       0 !TypeError 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+reader proxy hiding implementation               0 !TypeError 0 0 0 !TypeError 0 0 !TypeError 0 0 0 0 0 0 0 !TypeError 0
+writer without binding marker                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+writer without implementation marker             0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+writer without integration                       0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 1 0
+writer without implementation                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+writer without reference                         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+writer implementation 1                          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+writer implementation null                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+writer implementation {}                         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+writer implementation function                   0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 1 0
+writer implementation methods                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+writer reference 1                               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+writer reference {}                              0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+writer reference reader                          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+writer reference modelWriter                     0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 1 0
+writer reference publisher                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+writer reference topic                           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+writer reference guardedTopic                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+writer reference broadcast                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+writer reference guardedBroadcast                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+writer reference unitOfWork                      0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+writer reference hookedUnitOfWork                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+writer reference defaultUnitOfWork               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+writer implementation subscribe only             0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+writer implementation publish only               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+writer implementation subscribe+publish non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+writer implementation transaction only           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+writer implementation transaction non-function   0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+writer implementation three methods              0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+writer implementation four methods               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+writer implementation four methods one non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+writer proxy hiding writer                       0 0 0 0 0 !TypeError 0 0 0 0 0 0 0 0 0 0 1 0
+writer proxy hiding implementation               0 !TypeError 0 0 0 !TypeError 0 0 !TypeError 0 0 0 0 0 0 0 !TypeError 0
+modelWriter without binding marker               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter without implementation marker        0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter without integration                  0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter without implementation               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter without reference                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter implementation 1                     0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter implementation null                  0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter implementation {}                    0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter implementation function              0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 1 0
+modelWriter implementation methods               0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter reference 1                          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter reference {}                         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter reference reader                     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter reference writer                     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter reference publisher                  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter reference topic                      0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter reference guardedTopic               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter reference broadcast                  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter reference guardedBroadcast           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter reference unitOfWork                 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter reference hookedUnitOfWork           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter reference defaultUnitOfWork          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter implementation subscribe only        0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter implementation publish only          0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter implementation subscribe+publish non-function 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter implementation transaction only      0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter implementation transaction non-function 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter implementation three methods         0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter implementation four methods          0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter implementation four methods one non-function 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter proxy hiding writer                  0 0 0 0 0 !TypeError 0 0 0 0 0 0 0 0 0 0 0 0
+modelWriter proxy hiding implementation          0 !TypeError 0 0 0 !TypeError 0 0 !TypeError 0 0 0 0 0 0 0 !TypeError 0
+publisher without binding marker                 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+publisher without implementation marker          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+publisher without integration                    0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 1 0
+publisher without implementation                 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+publisher without reference                      0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+publisher implementation 1                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+publisher implementation null                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+publisher implementation {}                      0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+publisher implementation function                0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 1 0
+publisher implementation methods                 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+publisher reference 1                            0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+publisher reference {}                           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+publisher reference reader                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+publisher reference writer                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+publisher reference modelWriter                  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+publisher reference topic                        0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+publisher reference guardedTopic                 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+publisher reference broadcast                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+publisher reference guardedBroadcast             0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+publisher reference unitOfWork                   0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+publisher reference hookedUnitOfWork             0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+publisher reference defaultUnitOfWork            0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0
+publisher implementation subscribe only          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+publisher implementation publish only            0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+publisher implementation subscribe+publish non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+publisher implementation transaction only        0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+publisher implementation transaction non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+publisher implementation three methods           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+publisher implementation four methods            0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+publisher implementation four methods one non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+publisher proxy hiding publisher                 0 0 0 0 0 0 0 0 !TypeError 0 0 0 0 0 0 0 1 0
+publisher proxy hiding implementation            0 !TypeError 0 0 0 !TypeError 0 0 !TypeError 0 0 0 0 0 0 0 !TypeError 0
+topic without binding marker                     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic without implementation marker              0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+topic without integration                        0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+topic without implementation                     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic without reference                          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic implementation 1                           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic implementation null                        0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic implementation {}                          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic implementation function                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic implementation methods                     0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+topic reference 1                                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic reference {}                               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic reference reader                           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic reference writer                           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic reference modelWriter                      0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic reference publisher                        0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic reference guardedTopic                     0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+topic reference broadcast                        0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+topic reference guardedBroadcast                 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+topic reference unitOfWork                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic reference hookedUnitOfWork                 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic reference defaultUnitOfWork                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic implementation subscribe only              0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic implementation publish only                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic implementation subscribe+publish non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic implementation transaction only            0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic implementation transaction non-function    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic implementation three methods               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic implementation four methods                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic implementation four methods one non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+topic proxy hiding port                          0 0 0 0 0 0 0 0 0 0 !TypeError 0 0 0 0 0 0 0
+topic proxy hiding implementation                0 0 0 0 0 0 0 0 0 0 !TypeError 0 0 0 0 0 0 0
+guardedTopic without binding marker              0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic without implementation marker       0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+guardedTopic without integration                 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+guardedTopic without implementation              0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic without reference                   0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic implementation 1                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic implementation null                 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic implementation {}                   0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic implementation function             0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic implementation methods              0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+guardedTopic reference 1                         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic reference {}                        0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic reference reader                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic reference writer                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic reference modelWriter               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic reference publisher                 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic reference topic                     0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+guardedTopic reference broadcast                 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+guardedTopic reference guardedBroadcast          0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+guardedTopic reference unitOfWork                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic reference hookedUnitOfWork          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic reference defaultUnitOfWork         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic implementation subscribe only       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic implementation publish only         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic implementation subscribe+publish non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic implementation transaction only     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic implementation transaction non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic implementation three methods        0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic implementation four methods         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic implementation four methods one non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedTopic proxy hiding port                   0 0 0 0 0 0 0 0 0 0 !TypeError 0 0 0 0 0 0 0
+guardedTopic proxy hiding implementation         0 0 0 0 0 0 0 0 0 0 !TypeError 0 0 0 0 0 0 0
+broadcast without binding marker                 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast without implementation marker          0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+broadcast without integration                    0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+broadcast without implementation                 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast without reference                      0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast implementation 1                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast implementation null                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast implementation {}                      0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast implementation function                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast implementation methods                 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+broadcast reference 1                            0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast reference {}                           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast reference reader                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast reference writer                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast reference modelWriter                  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast reference publisher                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast reference topic                        0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+broadcast reference guardedTopic                 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+broadcast reference guardedBroadcast             0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+broadcast reference unitOfWork                   0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast reference hookedUnitOfWork             0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast reference defaultUnitOfWork            0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast implementation subscribe only          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast implementation publish only            0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast implementation subscribe+publish non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast implementation transaction only        0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast implementation transaction non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast implementation three methods           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast implementation four methods            0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast implementation four methods one non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+broadcast proxy hiding port                      0 0 0 0 0 0 0 0 0 0 !TypeError 0 0 0 0 0 0 0
+broadcast proxy hiding implementation            0 0 0 0 0 0 0 0 0 0 !TypeError 0 0 0 0 0 0 0
+guardedBroadcast without binding marker          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast without implementation marker   0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+guardedBroadcast without integration             0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+guardedBroadcast without implementation          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast without reference               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast implementation 1                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast implementation null             0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast implementation {}               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast implementation function         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast implementation methods          0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+guardedBroadcast reference 1                     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast reference {}                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast reference reader                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast reference writer                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast reference modelWriter           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast reference publisher             0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast reference topic                 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+guardedBroadcast reference guardedTopic          0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+guardedBroadcast reference broadcast             0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0
+guardedBroadcast reference unitOfWork            0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast reference hookedUnitOfWork      0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast reference defaultUnitOfWork     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast implementation subscribe only   0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast implementation publish only     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast implementation subscribe+publish non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast implementation transaction only 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast implementation transaction non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast implementation three methods    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast implementation four methods     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast implementation four methods one non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+guardedBroadcast proxy hiding port               0 0 0 0 0 0 0 0 0 0 !TypeError 0 0 0 0 0 0 0
+guardedBroadcast proxy hiding implementation     0 0 0 0 0 0 0 0 0 0 !TypeError 0 0 0 0 0 0 0
+unitOfWork without binding marker                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork without implementation marker         0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+unitOfWork without integration                   0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+unitOfWork without implementation                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork without reference                     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork implementation 1                      0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork implementation null                   0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork implementation {}                     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork implementation function               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork implementation methods                0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+unitOfWork reference 1                           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork reference {}                          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork reference reader                      0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork reference writer                      0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork reference modelWriter                 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork reference publisher                   0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork reference topic                       0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork reference guardedTopic                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork reference broadcast                   0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork reference guardedBroadcast            0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork reference hookedUnitOfWork            0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+unitOfWork reference defaultUnitOfWork           0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+unitOfWork implementation subscribe only         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork implementation publish only           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork implementation subscribe+publish non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork implementation transaction only       0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+unitOfWork implementation transaction non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork implementation three methods          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork implementation four methods           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork implementation four methods one non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unitOfWork proxy hiding unitOfWork               0 0 0 0 0 0 0 0 0 0 0 0 0 0 !TypeError 0 0 0
+unitOfWork proxy hiding implementation           0 0 0 0 0 0 0 0 0 0 0 0 0 0 !TypeError 0 0 0
+hookedUnitOfWork without binding marker          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork without implementation marker   0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+hookedUnitOfWork without integration             0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+hookedUnitOfWork without implementation          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork without reference               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork implementation 1                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork implementation null             0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork implementation {}               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork implementation function         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork implementation methods          0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+hookedUnitOfWork reference 1                     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork reference {}                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork reference reader                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork reference writer                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork reference modelWriter           0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork reference publisher             0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork reference topic                 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork reference guardedTopic          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork reference broadcast             0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork reference guardedBroadcast      0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork reference unitOfWork            0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+hookedUnitOfWork reference defaultUnitOfWork     0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+hookedUnitOfWork implementation subscribe only   0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork implementation publish only     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork implementation subscribe+publish non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork implementation transaction only 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+hookedUnitOfWork implementation transaction non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork implementation three methods    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork implementation four methods     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork implementation four methods one non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+hookedUnitOfWork proxy hiding unitOfWork         0 0 0 0 0 0 0 0 0 0 0 0 0 0 !TypeError 0 0 0
+hookedUnitOfWork proxy hiding implementation     0 0 0 0 0 0 0 0 0 0 0 0 0 0 !TypeError 0 0 0
+defaultUnitOfWork without binding marker         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork without implementation marker  0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+defaultUnitOfWork without integration            0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+defaultUnitOfWork without implementation         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork without reference              0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork implementation 1               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork implementation null            0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork implementation {}              0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork implementation function        0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork implementation methods         0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+defaultUnitOfWork reference 1                    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork reference {}                   0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork reference reader               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork reference writer               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork reference modelWriter          0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork reference publisher            0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork reference topic                0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork reference guardedTopic         0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork reference broadcast            0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork reference guardedBroadcast     0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork reference unitOfWork           0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+defaultUnitOfWork reference hookedUnitOfWork     0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+defaultUnitOfWork implementation subscribe only  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork implementation publish only    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork implementation subscribe+publish non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork implementation transaction only 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0
+defaultUnitOfWork implementation transaction non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork implementation three methods   0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork implementation four methods    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork implementation four methods one non-function 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+defaultUnitOfWork proxy hiding unitOfWork        0 0 0 0 0 0 0 0 0 0 0 0 0 0 !TypeError 0 0 0
+defaultUnitOfWork proxy hiding implementation    0 0 0 0 0 0 0 0 0 0 0 0 0 0 !TypeError 0 0 0
+## predicates of a second copy
+## isWriter isModelWriter isWriterBinding isWriterComposition isPublisher isPublisherBinding isSubscription isSubscriptionBinding isTopic isBroadcast isUnitOfWork isUnitOfWorkBinding
+reader                                           0 0 0 0 0 0 0 0 0 0 0 0
+writer                                           1 0 0 0 0 0 0 0 0 0 0 0
+modelWriter                                      1 1 0 0 0 0 0 0 0 0 0 0
+publisher                                        0 0 0 0 1 0 0 0 0 0 0 0
+topic                                            0 0 0 0 0 0 1 0 1 0 0 0
+guardedTopic                                     0 0 0 0 0 0 1 0 1 0 0 0
+broadcast                                        0 0 0 0 0 0 1 0 0 1 0 0
+guardedBroadcast                                 0 0 0 0 0 0 1 0 0 1 0 0
+unitOfWork                                       0 0 0 0 0 0 0 0 0 0 1 0
+hookedUnitOfWork                                 0 0 0 0 0 0 0 0 0 0 1 0
+defaultUnitOfWork                                0 0 0 0 0 0 0 0 0 0 1 0
+capability                                       0 0 0 0 0 0 0 0 0 0 0 0
+reader binding                                   0 0 0 0 0 0 0 0 0 0 0 0
+writer binding                                   0 0 1 0 0 0 0 0 0 0 0 0
+modelWriter binding                              0 0 1 0 0 0 0 0 0 0 0 0
+publisher binding                                0 0 0 0 0 1 0 0 0 0 0 0
+topic binding                                    0 0 0 0 0 0 0 1 0 0 0 0
+guardedTopic binding                             0 0 0 0 0 0 0 1 0 0 0 0
+broadcast binding                                0 0 0 0 0 0 0 1 0 0 0 0
+guardedBroadcast binding                         0 0 0 0 0 0 0 1 0 0 0 0
+unitOfWork binding                               0 0 0 0 0 0 0 0 0 0 0 1
+hookedUnitOfWork binding                         0 0 0 0 0 0 0 0 0 0 0 1
+defaultUnitOfWork binding                        0 0 0 0 0 0 0 0 0 0 0 1
+readerComposition                                0 0 0 0 0 0 0 0 0 0 0 0
+writerComposition                                0 0 0 1 0 0 0 0 0 0 0 0
+undefined                                        0 0 0 0 0 0 0 0 0 0 0 0
+null                                             0 0 0 0 0 0 0 0 0 0 0 0
+number                                           0 0 0 0 0 0 0 0 0 0 0 0
+string                                           0 0 0 0 0 0 0 0 0 0 0 0
+function                                         0 0 0 0 0 0 0 0 0 0 0 0
+{}                                               0 0 0 0 0 0 0 0 0 0 0 0
+[]                                               0 0 0 0 0 0 0 0 0 0 0 0
+true marker only                                 0 0 0 0 0 0 0 0 0 0 0 0
+copy writer                                      1 0 0 0 0 0 0 0 0 0 0 0
+copy modelWriter                                 1 1 0 0 0 0 0 0 0 0 0 0
+copy publisher                                   0 0 0 0 1 0 0 0 0 0 0 0
+copy topic                                       0 0 0 0 0 0 1 0 1 0 0 0
+copy broadcast                                   0 0 0 0 0 0 1 0 0 1 0 0
+copy unitOfWork                                  0 0 0 0 0 0 0 0 0 0 1 0
+copy writer binding                              0 0 1 0 0 0 0 0 0 0 0 0
+copy modelWriter binding                         0 0 1 0 0 0 0 0 0 0 0 0
+copy publisher binding                           0 0 0 0 0 1 0 0 0 0 0 0
+copy topic binding                               0 0 0 0 0 0 0 1 0 0 0 0
+copy broadcast binding                           0 0 0 0 0 0 0 1 0 0 0 0
+copy unitOfWork binding                          0 0 0 0 0 0 0 0 0 0 0 1
+copy writerComposition                           0 0 0 1 0 0 0 0 0 0 0 0
+## output
+reader reference=reader resolved implementation
+writer reference=writer resolved implementation
+modelWriter reference=modelWriter 
+publisher reference=publisher resolved new frozen=true {publish:E--=function}
+topic reference=topic 
+guardedTopic reference=guardedTopic 
+broadcast reference=broadcast 
+guardedBroadcast reference=guardedBroadcast 
+unitOfWork reference=unitOfWork 
+hookedUnitOfWork reference=hookedUnitOfWork 
+defaultUnitOfWork reference=defaultUnitOfWork 
+transactional publisher resolved transactional=true frozen=true
+plain publisher resolved transactional=false
+reader normalizeOutputPorts=[reader]
+writer normalizeOutputPorts=[writer]
+modelWriter normalizeOutputPorts=[modelWriter]
+publisher normalizeOutputPorts=[publisher]
+topic normalizeOutputPorts=[topic]
+guardedTopic normalizeOutputPorts=[guardedTopic]
+broadcast normalizeOutputPorts=[broadcast]
+guardedBroadcast normalizeOutputPorts=[guardedBroadcast]
+unitOfWork normalizeOutputPorts=[unitOfWork]
+hookedUnitOfWork normalizeOutputPorts=[hookedUnitOfWork]
+defaultUnitOfWork normalizeOutputPorts=[defaultUnitOfWork]
+capability normalizeOutputPorts=[not an output port]
+readerComposition normalizeOutputPorts=[reader,reader2]
+writerComposition normalizeOutputPorts=[writer,modelWriter]
+plainModelWriter normalizeOutputPorts=[modelWriter2]
+## operations of the binding predicates on a binding that logs what is asked of it and of its parts
+reader isReaderBinding => 1: get [behavior/implementation-binding], has implementation, get implementation, get [behavior/reader-binding], has reader, get reader, reader.get [behavior/reader]
+reader isWriterBinding => 0: get [behavior/implementation-binding], has implementation, get implementation, get [flow/writer-binding], get [flow/writer-binding]
+reader isPublisherBinding => 0: get [behavior/implementation-binding], has implementation, get implementation, get [flow/publisher-binding]
+reader isSubscriptionBinding => 0: get [flow/subscription-binding]
+reader isUnitOfWorkBinding => 0: get [flow/unit-of-work-binding]
+writer isReaderBinding => 0: get [behavior/implementation-binding], has implementation, get implementation, get [behavior/reader-binding]
+writer isWriterBinding => 1: get [behavior/implementation-binding], has implementation, get implementation, get [flow/writer-binding], has writer, get writer, writer.get [flow/writer]
+writer isPublisherBinding => 0: get [behavior/implementation-binding], has implementation, get implementation, get [flow/publisher-binding]
+writer isSubscriptionBinding => 0: get [flow/subscription-binding]
+writer isUnitOfWorkBinding => 0: get [flow/unit-of-work-binding]
+modelWriter isReaderBinding => 0: get [behavior/implementation-binding], has implementation, get implementation
+modelWriter isWriterBinding => 1: get [behavior/implementation-binding], has implementation, get implementation, get [flow/writer-binding], has writer, get writer, writer.get [flow/writer], writer.has model, has implementation
+modelWriter isPublisherBinding => 0: get [behavior/implementation-binding], has implementation, get implementation
+modelWriter isSubscriptionBinding => 0: get [flow/subscription-binding]
+modelWriter isUnitOfWorkBinding => 0: get [flow/unit-of-work-binding]
+publisher isReaderBinding => 0: get [behavior/implementation-binding], has implementation, get implementation, get [behavior/reader-binding]
+publisher isWriterBinding => 0: get [behavior/implementation-binding], has implementation, get implementation, get [flow/writer-binding], get [flow/writer-binding]
+publisher isPublisherBinding => 1: get [behavior/implementation-binding], has implementation, get implementation, get [flow/publisher-binding], has publisher, get publisher, publisher.get [flow/publisher]
+publisher isSubscriptionBinding => 0: get [flow/subscription-binding]
+publisher isUnitOfWorkBinding => 0: get [flow/unit-of-work-binding]
+topic isReaderBinding => 0: get [behavior/implementation-binding]
+topic isWriterBinding => 0: get [behavior/implementation-binding], get [flow/writer-binding]
+topic isPublisherBinding => 0: get [behavior/implementation-binding]
+topic isSubscriptionBinding => 1: get [flow/subscription-binding], has port, get port, port.get [flow/subscription], has implementation, get implementation, get implementation, get implementation, implementation.has subscribe, get implementation, implementation.get subscribe, get implementation, implementation.has publish, get implementation, implementation.get publish
+topic isUnitOfWorkBinding => 0: get [flow/unit-of-work-binding]
+guardedTopic isReaderBinding => 0: get [behavior/implementation-binding]
+guardedTopic isWriterBinding => 0: get [behavior/implementation-binding], get [flow/writer-binding]
+guardedTopic isPublisherBinding => 0: get [behavior/implementation-binding]
+guardedTopic isSubscriptionBinding => 1: get [flow/subscription-binding], has port, get port, port.get [flow/subscription], has implementation, get implementation, get implementation, get implementation, implementation.has subscribe, get implementation, implementation.get subscribe, get implementation, implementation.has publish, get implementation, implementation.get publish
+guardedTopic isUnitOfWorkBinding => 0: get [flow/unit-of-work-binding]
+broadcast isReaderBinding => 0: get [behavior/implementation-binding]
+broadcast isWriterBinding => 0: get [behavior/implementation-binding], get [flow/writer-binding]
+broadcast isPublisherBinding => 0: get [behavior/implementation-binding]
+broadcast isSubscriptionBinding => 1: get [flow/subscription-binding], has port, get port, port.get [flow/subscription], has implementation, get implementation, get implementation, get implementation, implementation.has subscribe, get implementation, implementation.get subscribe, get implementation, implementation.has publish, get implementation, implementation.get publish
+broadcast isUnitOfWorkBinding => 0: get [flow/unit-of-work-binding]
+guardedBroadcast isReaderBinding => 0: get [behavior/implementation-binding]
+guardedBroadcast isWriterBinding => 0: get [behavior/implementation-binding], get [flow/writer-binding]
+guardedBroadcast isPublisherBinding => 0: get [behavior/implementation-binding]
+guardedBroadcast isSubscriptionBinding => 1: get [flow/subscription-binding], has port, get port, port.get [flow/subscription], has implementation, get implementation, get implementation, get implementation, implementation.has subscribe, get implementation, implementation.get subscribe, get implementation, implementation.has publish, get implementation, implementation.get publish
+guardedBroadcast isUnitOfWorkBinding => 0: get [flow/unit-of-work-binding]
+unitOfWork isReaderBinding => 0: get [behavior/implementation-binding]
+unitOfWork isWriterBinding => 0: get [behavior/implementation-binding], get [flow/writer-binding]
+unitOfWork isPublisherBinding => 0: get [behavior/implementation-binding]
+unitOfWork isSubscriptionBinding => 0: get [flow/subscription-binding]
+unitOfWork isUnitOfWorkBinding => 1: get [flow/unit-of-work-binding], has unitOfWork, get unitOfWork, unitOfWork.get [flow/unit-of-work], has implementation, get implementation, get implementation, get implementation, implementation.has transaction, get implementation, implementation.get transaction
+hookedUnitOfWork isReaderBinding => 0: get [behavior/implementation-binding]
+hookedUnitOfWork isWriterBinding => 0: get [behavior/implementation-binding], get [flow/writer-binding]
+hookedUnitOfWork isPublisherBinding => 0: get [behavior/implementation-binding]
+hookedUnitOfWork isSubscriptionBinding => 0: get [flow/subscription-binding]
+hookedUnitOfWork isUnitOfWorkBinding => 1: get [flow/unit-of-work-binding], has unitOfWork, get unitOfWork, unitOfWork.get [flow/unit-of-work], has implementation, get implementation, get implementation, get implementation, implementation.has transaction, get implementation, implementation.get transaction
+defaultUnitOfWork isReaderBinding => 0: get [behavior/implementation-binding]
+defaultUnitOfWork isWriterBinding => 0: get [behavior/implementation-binding], get [flow/writer-binding]
+defaultUnitOfWork isPublisherBinding => 0: get [behavior/implementation-binding]
+defaultUnitOfWork isSubscriptionBinding => 0: get [flow/subscription-binding]
+defaultUnitOfWork isUnitOfWorkBinding => 1: get [flow/unit-of-work-binding], has unitOfWork, get unitOfWork, unitOfWork.get [flow/unit-of-work], has implementation, get implementation, get implementation, get implementation, implementation.has transaction, get implementation, implementation.get transaction
+## operations of [BindPort] on an implementation that logs what is asked of it
+reader bind(function) => ok kept=given: nothing
+reader bind(methods of its own) => TypeError: A reader's implementation must be a function.: nothing
+reader bind(methods of its prototype) => TypeError: A reader's implementation must be a function.: nothing
+reader bind(subscribe only) => TypeError: A reader's implementation must be a function.: nothing
+reader bind(publish only) => TypeError: A reader's implementation must be a function.: nothing
+reader bind(subscribe+publish non-function) => TypeError: A reader's implementation must be a function.: nothing
+reader bind(transaction non-function) => TypeError: A reader's implementation must be a function.: nothing
+reader bind(three methods) => TypeError: A reader's implementation must be a function.: nothing
+reader bind(a method that is not one) => TypeError: A reader's implementation must be a function.: nothing
+reader bind(empty) => TypeError: A reader's implementation must be a function.: nothing
+writer bind(function) => ok kept=given: nothing
+writer bind(methods of its own) => TypeError: A writer's implementation must be a function.: nothing
+writer bind(methods of its prototype) => TypeError: A writer's implementation must be a function.: nothing
+writer bind(subscribe only) => TypeError: A writer's implementation must be a function.: nothing
+writer bind(publish only) => TypeError: A writer's implementation must be a function.: nothing
+writer bind(subscribe+publish non-function) => TypeError: A writer's implementation must be a function.: nothing
+writer bind(transaction non-function) => TypeError: A writer's implementation must be a function.: nothing
+writer bind(three methods) => TypeError: A writer's implementation must be a function.: nothing
+writer bind(a method that is not one) => TypeError: A writer's implementation must be a function.: nothing
+writer bind(empty) => TypeError: A writer's implementation must be a function.: nothing
+modelWriter bind(function) => TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.: nothing
+modelWriter bind(methods of its own) => ok kept=given: get upsert, get upsertAll, get delete, get deleteAll
+modelWriter bind(methods of its prototype) => ok kept=given: get upsert, get upsertAll, get delete, get deleteAll
+modelWriter bind(subscribe only) => TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.: get upsert
+modelWriter bind(publish only) => TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.: get upsert
+modelWriter bind(subscribe+publish non-function) => TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.: get upsert
+modelWriter bind(transaction non-function) => TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.: get upsert
+modelWriter bind(three methods) => TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.: get upsert, get upsertAll, get delete, get deleteAll
+modelWriter bind(a method that is not one) => TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.: get upsert, get upsertAll, get delete
+modelWriter bind(empty) => TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.: get upsert
+publisher bind(function) => ok kept=given: nothing
+publisher bind(methods of its own) => TypeError: A publisher's implementation must be a function.: nothing
+publisher bind(methods of its prototype) => TypeError: A publisher's implementation must be a function.: nothing
+publisher bind(subscribe only) => TypeError: A publisher's implementation must be a function.: nothing
+publisher bind(publish only) => TypeError: A publisher's implementation must be a function.: nothing
+publisher bind(subscribe+publish non-function) => TypeError: A publisher's implementation must be a function.: nothing
+publisher bind(transaction non-function) => TypeError: A publisher's implementation must be a function.: nothing
+publisher bind(three methods) => TypeError: A publisher's implementation must be a function.: nothing
+publisher bind(a method that is not one) => TypeError: A publisher's implementation must be a function.: nothing
+publisher bind(empty) => TypeError: A publisher's implementation must be a function.: nothing
+topic bind(function) => TypeError: A topic's implementation requires subscribe and publish functions: nothing
+topic bind(methods of its own) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+topic bind(methods of its prototype) => ok kept=new: get subscribe, get publish
+topic bind(subscribe only) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+topic bind(publish only) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+topic bind(subscribe+publish non-function) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+topic bind(transaction non-function) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+topic bind(three methods) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+topic bind(a method that is not one) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+topic bind(empty) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedTopic bind(function) => TypeError: A topic's implementation requires subscribe and publish functions: nothing
+guardedTopic bind(methods of its own) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedTopic bind(methods of its prototype) => ok kept=new: get subscribe, get publish
+guardedTopic bind(subscribe only) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedTopic bind(publish only) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedTopic bind(subscribe+publish non-function) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedTopic bind(transaction non-function) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedTopic bind(three methods) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedTopic bind(a method that is not one) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedTopic bind(empty) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
+broadcast bind(function) => TypeError: A broadcast's implementation requires subscribe and publish functions: nothing
+broadcast bind(methods of its own) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+broadcast bind(methods of its prototype) => ok kept=new: get subscribe, get publish
+broadcast bind(subscribe only) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+broadcast bind(publish only) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+broadcast bind(subscribe+publish non-function) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+broadcast bind(transaction non-function) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+broadcast bind(three methods) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+broadcast bind(a method that is not one) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+broadcast bind(empty) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedBroadcast bind(function) => TypeError: A broadcast's implementation requires subscribe and publish functions: nothing
+guardedBroadcast bind(methods of its own) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedBroadcast bind(methods of its prototype) => ok kept=new: get subscribe, get publish
+guardedBroadcast bind(subscribe only) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedBroadcast bind(publish only) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedBroadcast bind(subscribe+publish non-function) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedBroadcast bind(transaction non-function) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedBroadcast bind(three methods) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedBroadcast bind(a method that is not one) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+guardedBroadcast bind(empty) => TypeError: A broadcast's implementation requires subscribe and publish functions: get subscribe, get publish
+unitOfWork bind(function) => TypeError: A unit of work's implementation requires transaction(): nothing
+unitOfWork bind(methods of its own) => TypeError: A unit of work's implementation requires transaction(): get transaction
+unitOfWork bind(methods of its prototype) => ok kept=new: get transaction, get transaction
+unitOfWork bind(subscribe only) => TypeError: A unit of work's implementation requires transaction(): get transaction
+unitOfWork bind(publish only) => TypeError: A unit of work's implementation requires transaction(): get transaction
+unitOfWork bind(subscribe+publish non-function) => TypeError: A unit of work's implementation requires transaction(): get transaction
+unitOfWork bind(transaction non-function) => TypeError: A unit of work's implementation requires transaction(): get transaction
+unitOfWork bind(three methods) => TypeError: A unit of work's implementation requires transaction(): get transaction
+unitOfWork bind(a method that is not one) => TypeError: A unit of work's implementation requires transaction(): get transaction
+unitOfWork bind(empty) => TypeError: A unit of work's implementation requires transaction(): get transaction
+hookedUnitOfWork bind(function) => TypeError: A unit of work's implementation requires transaction(): nothing
+hookedUnitOfWork bind(methods of its own) => TypeError: A unit of work's implementation requires transaction(): get transaction
+hookedUnitOfWork bind(methods of its prototype) => ok kept=new: get transaction, get transaction
+hookedUnitOfWork bind(subscribe only) => TypeError: A unit of work's implementation requires transaction(): get transaction
+hookedUnitOfWork bind(publish only) => TypeError: A unit of work's implementation requires transaction(): get transaction
+hookedUnitOfWork bind(subscribe+publish non-function) => TypeError: A unit of work's implementation requires transaction(): get transaction
+hookedUnitOfWork bind(transaction non-function) => TypeError: A unit of work's implementation requires transaction(): get transaction
+hookedUnitOfWork bind(three methods) => TypeError: A unit of work's implementation requires transaction(): get transaction
+hookedUnitOfWork bind(a method that is not one) => TypeError: A unit of work's implementation requires transaction(): get transaction
+hookedUnitOfWork bind(empty) => TypeError: A unit of work's implementation requires transaction(): get transaction
+defaultUnitOfWork bind(function) => TypeError: A unit of work's implementation requires transaction(): nothing
+defaultUnitOfWork bind(methods of its own) => TypeError: A unit of work's implementation requires transaction(): get transaction
+defaultUnitOfWork bind(methods of its prototype) => ok kept=new: get transaction, get transaction
+defaultUnitOfWork bind(subscribe only) => TypeError: A unit of work's implementation requires transaction(): get transaction
+defaultUnitOfWork bind(publish only) => TypeError: A unit of work's implementation requires transaction(): get transaction
+defaultUnitOfWork bind(subscribe+publish non-function) => TypeError: A unit of work's implementation requires transaction(): get transaction
+defaultUnitOfWork bind(transaction non-function) => TypeError: A unit of work's implementation requires transaction(): get transaction
+defaultUnitOfWork bind(three methods) => TypeError: A unit of work's implementation requires transaction(): get transaction
+defaultUnitOfWork bind(a method that is not one) => TypeError: A unit of work's implementation requires transaction(): get transaction
+defaultUnitOfWork bind(empty) => TypeError: A unit of work's implementation requires transaction(): get transaction

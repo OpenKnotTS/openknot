@@ -804,14 +804,15 @@ test("an output plug binds UoW and writers to the same scoped native session", a
 });
 
 test("native driver methods keep their object as this after binding", async () => {
-  const driver = {
-    commits: 0,
+  class Driver {
+    commits = 0;
     async transaction<T>(work: () => Promise<T>): Promise<T> {
       const result = await work();
       this.commits++;
       return result;
-    },
-  };
+    }
+  }
+  const driver = new Driver();
   const database = unitOfWork();
   const action = command({ run: () => success() });
   const app = await application([action, plug({ port: database, bind: () => driver })], database);

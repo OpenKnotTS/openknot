@@ -1,6 +1,6 @@
 import { InputCancelledError, InternalFlowError, PostCommitError, UnitOfWorkError } from "../errors.ts";
 import type { ExecutionIdentity } from "../execution.ts";
-import type { HookExecutionContext, ResolvedHook } from "../hook.ts";
+import type { ResolvedHook } from "../hook.ts";
 import type {
   CommitContext,
   UnitOfWorkContext,
@@ -13,24 +13,23 @@ import type {
 } from "../unit-of-work.ts";
 import type { ExecutionLifetime } from "./cancellation.ts";
 import { executionLifetime } from "./cancellation.ts";
+import { createCommitListeners } from "./commit-listeners.ts";
+import type { ExecutionState } from "./execution-context.ts";
+import { createExecutionContext } from "./execution-context.ts";
 import type { ExecutionLogs } from "./execution-logs.ts";
 import { observeExecution } from "./execution-logs.ts";
 import type { ExecutionFrame } from "./execution-runtime.ts";
 import { createJournal } from "./journal.ts";
 import type { Journal } from "./journal.ts";
 import { executionError, plugFailure, requireVoidOutcome } from "./safety.ts";
-import type { CommitListener, CommittedChange } from "./wire/changes.ts";
+import type { CommitListener } from "./wire/changes.ts";
+import { createWrites } from "./write-runtime.ts";
+import type { Write } from "./write-runtime.ts";
 import type { Outcome } from "@openknot-ts/behavior";
 import { failure, InternalBehaviorError } from "@openknot-ts/behavior";
 import { isCancellation, protectAsync, requireOutcome } from "@openknot-ts/behavior/internal/safety";
 import type { PropagationCarrier, Tracing } from "@openknot-ts/tracing";
 import { bindTrace } from "@openknot-ts/tracing";
-import { isThenable, mapFailure } from "@openknot-ts/wire/internal/synchronous";
-import { AsyncLocalStorage } from "node:async_hooks";
-
-export interface ExecutionState extends HookExecutionContext {
-  readonly propagation?: PropagationCarrier | undefined;
-}
 
 export interface RuntimeUnitOfWork {
   readonly kind: "unit-of-work";
@@ -47,7 +46,7 @@ const withoutReceipts: CommitContext = Object.freeze({
   },
 });
 
-interface Work {
+export interface Work {
   readonly driver: RuntimeUnitOfWork;
   readonly mode: UnitOfWorkMode;
   readonly context: ExecutionState;
@@ -70,16 +69,6 @@ function committedOf(work: Work): CommitContext {
   return work.journal?.committed ?? withoutReceipts;
 }
 
-/**
- * Everything an execution reads from async context, as one immutable value: its scope's frame, the Unit of Work it
- * runs in and its own signal, actor and propagation. Changing any of them enters one new context.
- */
-interface ExecutionContext {
-  readonly frame?: ExecutionFrame | undefined;
-  readonly work?: Work | undefined;
-  readonly execution?: ExecutionState | undefined;
-}
-
 /** A beforeCommit hook's internal failure and this execution's own cancellation keep their classification. */
 function ownFailure(error: Error, signal: AbortSignal): boolean {
   return (
@@ -89,81 +78,21 @@ function ownFailure(error: Error, signal: AbortSignal): boolean {
 
 /** Application-local async carrier. Every native input starts an isolated execution. */
 export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs) {
-  const contexts = new AsyncLocalStorage<ExecutionContext>();
-  const currentWork = (): Work | undefined => contexts.getStore()?.work;
-  const currentExecution = (): ExecutionState | undefined => contexts.getStore()?.execution;
-  const listeners = new Set<CommitListener>();
-
-  const record = (identity: Parameters<CommitListener["recorded"]>[0]) => {
-    for (const listener of listeners) {
-      listener.recorded(identity);
-    }
-  };
+  const current = createExecutionContext<Work, Write>();
+  const { work: currentWork, execution: currentExecution } = current;
+  const commits = createCommitListeners();
 
   /** A Unit of Work keeps a journal only once it writes or a publication reads its receipts. */
-  const journalOf = (work: Work): Journal => (work.journal ??= createJournal(record));
+  const journalOf = (work: Work): Journal => (work.journal ??= createJournal(commits.record));
 
-  /** Ends what a Unit of Work started for the read layers; returns their failures. */
-  function settleListeners(
-    journal: Journal | undefined,
-    completions: readonly ((committed: boolean) => void)[],
-    committed: boolean,
-  ): unknown[] {
-    const errors: unknown[] = [];
-
-    for (const completion of completions) {
-      try {
-        completion(committed);
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-
-    if (journal === undefined) {
-      return errors;
-    }
-
-    errors.push(...journal.recordFailures);
-
-    if (listeners.size === 0) {
-      return errors;
-    }
-
-    const identities = journal.identities();
-
-    if (identities.length === 0) {
-      return errors;
-    }
-
-    for (const listener of listeners) {
-      try {
-        listener.settled(identities);
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    return errors;
+  function activeWork(current: Work | undefined): Work | undefined {
+    return current?.phase === "run" || current?.phase === "beforeCommit" ? current : undefined;
   }
 
-  /** Delivers committed changes to every listener and returns their failures; one failure does not stop the others. */
-  async function deliver(changes: readonly CommittedChange[]): Promise<unknown[]> {
-    const errors: unknown[] = [];
-    if (changes.length === 0) {
-      return errors;
-    }
-    for (const listener of listeners) {
-      try {
-        await listener.committed(changes);
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    return errors;
-  }
+  const write = createWrites(current, commits, activeWork, journalOf);
 
   function active(): Work | undefined {
-    const current = currentWork();
-    return current?.phase === "run" || current?.phase === "beforeCommit" ? current : undefined;
+    return activeWork(currentWork());
   }
 
   /** Effects and publications are staged until the effects phase ends. */
@@ -274,7 +203,7 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
     const afterTransaction = <R>(run: (state: ExecutionState) => Promise<R>): Promise<R> => {
       settled ??= executionLifetime();
       const state: ExecutionState = Object.freeze({ ...work.context, signal: settled.signal });
-      return contexts.run({ ...contexts.getStore(), execution: state }, () => run(state));
+      return current.withState(state, () => run(state));
     };
 
     const hasHooks = (phase: keyof UowHooks): boolean => (work.driver.hooks[phase]?.length ?? 0) > 0;
@@ -391,7 +320,7 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
           hasHooks("afterCommit") ||
           work.effects.length > 0 ||
           work.publications.length > 0 ||
-          ((work.journal?.entries.size ?? 0) > 0 && listeners.size > 0) ||
+          ((work.journal?.entries.size ?? 0) > 0 && commits.size > 0) ||
           work.completions.length > 0
         ) {
           // Committed work runs to completion: a failing hook or effect does not stop the others, and the staged
@@ -400,7 +329,7 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
             const failures: unknown[] = await hooks(work, "afterCommit", { status, mode: work.mode }, state, true);
             const hooksFailed = failures.length > 0;
             const listenerFailures =
-              work.journal !== undefined && listeners.size > 0 ? await deliver(work.journal.changes()) : [];
+              work.journal !== undefined && commits.size > 0 ? await commits.deliver(work.journal.changes()) : [];
 
             for (const completion of work.completions.splice(0)) {
               try {
@@ -487,7 +416,7 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
         );
       };
 
-      const listenerFailures = settleListeners(work.journal, work.completions.splice(0), work.committed);
+      const listenerFailures = commits.settle(work.journal, work.completions.splice(0), work.committed);
 
       if (listenerFailures.length > 0) {
         cleanupFailed("changes", "Unit of Work listeners failed to settle", listenerFailures);
@@ -536,139 +465,31 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
       }
     },
     subscribe(listener: CommitListener): () => void {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+      return commits.subscribe(listener);
     },
     get commitContext() {
       const work = currentWork();
       return work === undefined ? undefined : journalOf(work).committed;
     },
-    write(run: () => unknown, args: readonly unknown[] = [], writer?: object): unknown {
-      const work = active();
-      const journal = work === undefined ? undefined : journalOf(work);
-      const token = journal?.begin();
-
-      function recorded(result: unknown): unknown {
-        if (work === undefined || journal === undefined || token === undefined) {
-          const standalone = createJournal(record);
-          const standaloneToken = standalone.begin();
-          if (!standalone.finish(standaloneToken, result, args, writer)) {
-            return result;
-          }
-          if (listeners.size === 0) {
-            return result;
-          }
-          return deliver(standalone.changes()).then((errors) => {
-            errors.push(...settleListeners(standalone, [], true));
-            if (errors.length > 0) {
-              throw PostCommitError(
-                "changes",
-                errors.length === 1
-                  ? errors[0]
-                  : new AggregateError(errors, "Unit of Work listeners failed after the write"),
-              );
-            }
-            return result;
-          });
-        }
-        let managed: boolean;
-        try {
-          managed = journal.finish(token, result, args, writer);
-        } catch (error) {
-          work.failed ??= executionError(error, work.context.signal);
-          throw error;
-        }
-        if (managed && work.mode === "read-only") {
-          const error = UnitOfWorkError("A read-only Unit of Work cannot persist changes");
-          work.failed ??= error;
-          throw error;
-        }
-        return result;
-      }
-
-      function failed(error: unknown): never {
-        if (token !== undefined) {
-          journal!.settle(token);
-        }
-        throw error;
-      }
-
-      // Only the plug's own call is a plug's failure; what the Unit of Work raises around it is its own, and it has
-      // already failed the work itself. The Unit of Work classifies the raw error under its own signal when it
-      // settles the writes, while the caller receives it under the execution that made the call.
-      const signal = currentExecution()?.signal;
-      const plugged = (error: unknown): unknown => {
-        if (journal !== undefined && !journal.failures.includes(error)) {
-          journal.failures.push(error);
-        }
-        return plugFailure(error, signal);
-      };
-
-      try {
-        const source = mapFailure(run, plugged);
-
-        if (isThenable(source)) {
-          const promise = Promise.resolve(source).then(recorded).catch(failed);
-
-          if (journal !== undefined) {
-            journal.inflight.add(promise);
-            void promise.then(
-              () => journal.inflight.delete(promise),
-              () => journal.inflight.delete(promise),
-            );
-          }
-          return promise;
-        }
-
-        return recorded(source);
-      } catch (error) {
-        return failed(error);
-      }
-    },
-    /** The frame of the scope the current work runs in. */
+    write,
     get frame(): ExecutionFrame | undefined {
-      return contexts.getStore()?.frame;
+      return current.frame();
     },
-    /**
-     * Enters a scope's frame, as its root execution when the scope's signal is that execution's own. Every native
-     * input starts an isolated execution, outside any Unit of Work.
-     */
-    enter<T>(frame: ExecutionFrame, execution: ExecutionState | undefined, work: () => T): T {
-      return contexts.run({ frame, work: undefined, execution }, work);
-    },
-    /** Runs work as an execution of the given frame, by default the current one. */
-    withExecution<T>(state: ExecutionState, work: () => T, entered?: ExecutionFrame): T {
-      const context = contexts.getStore();
-      const frame = entered ?? context?.frame;
-      const running = context?.execution;
-      // Nested work that keeps its caller's frame, signal, actor and propagation needs no context of its own.
-      if (
-        running !== undefined &&
-        context!.frame === frame &&
-        running.signal === state.signal &&
-        running.actor === state.actor &&
-        running.propagation === state.propagation
-      ) {
-        return work();
-      }
-      return contexts.run({ ...context, frame, execution: state }, work);
-    },
+    enter: current.enter,
+    withExecution: current.withExecution,
     get propagation(): PropagationCarrier | undefined {
-      return currentWork()?.context.propagation ?? currentExecution()?.propagation;
+      return current.propagation();
     },
     get activeSignal(): AbortSignal | undefined {
       return active()?.context.signal;
     },
     /** Whether the current work runs after its Unit of Work's transaction ended, as effects and hooks do. */
     get settling(): boolean {
-      return currentWork() !== undefined && active() === undefined;
+      const work = currentWork();
+      return work !== undefined && activeWork(work) === undefined;
     },
-    /**
-     * The current execution's signal, which its port calls, publications and the executions it starts follow. Work
-     * after a transaction ended runs under a signal that only the Unit of Work's completion ends.
-     */
     get executionSignal(): AbortSignal | undefined {
-      return currentExecution()?.signal;
+      return current.executionSignal();
     },
     defers(immediate: boolean): boolean {
       return defers(currentWork(), immediate);
@@ -726,7 +547,7 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
         tracing,
         logs,
         { kind: "unit-of-work", reference: driver.reference },
-        async () => contexts.run({ ...contexts.getStore(), work }, () => root(work, run)),
+        async () => current.withWork(work, () => root(work, run)),
         signal,
       );
     },
@@ -745,7 +566,7 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
 
       const committed = work === undefined ? undefined : committedOf(work);
 
-      if (transactional && !immediate && work !== undefined && active() === work) {
+      if (transactional && !immediate && work !== undefined && activeWork(work) === work) {
         work.transactional.push(send);
       } else if (defers(work, immediate)) {
         work.publications.push(send);

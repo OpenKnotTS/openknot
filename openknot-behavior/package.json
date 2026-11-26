@@ -51,6 +51,10 @@
     "./internal/managed": {
       "types": "./dist/internal/managed.d.ts",
       "import": "./dist/internal/managed.js"
+    },
+    "./internal/model-validation": {
+      "types": "./dist/internal/model-validation.d.ts",
+      "import": "./dist/internal/model-validation.js"
     }
   },
   "scripts": {

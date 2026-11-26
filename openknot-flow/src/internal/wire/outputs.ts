@@ -6,8 +6,9 @@ import { isPublisher, isPublisherBinding, resolvePublisher } from "../../publish
 import type { SubscriptionDefinition } from "../../subscription.ts";
 import { isSubscription, isSubscriptionBinding } from "../../subscription.ts";
 import { isUnitOfWork, isUnitOfWorkBinding } from "../../unit-of-work.ts";
-import { isWriter, isWriterBinding, isWriterComposition } from "../../writer.ts";
+import { isModelWriter, isWriter, isWriterBinding, isWriterComposition } from "../../writer.ts";
 import type { ExecutionEnvironment } from "../execution-runtime.ts";
+import { mapWrites } from "../map-writes.ts";
 import { publication, scopedPublication } from "../publication.ts";
 import { markRecorded } from "../recorded-write.ts";
 import type { SubscriptionImplementation } from "../subscription-execution.ts";
@@ -63,6 +64,25 @@ export function createOutputAdapter(runtime: AdapterRuntime): FamilyAdapter {
       snapshotRequirements(definition.requirements);
       const port = definition.port;
       const members = normalizeOutputPorts(port);
+      const modelWriters = members.filter(isModelWriter);
+      const capabilities = new Map<string, Definition>();
+      for (const member of modelWriters) {
+        for (const capability of member.model.capabilities) {
+          if (capability.name === "__carrier") {
+            throw new TypeError("Reserved requirement name: __carrier");
+          }
+          if (Object.hasOwn(definition.requirements, capability.name)) {
+            throw new TypeError(`Reserved requirement name: ${capability.name}`);
+          }
+          if (capabilities.has(capability.name) && capabilities.get(capability.name) !== capability) {
+            throw new TypeError(`Conflicting capability name: ${capability.name}`);
+          }
+          capabilities.set(capability.name, capability);
+        }
+      }
+      if (modelWriters.length && Object.hasOwn(definition.requirements, "capabilities")) {
+        throw new TypeError("Reserved requirement name: capabilities");
+      }
       if (Object.keys(definition.options).length > 0) {
         throw new TypeError("Unknown plug option");
       }
@@ -70,21 +90,46 @@ export function createOutputAdapter(runtime: AdapterRuntime): FamilyAdapter {
         reference: definition,
         // A publication executes the plug in its own scope, with the environment; the port's guards belong to
         // admission, which the provided port declares.
-        references: members.flatMap((member) =>
-          isSubscription(member) ? [environment] : isUnitOfWork(member) ? Object.values(member.hooks).flat() : [],
-        ) as readonly Definition[],
+        references: [
+          ...capabilities.values(),
+          ...members.flatMap((member) =>
+            isSubscription(member) ? [environment] : isUnitOfWork(member) ? Object.values(member.hooks).flat() : [],
+          ),
+        ] as readonly Definition[],
         // A binding is built from its requirements alone: it is scoped only when one of them is.
         pure: true,
         provider: unit({
           lifetime,
           requirements: {
             ...definition.requirements,
+            ...Object.fromEntries(capabilities),
             ...(members.some(isWriter) ? { __carrier: carrier } : {}),
           } as Readonly<Record<string, Definition>>,
           factory: ({ __carrier, ...dependencies }) => {
+            const capabilityBindings = (member: (typeof modelWriters)[number]) =>
+              Object.freeze(
+                member.model.capabilities.map((capability) =>
+                  Object.freeze({ capability, implementation: dependencies[capability.name] }),
+                ),
+              );
+            const declared = Object.fromEntries(
+              Object.keys(definition.requirements).map((key) => [key, dependencies[key]]),
+            );
+            const capabilityContext =
+              modelWriters.length === 0
+                ? undefined
+                : isWriterComposition(port)
+                  ? Object.fromEntries(
+                      Object.entries(port.members)
+                        .filter(([, member]) => isModelWriter(member))
+                        .map(([name, member]) => [name, capabilityBindings(member as (typeof modelWriters)[number])]),
+                    )
+                  : isModelWriter(port)
+                    ? capabilityBindings(port)
+                    : undefined;
             const bindings = bindPorts(
               definition,
-              dependencies,
+              capabilityContext === undefined ? declared : { ...declared, capabilities: capabilityContext },
               (binding): binding is RuntimeOutputBinding =>
                 isReaderBinding(binding) ||
                 isWriterBinding(binding) ||
@@ -98,11 +143,12 @@ export function createOutputAdapter(runtime: AdapterRuntime): FamilyAdapter {
               if (!isWriterBinding(binding)) {
                 return binding;
               }
-              return binding.writer[BindPort](
+              const implementation = mapWrites(binding.implementation, (call) =>
                 markRecorded((...args: never[]) =>
-                  (__carrier as UnitOfWorkExecutor).write(() => binding.implementation(...args), args, binding.writer),
+                  (__carrier as UnitOfWorkExecutor).write(() => call(...args), args, binding.writer),
                 ),
               );
+              return Reflect.apply(binding.writer[BindPort], binding.writer, [implementation]);
             };
             if (!isWriterComposition(port)) {
               return recorded(bindings);

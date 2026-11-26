@@ -1,13 +1,15 @@
 import type { Requirements } from "../definitions.ts";
 import { isPublisher } from "../publisher.ts";
 import { isSubscription } from "../subscription.ts";
-import { isWriter } from "../writer.ts";
+import { isModelWriter, isWriter } from "../writer.ts";
 import type { ExecutionEnvironment } from "./execution-runtime.ts";
+import { mapWrites } from "./map-writes.ts";
 import type { PublishingPort } from "./publication.ts";
 import { scopedPublication } from "./publication.ts";
 import { isRecorded } from "./recorded-write.ts";
 import { plugFailure } from "./safety.ts";
 import { InternalBehaviorError, isOperation, isReader } from "@openknot-ts/behavior";
+import { ValidateModel } from "@openknot-ts/behavior/internal/model-validation";
 import { isOptionalDependency } from "@openknot-ts/wire";
 import { mapFailure } from "@openknot-ts/wire/internal/synchronous";
 
@@ -61,6 +63,23 @@ export function addCheckpoints(
 
     if (port.kind === "publication") {
       values[key] = scopedPublication(value as Publishing, environment, port.reference);
+      continue;
+    }
+
+    if (isModelWriter(reference)) {
+      values[key] = mapWrites(value, (call, name) => (...args: never[]) => {
+        uow.executionSignal?.throwIfAborted();
+        if (name === "upsert" || name === "upsertAll") {
+          const states = name === "upsertAll" ? (args[0] as unknown as readonly unknown[]) : [args[0]];
+          for (const state of states) {
+            const result = reference.model[ValidateModel](state);
+            if (result.isError) {
+              throw result.error;
+            }
+          }
+        }
+        return isRecorded(call) ? call(...args) : uow.write(() => call(...args), args, reference);
+      });
       continue;
     }
 

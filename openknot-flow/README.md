@@ -167,7 +167,7 @@ const roleWriters = plug({
 });
 ```
 
-- Readers and writers resolve to plain functions: `await ctx.saveRole(role)`. A publisher resolves to `{ publish(message, options?), publishNow(message, options?) }`.
+- Readers and generic writers resolve to plain functions: `await ctx.saveRole(role)`. A publisher resolves to `{ publish(message, options?), publishNow(message, options?) }`.
 - A plug takes one port or one `reader.compose`/`writer.compose`; `bind` returns one implementation per member. Separate plugs share resources through requirements.
 - Bindings are built once per application while nothing they depend on is scoped or transient, otherwise once per scope.
 - Plugs return data or throw; they never return Outcomes.
@@ -193,6 +193,26 @@ A managed entity has an `entity` literal and a scalar `id`. Receipts of managed 
 `unitOfWorkChanges` from `/wire` tells read layers what a Unit of Work changed: `touched(result)`, `wrote(entity)`, `transaction()`, `afterCompletion(effect)` and `subscribe(listener)`. [`@openknot-ts/cache`](../openknot-capabilities/cache/README.md) and [`@openknot-ts/replication`](../openknot-capabilities/replication/README.md) use it.
 
 ## Unit of Work
+
+### Model writers
+
+`writer(Model)` declares one writer whose resolved value has `upsert`, `upsertAll`, `delete` and `deleteAll`. Upserts validate each draft against the model invariants before calling the plug; invalid state is a defect in the execution. Deletes take stored state. The plug must have implementations for the model's capabilities at startup; its `bind` receives them as an ordered `capabilities` list of `{ capability, implementation }`. For a `writer.compose`, the list is keyed by model writer member. Use `writer<F>()` for non-model data such as metrics or projections.
+
+```ts
+const roles = writer(Role);
+// `drizzleWriter` is a unit from the Drizzle writer plug, @openknot-ts/drizzle-writer.
+const storage = plug({
+  port: roles,
+  requirements: { drizzleWriter },
+  bind: ({ drizzleWriter, capabilities }) => drizzleWriter(roleTable, capabilities),
+});
+// In a command that requires roles and a Behavior operation:
+const result = await ctx.renameRoleOp(input);
+if (result.isError) return result;
+const saved = await persist(result.value.output, ctx.roles);
+```
+
+`capabilities` is a tuple typed from the model (`CapabilityBindings<M>`); a storage plug that applies it must receive exactly the model's bindings, so one that drops them does not compile. Register an implementation of each capability the model declares, together with the plug that applies them; a storage plug library documents which, as the [Drizzle plugs](../openknot-plugs/drizzle/README.md) do. A missing implementation fails at startup. For a list, `persist` calls `upsertAll` and then `deleteAll`, skipping empty groups. Existing independent writers can still be supplied as `{ upsert, delete }`.
 
 Commands run `read-write` and queries `read-only` in `defaultUnitOfWork`, unless a handler declares `unitOfWork: anotherUow`. Nested calls join the same Unit of Work; a read-only one cannot be upgraded, and a nested failure marks it for rollback.
 

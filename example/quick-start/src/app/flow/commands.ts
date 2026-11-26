@@ -16,13 +16,14 @@ export const createRoleCommand = command<RoleState, RoleState>()({
     }
 
     const { output, events } = result.value;
-    const saved = await ctx.saveRoleWriter(output.next);
+    const saved = await ctx.saveRoleWriter.upsert(output.next);
 
     for (const event of events) {
       await ctx.rolePublisher.publish(event);
     }
 
-    return success(saved.next);
+    const { id, name, active } = saved.next;
+    return success({ id, name, active });
   },
 });
 

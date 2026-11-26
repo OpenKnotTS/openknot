@@ -24,7 +24,10 @@
     "@openknot-ts/wire": "workspace:*",
     "@trpc/server": "catalog:",
     "drizzle-orm": "catalog:",
-    "zod": "catalog:"
+    "zod": "catalog:",
+    "@openknot-ts/versioning": "workspace:*",
+    "@openknot-ts/drizzle-writer": "workspace:*",
+    "@openknot-ts/drizzle-versioning": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "catalog:",

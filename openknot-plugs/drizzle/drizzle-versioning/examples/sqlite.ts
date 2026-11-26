@@ -1,33 +1,72 @@
 import { drizzleVersioning } from "../src/index.ts";
 import { createClient } from "@libsql/client";
-import { VersionConflict, versioningOf } from "@openknot-ts/versioning";
+import { model, success } from "@openknot-ts/behavior";
+import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow";
+import { drizzleWriter, transaction as transactionContract } from "@openknot-ts/drizzle-writer";
+import { command, defaultUnitOfWork, writer } from "@openknot-ts/flow";
+import "@openknot-ts/flow/wire";
+import { VersionConflict, versioned } from "@openknot-ts/versioning";
+import { composeModule, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
 import { drizzle } from "drizzle-orm/libsql";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-const roles = sqliteTable("roles", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  version: integer("version").notNull(),
-});
-
+const table = sqliteTable("roles", { id: text().primaryKey(), name: text().notNull(), version: integer().notNull() });
 const client = createClient({ url: ":memory:" });
 await client.execute("CREATE TABLE roles (id TEXT PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL)");
-
-const rows = versioningOf(drizzleVersioning({ current: () => drizzle({ client }) }));
-
-const inserted = await rows.save(roles, { id: "r1", name: "admin", version: 0 });
-const renamed = await rows.save(roles, { ...inserted, name: "root" });
-console.log(`Saved ${renamed.name} at version ${renamed.version}.`);
-
-// A write from a stale version is rejected.
+const transaction = drizzleUnitOfWork({ database: drizzle({ client }) });
+const Role = model<{ id: string; name: string }>()({ capabilities: [versioned()] });
+const roles = writer(Role);
+const save = command<{ id: string; name: string; version?: number }>()({
+  requirements: { roles },
+  run: async (state, ctx) => success(await ctx.roles.upsert(state)),
+});
+const remove = command<{ id: string; name: string; version: number }>()({
+  requirements: { roles },
+  run: async (state, ctx) => success(await ctx.roles.delete(state)),
+});
+const storage = plug({
+  port: roles,
+  requirements: { drizzleWriter },
+  bind: ({ drizzleWriter, capabilities }) => drizzleWriter(table, capabilities),
+});
+const app = await runApplication(
+  defineApplication({
+    modules: [
+      composeModule({
+        providers: {
+          save,
+          remove,
+          storage,
+          drizzleVersioning,
+          transactions: unit({ provides: transactionContract, factory: () => transaction }),
+          uow: plug({ port: defaultUnitOfWork, bind: () => transaction }),
+        },
+      }),
+    ],
+  }),
+);
 try {
-  await rows.save(roles, { ...inserted, name: "stale" });
-} catch (error) {
-  if (!VersionConflict.is(error)) {
-    throw error;
-  }
-
-  console.log(`A write from version ${inserted.version} was rejected: ${error.type}.`);
+  await app.withScope(async (scope) => {
+    const created = await scope.resolve(save)({ id: "r1", name: "admin" });
+    if (created.isError) {
+      throw created.error;
+    }
+    const renamed = await scope.resolve(save)({ ...created.value.next, name: "root" });
+    if (renamed.isError) {
+      throw renamed.error;
+    }
+    console.log(`Saved ${renamed.value.next.name} at version ${renamed.value.next.version}.`);
+    const stale = await scope.resolve(save)({ ...created.value.next, name: "stale" });
+    if (!stale.isError || !VersionConflict.is(stale.error)) {
+      throw new Error("Expected a version conflict");
+    }
+    console.log(`A write from version ${created.value.next.version} was rejected: VersionConflict.`);
+    const removed = await scope.resolve(remove)(renamed.value.next);
+    if (removed.isError) {
+      throw removed.error;
+    }
+  });
+} finally {
+  await app.stop();
+  client.close();
 }
-
-client.close();

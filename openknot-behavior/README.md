@@ -206,3 +206,13 @@ try {
 ```
 
 [test/composition-types.ts](test/composition-types.ts) checks allowed sources and inferred signatures. The [quick-start](../example/quick-start/README.md) and [modular](../example/modular/README.md) examples use this package in a complete application.
+
+### Capabilities
+
+Models can declare generic capabilities that contribute fields to stored state. Those fields are optional in drafts and are carried through invariant validation; schemas describe only the model's own fields. Capability definitions are opaque identities for later integrations.
+
+```ts
+import { capability, model } from "@openknot-ts/behavior";
+const tagged = capability<{ tag: string }>()({ name: "tagged", fields: ["tag"] });
+const Item = model<{ name: string }>()({ capabilities: [tagged] });
+```

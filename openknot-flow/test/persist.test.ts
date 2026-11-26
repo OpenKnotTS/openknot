@@ -1,5 +1,5 @@
 import { persist, upserted } from "../src/index.ts";
-import { created, deleted, unchanged, updated } from "@openknot-ts/behavior";
+import { created, deleted, unchanged, updated, operation, standalone, success } from "@openknot-ts/behavior";
 import type { OperationOutput } from "@openknot-ts/behavior";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -78,4 +78,57 @@ test("persist() propagates a writer's failure", async () => {
     }),
     failure,
   );
+});
+
+test("persist applies Behavior operation outputs with a model writer", async () => {
+  const calls: string[] = [];
+  const writers = {
+    upsert: async (role: Role) => {
+      calls.push(`one-upsert ${role.id}`);
+      return upserted({ ...role, version: role.version + 1 });
+    },
+    upsertAll: async (roles: readonly Role[]) => {
+      calls.push(`all-upsert ${roles.map((role) => role.id).join(",")}`);
+      return roles.map((role) => upserted({ ...role, version: role.version + 1 }));
+    },
+    delete: async (role: Role) => {
+      calls.push(`one-delete ${role.id}`);
+      return deleted(role);
+    },
+    deleteAll: async (roles: readonly Role[]) => {
+      calls.push(`all-delete ${roles.map((role) => role.id).join(",")}`);
+      return roles.map(deleted);
+    },
+  };
+  const role = (id: string): Role => ({ id, version: 1 });
+  const decide = operation<OperationOutput<Role>>()({ run: (output) => success({ output }) });
+  const execute = standalone(decide);
+  for (const output of [created(role("a")), updated(role("b")), deleted(role("c")), unchanged(role("d"))]) {
+    const result = await execute(output);
+    assert.ok(!result.isError);
+    const actual = await persist(result.value.output, writers);
+    assert.deepEqual(
+      actual,
+      output.changeType === "deleted"
+        ? undefined
+        : output.changeType === "unchanged"
+          ? output.current
+          : { ...output.next, version: 2 },
+    );
+  }
+  const decideBatch = operation<readonly OperationOutput<Role>[]>()({ run: (output) => success({ output }) });
+  const result = await standalone(decideBatch)([
+    deleted(role("e")),
+    created(role("f")),
+    unchanged(role("g")),
+    updated(role("h")),
+  ]);
+  assert.ok(!result.isError);
+  assert.deepEqual(
+    await persist(result.value.output, writers),
+    [role("f"), role("g"), role("h")].map((r, i) => (i === 1 ? r : { ...r, version: 2 })),
+  );
+  assert.deepEqual(await persist([unchanged(role("z"))], writers), [role("z")]);
+  assert.deepEqual(await persist([], writers), []);
+  assert.deepEqual(calls, ["one-upsert a", "one-upsert b", "one-delete c", "all-upsert f,h", "all-delete e"]);
 });

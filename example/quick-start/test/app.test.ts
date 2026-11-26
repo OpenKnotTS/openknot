@@ -19,8 +19,8 @@ import {
 } from "../src/plugs/io/index.ts";
 import { trpcRouter } from "../src/plugs/transport/index.ts";
 import type { AppRouter } from "../src/plugs/transport/index.ts";
-import { standalone, success } from "@openknot-ts/behavior";
-import type { UowActive, UowCommitted } from "@openknot-ts/flow";
+import { deleted, standalone, success } from "@openknot-ts/behavior";
+import type { ModelWriterMethods, UowActive, UowCommitted } from "@openknot-ts/flow";
 import {
   defaultUnitOfWork,
   hook,
@@ -52,6 +52,18 @@ import { once } from "node:events";
 import { test } from "node:test";
 
 const input = { id: "r1", name: "Dispatcher", active: true };
+function fakeRoleWriter(upsert: ModelWriterMethods<typeof Role>["upsert"]): ModelWriterMethods<typeof Role> {
+  return {
+    upsert,
+    upsertAll: (states) => Promise.all(states.map(upsert)),
+    delete: async (state) => deleted(state),
+    deleteAll: async (states) => states.map(deleted),
+  };
+}
+function versionedRole(role: { id: string; name: string; active: boolean }) {
+  return { ...role, version: 1 };
+}
+
 function client(url: string, token = "example-token", headers: Record<string, string> = {}) {
   return createTRPCClient<AppRouter>({
     links: [httpLink({ url: `${url}/trpc`, headers: { authorization: `Bearer ${token}`, ...headers } })],
@@ -102,13 +114,15 @@ test("native persistence writers return upsert results for inserts and updates",
   try {
     await app.withScope(async (scope) => {
       const saveRole = scope.resolve(saveRoleWriter);
-      const inserted = await saveRole(input);
-      assert.deepEqual(inserted, upserted(input));
+      const inserted = await saveRole.upsert(input);
+      assert.deepEqual({ id: inserted.next.id, name: inserted.next.name, active: inserted.next.active }, input);
+      assert.equal(inserted.next.version, 1);
       assert.ok(Object.isFrozen(inserted));
       assert.notEqual(inserted.next, input, "The result is the native returned row, not the submitted object.");
-      const changed = { ...input, name: "Manager" };
-      const updated = await saveRole(changed);
-      assert.deepEqual(updated, upserted(changed));
+      const changed = { ...inserted.next, name: "Manager" };
+      const updated = await saveRole.upsert(changed);
+      assert.equal(updated.next.name, "Manager");
+      assert.equal(updated.next.version, 2);
       assert.deepEqual(await app.resolve(database).select().from(roles), [updated.next]);
       const log = { id: input.id, action: "Stored log" };
       assert.deepEqual(await scope.resolve(saveLogWriter)(log), upserted(log));
@@ -185,6 +199,9 @@ test("tRPC create role saves and publishes, then the listener creates the log", 
       { type: "RoleChanged", role: input },
       { type: "LogCreated", log },
     ]);
+    await assert.rejects(api.createRole.mutate({ ...input, name: "Duplicate" }), code("CONFLICT"));
+    assert.deepEqual(await api.getState.query(), { roles: [input], logs: [log] });
+    assert.equal(received.length, 2, "The refused write publishes nothing.");
   } finally {
     await app.stop();
   }
@@ -255,11 +272,10 @@ test("a listener failure stays with the listener: the role is created and the lo
     const [message, attributes] = await reported.promise;
     assert.match(String(message), / ERROR listener failed$/, "Flow logs the listener's defect by default.");
     assert.ok(InternalFlowError.is((attributes as { readonly error: unknown }).error));
-    assert.deepEqual(
-      await app.resolve(database).select().from(roles),
-      [input],
-      "The role UoW committed independently of its log consumer.",
-    );
+    const savedRoles = await app.resolve(database).select().from(roles);
+    assert.equal(savedRoles.length, 1, "The role UoW committed independently of its log consumer.");
+    assert.deepEqual({ id: savedRoles[0]!.id, name: savedRoles[0]!.name, active: savedRoles[0]!.active }, input);
+    assert.equal(savedRoles[0]!.version, 1);
     assert.deepEqual(
       await app.resolve(database).select().from(logs),
       [],
@@ -315,11 +331,14 @@ test("a request still running when shutdown begins reaches its listener", async 
   const app = await runApplication(application, {
     env: testEnv,
     overrides: [
-      override(saveRoleWriter, async (role) => {
-        entered.resolve();
-        await finish.promise;
-        return upserted(role);
-      }),
+      override(
+        saveRoleWriter,
+        fakeRoleWriter(async (role) => {
+          entered.resolve();
+          await finish.promise;
+          return upserted(versionedRole(role));
+        }),
+      ),
     ],
   });
   const bus = app.resolve(eventBus),
@@ -518,14 +537,18 @@ test(
     const app: Application = await runApplication(application, {
       env: testEnv,
       overrides: [
-        override(saveRoleWriter, async (role) => {
-          const session = await app.resolve(transaction).current();
-          assert.ok(session === app.resolve(transaction).session, "The write opens the command's transaction.");
-          await session.insert(roles).values(role);
-          entered.resolve();
-          await finish.promise;
-          return upserted(role);
-        }),
+        override(
+          saveRoleWriter,
+          fakeRoleWriter(async (role) => {
+            const session = await app.resolve(transaction).current();
+            assert.ok(session === app.resolve(transaction).session, "The write opens the command's transaction.");
+            const stored = versionedRole(role);
+            await session.insert(roles).values(stored);
+            entered.resolve();
+            await finish.promise;
+            return upserted(stored);
+          }),
+        ),
       ],
     });
     const server = app.resolve(httpServer),

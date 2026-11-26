@@ -1,3 +1,4 @@
+import { isCapability } from "../../capability.ts";
 import { isOperation } from "../../operation.ts";
 import { isReader } from "../../reader.ts";
 import { createOperationExecutor } from "../execution.ts";
@@ -14,6 +15,10 @@ export function behaviorAdapter(): DefinitionAdapter {
     adapt(definition: object): AdaptedDefinition | undefined {
       if (isPlug(definition)) {
         return adaptReaderPlug(definition);
+      }
+
+      if (isCapability(definition)) {
+        return { reference: definition, provider: unit.contract() };
       }
 
       if (isReader(definition)) {

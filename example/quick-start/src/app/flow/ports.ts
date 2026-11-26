@@ -1,6 +1,6 @@
 import type { RoleEvent, LogEvent } from "../behavior/events.ts";
 import type { LogState } from "../behavior/models/log.ts";
-import type { RoleState } from "../behavior/models/role.ts";
+import { Role } from "../behavior/models/role.ts";
 import { error, reader } from "@openknot-ts/behavior";
 import { publisher, writer } from "@openknot-ts/flow";
 import type { Upserted } from "@openknot-ts/flow";
@@ -9,7 +9,7 @@ export const AccessDenied = error("AccessDenied");
 export type AccessDenied = ReturnType<typeof AccessDenied>;
 
 // Persistence
-export const saveRoleWriter = writer<(role: RoleState) => Promise<Upserted<RoleState>>>();
+export const saveRoleWriter = writer(Role);
 export const saveLogWriter = writer<(log: LogState) => Promise<Upserted<LogState>>>();
 
 // Messaging

@@ -7,7 +7,7 @@ import type { Publisher, PublisherBinding, ResolvedPublisher } from "../publishe
 import type { SubscriptionBinding } from "../subscription.ts";
 import type { TopicDefinition, ResolvedTopic } from "../topic.ts";
 import type { UnitOfWorkBinding, UnitOfWorkDefinition } from "../unit-of-work.ts";
-import type { Writer, WriterBinding, WriterFunction } from "../writer.ts";
+import type { ModelWriter, ModelWriterMethods, Writer, WriterBinding, WriterFunction } from "../writer.ts";
 import type { ErrorOf } from "@openknot-ts/behavior";
 import type { BehaviorResolved } from "@openknot-ts/behavior/internal/resolved";
 
@@ -31,6 +31,8 @@ export type FlowResolved<D> =
                   ? InputInvoker<D>
                   : D extends Guard<infer I, infer _R, infer O>
                     ? ExecutableGuard<I, ErrorOf<Awaited<O>>>
-                    : D extends Writer<infer F extends WriterFunction> | WriterBinding<infer F extends WriterFunction>
-                      ? F
-                      : BehaviorResolved<D>;
+                    : D extends ModelWriter<infer M>
+                      ? ModelWriterMethods<M>
+                      : D extends Writer<infer F extends WriterFunction> | WriterBinding<infer F extends WriterFunction>
+                        ? F
+                        : BehaviorResolved<D>;

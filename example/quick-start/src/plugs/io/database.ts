@@ -11,7 +11,7 @@ export const database = resource({
 
     try {
       await client.executeMultiple(`
-        CREATE TABLE roles (id TEXT PRIMARY KEY, name TEXT NOT NULL, active INTEGER NOT NULL);
+        CREATE TABLE roles (id TEXT PRIMARY KEY, name TEXT NOT NULL, active INTEGER NOT NULL, version INTEGER NOT NULL);
         CREATE TABLE logs (id TEXT PRIMARY KEY, action TEXT NOT NULL);
       `);
 

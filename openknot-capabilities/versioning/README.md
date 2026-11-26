@@ -1,5 +1,7 @@
 # Versioning
 
-`@openknot-ts/versioning` owns optimistic concurrency semantics. `versioningOf(implementation)` turns native operations into `save(target, row)` and `remove(target, row)`: a row with `version` 0 is inserted, any other row is updated or deleted only where the stored version matches, and a row that changed nothing throws `VersionConflict`. Flow keeps `VersionConflict` as a classified failure and rolls the Unit of Work back.
+Declare `versioned()` in a model’s `capabilities` to add a numeric `version` to stored state; it is optional in a draft. `versioning` is the stable capability identity.
 
-Implementation plugs supply `VersioningImplementation` (`insert`, `update`, `remove`) over a consumer-owned client and augment `VersioningTargets` from `@openknot-ts/versioning/wire` with their target types. Row ↔ domain mapping stays in application code.
+`@openknot-ts/versioning` owns the optimistic concurrency vocabulary: `VersionConflict(target, id, expectedVersion)`, where `id` is a `VersionKey`: the row's primary key value (a string, number, bigint, boolean or `Date`), or for a composite key the values by the JavaScript property names of its columns. A write that matches no row at the expected version throws `VersionConflict`. When a plug, such as a writer, throws it, Flow keeps its identity and rolls the Unit of Work back.
+
+The conditional write itself belongs to data access, as in Spring's `@Version`: an implementation such as [`@openknot-ts/drizzle-versioning`](../../openknot-plugs/drizzle/drizzle-versioning/README.md) writes `version + 1` where the stored version matches, and throws `VersionConflict` when no row changed. Row ↔ domain mapping stays in application code.

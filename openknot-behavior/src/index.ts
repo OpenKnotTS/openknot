@@ -37,3 +37,6 @@ export type {
 } from "./model.ts";
 export { model } from "./model.ts";
 export { standalone } from "./standalone.ts";
+export { capability, isCapability } from "./capability.ts";
+export type { Capability, CapabilityDefinition, CapabilityFields } from "./capability.ts";
+export type { StateOf, DraftOf } from "./model.ts";

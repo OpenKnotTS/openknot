@@ -363,6 +363,12 @@ importers:
       '@openknot-ts/drizzle-uow':
         specifier: workspace:*
         version: link:../../openknot-plugs/drizzle/drizzle-uow
+      '@openknot-ts/drizzle-versioning':
+        specifier: workspace:*
+        version: link:../../openknot-plugs/drizzle/drizzle-versioning
+      '@openknot-ts/drizzle-writer':
+        specifier: workspace:*
+        version: link:../../openknot-plugs/drizzle/drizzle-writer
       '@openknot-ts/flow':
         specifier: workspace:*
         version: link:../../openknot-flow
@@ -387,6 +393,9 @@ importers:
       '@openknot-ts/trpc-router':
         specifier: workspace:*
         version: link:../../openknot-plugs/trpc/trpc-router
+      '@openknot-ts/versioning':
+        specifier: workspace:*
+        version: link:../../openknot-capabilities/versioning
       '@openknot-ts/wire':
         specifier: workspace:*
         version: link:../../openknot-wire
@@ -642,9 +651,6 @@ importers:
       '@openknot-ts/behavior':
         specifier: workspace:*
         version: link:../../openknot-behavior
-      '@openknot-ts/wire':
-        specifier: workspace:*
-        version: link:../../openknot-wire
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
@@ -790,6 +796,15 @@ importers:
       '@openknot-ts/behavior':
         specifier: workspace:*
         version: link:../../../openknot-behavior
+      '@openknot-ts/drizzle-uow':
+        specifier: workspace:*
+        version: link:../drizzle-uow
+      '@openknot-ts/drizzle-writer':
+        specifier: workspace:*
+        version: link:../drizzle-writer
+      '@openknot-ts/flow':
+        specifier: workspace:*
+        version: link:../../../openknot-flow
       '@openknot-ts/versioning':
         specifier: workspace:*
         version: link:../../../openknot-capabilities/versioning
@@ -802,9 +817,40 @@ importers:
       '@types/pg':
         specifier: 'catalog:'
         version: 8.23.1
-      mysql2:
+      pg:
         specifier: 'catalog:'
-        version: 3.24.6(@types/node@24.19.2)
+        version: 8.23.1
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
+  openknot-plugs/drizzle/drizzle-writer:
+    dependencies:
+      drizzle-orm:
+        specifier: 'catalog:'
+        version: 1.0.0-rc.5(@libsql/client@0.18.0)(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(bun-types@1.4.4)(mysql2@3.24.6(@types/node@24.19.2))(pg@8.23.1)(zod@4.6.7)
+    devDependencies:
+      '@libsql/client':
+        specifier: 'catalog:'
+        version: 0.18.0
+      '@openknot-ts/behavior':
+        specifier: workspace:*
+        version: link:../../../openknot-behavior
+      '@openknot-ts/drizzle-uow':
+        specifier: workspace:*
+        version: link:../drizzle-uow
+      '@openknot-ts/flow':
+        specifier: workspace:*
+        version: link:../../../openknot-flow
+      '@openknot-ts/wire':
+        specifier: workspace:*
+        version: link:../../../openknot-wire
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
+      '@types/pg':
+        specifier: 'catalog:'
+        version: 8.23.1
       pg:
         specifier: 'catalog:'
         version: 8.23.1

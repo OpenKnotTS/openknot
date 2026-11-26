@@ -1,3 +1,4 @@
+import type { CapabilityDefinition } from "./capability.ts";
 import type { BehaviorResolved } from "./internal/resolved.ts";
 import type { OperationDefinition } from "./operation.ts";
 import type { Reader, ReaderBinding, ReaderDefinition, ReaderComposition, ReaderFunction } from "./reader.ts";
@@ -32,11 +33,12 @@ declare module "@openknot-ts/wire" {
   }
 
   interface DefinitionTypes {
-    readonly behavior: OperationDefinition | ReaderDefinition;
+    readonly behavior: OperationDefinition | ReaderDefinition | CapabilityDefinition;
   }
 
   interface ContractKinds {
     readonly reader: true;
+    readonly capability: true;
   }
 
   interface DefinitionResults<_D> {

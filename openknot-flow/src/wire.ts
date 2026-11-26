@@ -4,11 +4,11 @@ import type { GuardDefinition } from "./guard.ts";
 import type { HandlerDefinition } from "./handlers.ts";
 import type { HookDefinition } from "./hook.ts";
 import type { FlowResolved } from "./internal/resolved.ts";
-import type { OutputPort, OutputBindings, OutputImplementations } from "./output.ts";
+import type { OutputPort, OutputBindings, OutputImplementation, OutputImplementations } from "./output.ts";
 import type { PublisherDefinition } from "./publisher.ts";
 import type { SubscriptionDefinition } from "./subscription.ts";
 import type { UnitOfWorkDefinition } from "./unit-of-work.ts";
-import type { WriterComposition } from "./writer.ts";
+import type { CapabilityBindings, ModelWriter, WitnessesCapabilities, WriterComposition } from "./writer.ts";
 import type { WriterDefinition } from "./writer.ts";
 import type { ReaderDefinition, ReaderComposition } from "@openknot-ts/behavior";
 import type { Resolved, Plug, PlugHandle, Requirements, ResolvedReferences } from "@openknot-ts/wire";
@@ -18,6 +18,29 @@ declare module "./definitions.ts" {
     readonly wire: Resolved<_D>;
   }
 }
+type WriterCapabilities<P> =
+  P extends ModelWriter<infer M>
+    ? { readonly capabilities: CapabilityBindings<M> }
+    : P extends WriterComposition<infer Members>
+      ? Extract<Members[keyof Members], ModelWriter<unknown>> extends never
+        ? object
+        : {
+            readonly capabilities: {
+              readonly [
+                K in keyof Members as Members[K] extends ModelWriter<unknown> ? K : never
+              ]: Members[K] extends ModelWriter<infer M> ? CapabilityBindings<M> : never;
+            };
+          }
+      : object;
+type WriterImplementations<P> =
+  P extends ModelWriter<infer M>
+    ? OutputImplementations<P> & WitnessesCapabilities<M>
+    : P extends WriterComposition<infer Members>
+      ? {
+          readonly [K in keyof Members]: OutputImplementation<Members[K]> &
+            (Members[K] extends ModelWriter<infer M> ? WitnessesCapabilities<M> : unknown);
+        }
+      : OutputImplementations<P>;
 declare const FlowPlugOptions: unique symbol;
 
 declare module "@openknot-ts/wire" {
@@ -34,7 +57,7 @@ declare module "@openknot-ts/wire" {
         }
       : _P extends WriterDefinition | WriterComposition
         ? {
-            readonly bind: (dependencies: ResolvedReferences<_R>) => OutputImplementations<_P>;
+            readonly bind: (dependencies: ResolvedReferences<_R> & WriterCapabilities<_P>) => WriterImplementations<_P>;
           }
         : _P extends Exclude<OutputPort, ReaderDefinition | ReaderComposition | WriterDefinition | WriterComposition>
           ? {
@@ -65,6 +88,13 @@ declare module "@openknot-ts/wire" {
 
   interface DependencyFields<_D> {
     readonly guards: _D extends { readonly guards: infer G } ? G[keyof G] : never;
+    readonly modelWriterPorts: _D extends Plug<infer P, infer _R>
+      ? P extends WriterComposition<infer Members>
+        ? Members[keyof Members]
+        : P extends ModelWriter<unknown>
+          ? P
+          : never
+      : never;
   }
 
   interface DefinitionResults<_D> {

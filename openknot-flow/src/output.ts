@@ -6,7 +6,15 @@ import { isSubscription, isSubscriptionBinding } from "./subscription.ts";
 import type { Topic } from "./topic.ts";
 import type { UnitOfWorkDefinition, UnitOfWorkBinding } from "./unit-of-work.ts";
 import { isUnitOfWork, isUnitOfWorkBinding } from "./unit-of-work.ts";
-import type { Writer, WriterBinding, WriterDefinition, WriterFunction, WriterComposition } from "./writer.ts";
+import type {
+  ModelWriter,
+  ModelWriterBinding,
+  Writer,
+  WriterBinding,
+  WriterDefinition,
+  WriterFunction,
+  WriterComposition,
+} from "./writer.ts";
 import { isWriter, isWriterBinding, isWriterComposition } from "./writer.ts";
 import type { Reader, ReaderBinding, ReaderDefinition, ReaderFunction, ReaderComposition } from "@openknot-ts/behavior";
 import { isReader, isReaderBinding, isReaderComposition } from "@openknot-ts/behavior";
@@ -38,15 +46,17 @@ export type OutputImplementations<P> = P extends OutputComposition
 export type OutputBinding<P> =
   P extends Reader<infer F extends ReaderFunction>
     ? ReaderBinding<F>
-    : P extends Writer<infer F extends WriterFunction>
-      ? WriterBinding<F>
-      : P extends Publisher<infer Message>
-        ? PublisherBinding<Message>
-        : P extends UnitOfWorkDefinition
-          ? UnitOfWorkBinding
-          : P extends Topic<infer _K, infer _M, infer _G> | Broadcast<infer _N, infer _H>
-            ? SubscriptionBinding<P>
-            : never;
+    : P extends ModelWriter<infer M>
+      ? ModelWriterBinding<M>
+      : P extends Writer<infer F extends WriterFunction>
+        ? WriterBinding<F>
+        : P extends Publisher<infer Message>
+          ? PublisherBinding<Message>
+          : P extends UnitOfWorkDefinition
+            ? UnitOfWorkBinding
+            : P extends Topic<infer _K, infer _M, infer _G> | Broadcast<infer _N, infer _H>
+              ? SubscriptionBinding<P>
+              : never;
 
 export type OutputBindings<P> = P extends OutputComposition
   ? { readonly [K in keyof P["members"]]: OutputBinding<P["members"][K]> }

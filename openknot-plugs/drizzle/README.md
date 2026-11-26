@@ -4,8 +4,11 @@ This folder groups independent workspace packages. It has no package manifest, e
 
 | Package                                                        | Responsibility                                                       |
 | -------------------------------------------------------------- | -------------------------------------------------------------------- |
+| [`@openknot-ts/drizzle-writer`](drizzle-writer/README.md) | Generic SQLite and PostgreSQL model writers |
 | [`@openknot-ts/drizzle-uow`](drizzle-uow/README.md)               | Native transactions for the Unit of Work, with sessions shared by IO |
-| [`@openknot-ts/drizzle-versioning`](drizzle-versioning/README.md) | Versioned insert, update and delete for the versioning contract      |
+| [`@openknot-ts/drizzle-versioning`](drizzle-versioning/README.md) | Optimistic concurrency capability for Drizzle writers        |
 | [`@openknot-ts/drizzle-outbox`](drizzle-outbox/README.md) | Outbox records in the Unit of Work transaction, with lease claims, for SQLite and PostgreSQL |
+
+`drizzle-writer` and the capability implementations need the Unit of Work that Flow runs on: create one `drizzleUnitOfWork`, provide it as drizzle-writer's `transaction` contract and bind `defaultUnitOfWork` to that same contract ([wiring](drizzle-writer/README.md)). A second `drizzleUnitOfWork` writes outside the Flow transaction.
 
 Each package owns its dependencies and `src`, `test` and `dist` directories, and each module lists only its own definitions. The workspace, catalog and lockfile live at the repository root.

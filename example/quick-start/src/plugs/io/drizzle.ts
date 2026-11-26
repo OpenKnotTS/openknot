@@ -2,6 +2,7 @@ import { listRoles, listLogs } from "../../app/behavior/readers.ts";
 import { saveRoleWriter, saveLogWriter, userHasAccessToRole } from "../../app/flow/ports.ts";
 import { transaction } from "./database.ts";
 import { reader } from "@openknot-ts/behavior";
+import { drizzleWriter } from "@openknot-ts/drizzle-writer";
 import { defaultUnitOfWork, upserted, writer } from "@openknot-ts/flow";
 import { actorResolver } from "@openknot-ts/flow/wire";
 import { config, plug } from "@openknot-ts/wire";
@@ -25,6 +26,7 @@ export const roles = sqliteTable("roles", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   active: integer("active", { mode: "boolean" }).notNull(),
+  version: integer("version").notNull(),
 });
 
 export const logs = sqliteTable("logs", {
@@ -44,7 +46,8 @@ export const storage = {
     port: reader.compose({ listRoles, listLogs, userHasAccessToRole }),
     requirements: { transaction, accessConfig },
     bind: ({ transaction, accessConfig }) => ({
-      listRoles: async () => (await transaction.current()).select().from(roles),
+      listRoles: async () =>
+        (await transaction.current()).select({ id: roles.id, name: roles.name, active: roles.active }).from(roles),
       listLogs: async () => (await transaction.current()).select().from(logs),
       userHasAccessToRole: async (userId) => userId !== undefined && userId === accessConfig.ACCESS_ACTOR,
     }),
@@ -52,18 +55,9 @@ export const storage = {
 
   writers: plug({
     port: writer.compose({ saveRoleWriter, saveLogWriter }),
-    requirements: { transaction },
-    bind: ({ transaction }) => ({
-      saveRoleWriter: async (role) => {
-        const session = await transaction.current();
-        const [saved] = await session
-          .insert(roles)
-          .values(role)
-          .onConflictDoUpdate({ target: roles.id, set: role })
-          .returning();
-
-        return upserted(saved!);
-      },
+    requirements: { transaction, drizzleWriter },
+    bind: ({ transaction, drizzleWriter, capabilities }) => ({
+      saveRoleWriter: drizzleWriter(roles, capabilities.saveRoleWriter),
 
       saveLogWriter: async (log) => {
         const session = await transaction.current();

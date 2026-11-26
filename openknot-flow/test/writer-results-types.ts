@@ -125,3 +125,20 @@ persist(changes, { upsert: upsertStates });
 declare const oneOrMany: OperationOutput<State> | readonly OperationOutput<State>[];
 // @ts-expect-error An output that is either one change or a list has no single writer shape.
 persist(oneOrMany, { upsert: upsertStates, delete: deleteStates });
+
+import type { ModelWriterMethods } from "../src/index.ts";
+import { capability, model } from "@openknot-ts/behavior";
+import type { DraftOf, StateOf } from "@openknot-ts/behavior";
+const revision = capability<{ revision: number }>()({ name: "revision", fields: ["revision"] });
+const Item = model<{ id: string }>()({ capabilities: [revision] });
+declare const itemWriter: ModelWriterMethods<typeof Item>;
+declare const draft: DraftOf<typeof Item>;
+declare const stored: StateOf<typeof Item>;
+declare const itemChange: OperationOutput<StateOf<typeof Item>>;
+const createdItem: Promise<StateOf<typeof Item>> = persist(created(draft), itemWriter);
+const maybeItem: Promise<StateOf<typeof Item> | undefined> = persist(itemChange, itemWriter);
+const removedItem: Promise<undefined> = persist(deleted(stored), itemWriter);
+const items: Promise<readonly StateOf<typeof Item>[]> = persist([created(draft), deleted(stored)], itemWriter);
+// @ts-expect-error deleting a draft without capability fields is not allowed
+persist(deleted(draft), itemWriter);
+void [createdItem, maybeItem, removedItem, items];

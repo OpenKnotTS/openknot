@@ -1,3 +1,4 @@
+import type { CapabilityDefinition } from "../capability.ts";
 import type { Event } from "../event.ts";
 import type { ExecutableOperation, Operation, OperationExecutionResult } from "../operation.ts";
 import type { Reader, ReaderBinding, ReaderFunction } from "../reader.ts";
@@ -8,4 +9,6 @@ export type BehaviorResolved<D> =
     ? ExecutableOperation<I, O, E>
     : D extends Reader<infer F extends ReaderFunction> | ReaderBinding<infer F extends ReaderFunction>
       ? F
-      : never;
+      : D extends CapabilityDefinition
+        ? unknown
+        : never;

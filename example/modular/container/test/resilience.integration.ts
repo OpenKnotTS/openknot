@@ -82,9 +82,13 @@ test(
     const probes = app.resolve(healthProbes);
     let paused = false;
     try {
-      // Redis: health turns down while commands and events go on; reconnecting clears the cache and health is up.
+      // Redis: health turns down while commands and events go on; reconnecting clears the cache, and health is up
+      // once the subscriber is ready again too, which its own client does on its own schedule.
       const lost = Promise.withResolvers<void>();
-      const unwatch = app.resolve(redis).connection.commands.watch({ lost: lost.resolve, restored: () => undefined });
+      const restored = Promise.withResolvers<void>();
+      const { connection } = app.resolve(redis);
+      const unwatch = connection.commands.watch({ lost: lost.resolve, restored: () => undefined });
+      const unwatchSubscriber = connection.subscriber.watch({ lost: () => undefined, restored: restored.resolve });
       await docker(["stop", containers.redis]);
       await until(lost.promise, t.signal);
       unwatch();
@@ -94,6 +98,8 @@ test(
       const cleared = nextApplied("clear", undefined, t.signal);
       await docker(["start", containers.redis]);
       await cleared;
+      await until(restored.promise, t.signal);
+      unwatchSubscriber();
       assert.equal(await health(), 200);
 
       // RabbitMQ: health turns down; a command that commits while the broker is down publishes once it is back.

@@ -2,18 +2,20 @@ import type { Deleted, Upserted } from "../src/index.ts";
 import {
   command,
   InternalFlowError,
+  listener,
   PostCommitError,
   publisher,
   query,
   UnitOfWorkError,
+  unitOfWork,
   upserted,
   writer,
 } from "../src/index.ts";
-import { unitOfWorkChanges } from "../src/wire.ts";
-import { application } from "./fixtures/unit-of-work.ts";
+import { provideFlow, unitOfWorkChanges } from "../src/wire.ts";
+import { rejection } from "./fixtures/rejection.ts";
+import { application, recording } from "./fixtures/unit-of-work.ts";
 import { deleted, error, failure, success } from "@openknot-ts/behavior";
-import { VersionConflict } from "@openknot-ts/versioning";
-import { plug } from "@openknot-ts/wire";
+import { composeModule, defineApplication, plug, runApplication } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -286,6 +288,102 @@ test("a read-only Unit of Work rejects managed receipts", async () => {
   }
 });
 
+test("what the Unit of Work raises around a writer call reaches a handler that catches it as itself", async () => {
+  const caught: unknown[] = [];
+  const state = storage();
+  const read = query({
+    requirements: { saveRole },
+    run: async (_, ctx) => {
+      try {
+        await ctx.saveRole(role("r1", "admin"));
+      } catch (error) {
+        caught.push(error);
+        throw error;
+      }
+      return success(undefined);
+    },
+  });
+  const app = await application([...state.definitions, read]);
+  try {
+    const result = await app.withScope((scope) => scope.resolve(read)());
+    assert.ok(result.isError && UnitOfWorkError.is(result.error));
+    assert.equal(caught.length, 1);
+    assert.ok(UnitOfWorkError.is(caught[0]) && caught[0] === result.error, "A read-only refusal is not wrapped again.");
+  } finally {
+    await app.stop();
+  }
+
+  const overlapping = storage({ overlap: 2 });
+  const refused: unknown[] = [];
+  const both = command({
+    requirements: { saveRole },
+    run: async (_, ctx) => {
+      const settled = await Promise.allSettled([ctx.saveRole(role("r1", "a")), ctx.saveRole(role("r1", "b"))]);
+      refused.push(...settled.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : [])));
+      return success(undefined);
+    },
+  });
+  const overlapped = await application([...overlapping.definitions, both]);
+  try {
+    const result = await overlapped.withScope((scope) => scope.resolve(both)());
+    assert.ok(result.isError && UnitOfWorkError.is(result.error));
+    assert.ok(
+      refused.length > 0 && refused.every((error) => UnitOfWorkError.is(error)),
+      "An overlap is not wrapped again.",
+    );
+  } finally {
+    await overlapped.stop();
+  }
+});
+
+test("a listener whose write fails a commit listener fails with the PostCommitError of its changes phase", async () => {
+  const caught: unknown[] = [];
+  const save = writer<(value: Role) => Promise<Upserted<Role>>>();
+  const audit = listener<string>()({
+    tag: "roles.audit",
+    requirements: { save, changes: unitOfWorkChanges },
+    run: async (_, ctx) => {
+      const unsubscribe = ctx.changes.subscribe({
+        recorded() {},
+        committed() {
+          throw new Error("layer failed");
+        },
+        settled() {},
+      });
+      try {
+        await ctx.save(role("r1", "admin"));
+      } catch (error) {
+        caught.push(error);
+        throw error;
+      } finally {
+        unsubscribe();
+      }
+      return success(undefined);
+    },
+  });
+  const app = await runApplication(
+    defineApplication({
+      modules: [
+        provideFlow([audit]),
+        composeModule({
+          providers: {
+            save: plug({ port: save, bind: () => async (value) => upserted(value) }),
+          },
+        }),
+      ],
+    }),
+    { env: {} },
+  );
+  try {
+    const failed = await rejection(app.resolve(audit)({ input: "x" }));
+    assert.ok(PostCommitError.is(failed) && failed.phase === "changes");
+    assert.equal(caught.length, 1);
+    assert.ok(PostCommitError.is(caught[0]) && !InternalFlowError.is(caught[0]), "The handler sees it as itself.");
+  } finally {
+    await app.stop();
+  }
+});
+
 test("nested handlers share one journal", async () => {
   const state = storage();
   const inner = command({
@@ -354,7 +452,9 @@ test("a versioned deletion receipt must keep the input version", async () => {
   assert.ok(advanced.isError && InternalFlowError.is(advanced.error));
 });
 
-test("VersionConflict keeps its identity and fails the command", async () => {
+const SomePlugFailure = error("SomePlugFailure", (id: string) => ({ message: `Plug failure on ${id}`, id }));
+
+test("a typed error a plug throws keeps its identity and fails the command, rolling back its writes", async () => {
   const save = writer<(value: Role) => Promise<Upserted<Role>>>();
   const change = command({
     requirements: { save },
@@ -363,13 +463,70 @@ test("VersionConflict keeps its identity and fails the command", async () => {
   const savePlug = plug({
     port: save,
     bind: () => async (value) => {
-      throw VersionConflict("roles", value.id, value.version!);
+      throw SomePlugFailure(value.id);
+    },
+  });
+  const outcomes: string[] = [];
+  const database = unitOfWork();
+  const app = await application(
+    [savePlug, change, plug({ port: database, bind: () => recording(outcomes) })],
+    database,
+  );
+  try {
+    const result = await app.withScope((scope) => scope.resolve(change)());
+    assert.ok(result.isError);
+    // A plug's typed failure is not part of the inferred error union, so it is narrowed from unknown.
+    const failed: unknown = result.error;
+    assert.ok(SomePlugFailure.is(failed));
+    assert.equal(failed.id, "r1");
+    assert.ok(!InternalFlowError.is(failed));
+    assert.deepEqual(outcomes, ["rollback"]);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("a plain Error a plug throws is an unexpected failure, wrapped as an InternalFlowError", async () => {
+  const save = writer<(value: Role) => Promise<Upserted<Role>>>();
+  const cause = new Error("driver down");
+  const change = command({
+    requirements: { save },
+    run: async (_, ctx) => success(await ctx.save(role("r1", "admin", 3))),
+  });
+  const savePlug = plug({
+    port: save,
+    bind: () => async () => {
+      throw cause;
     },
   });
   const app = await application([savePlug, change]);
   try {
     const result = await app.withScope((scope) => scope.resolve(change)());
-    assert.ok(result.isError && VersionConflict.is(result.error));
+    assert.ok(result.isError && InternalFlowError.is(result.error));
+    assert.equal(result.error.cause, cause);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("a Flow error a plug carries from another execution is wrapped, not kept", async () => {
+  const save = writer<(value: Role) => Promise<Upserted<Role>>>();
+  const foreign = InternalFlowError(new Error("elsewhere"));
+  const change = command({
+    requirements: { save },
+    run: async (_, ctx) => success(await ctx.save(role("r1", "admin", 3))),
+  });
+  const savePlug = plug({
+    port: save,
+    bind: () => async () => {
+      throw foreign;
+    },
+  });
+  const app = await application([savePlug, change]);
+  try {
+    const result = await app.withScope((scope) => scope.resolve(change)());
+    assert.ok(result.isError && InternalFlowError.is(result.error));
+    assert.equal(result.error.cause, foreign);
   } finally {
     await app.stop();
   }

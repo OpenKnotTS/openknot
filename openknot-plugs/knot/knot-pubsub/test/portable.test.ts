@@ -22,7 +22,6 @@ test("the built package emits portable consumer declarations and runs without tR
     ["error-reporting", "openknot-capabilities/error-reporting"],
     ["tracing", "openknot-capabilities/tracing"],
     ["logging", "openknot-capabilities/logging"],
-    ["versioning", "openknot-capabilities/versioning"],
     ["knot-pubsub", "openknot-plugs/knot/knot-pubsub"],
   ] as const) {
     const source = join(workspace, path);

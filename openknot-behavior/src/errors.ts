@@ -14,6 +14,18 @@ export interface ErrorDescription {
 
 const reserved = ["name", "stack", "type"] as const;
 
+/** Marks what `error()` makes; registered, so it holds across copies of a package like `is()` does. */
+const authored = Symbol.for("@openknot-ts/behavior/error");
+
+/** Marks the errors whose factory declared them expected; registered for the same reason. */
+const declaredExpected = Symbol.for("@openknot-ts/behavior/error/expected");
+
+/** What a factory says about its errors beyond their fields. */
+export interface ErrorDeclaration {
+  /** Marks the failures of this kind as anticipated by their author, which `isExpectedError` tells. */
+  readonly expected?: boolean;
+}
+
 type NoFields = Readonly<Record<never, never>>;
 
 /** A frozen, real Error with a literal type discriminator and its described fields. */
@@ -26,6 +38,16 @@ export interface ErrorFactory<Type extends string, Args extends readonly unknown
   readonly type: Type;
   /** Narrows unknown values, such as caught errors, by their type; works across copies of a package. */
   is(value: unknown): value is TypedError<Type, Fields>;
+}
+
+/** Whether a value, such as a caught error, was made by some `error()` factory, whatever its type. */
+export function isTypedError(value: unknown): value is TypedError<string> {
+  return value instanceof Error && Reflect.get(value, authored) === true;
+}
+
+/** Whether a value was made by an `error()` factory that declared its errors `expected`. */
+export function isExpectedError(value: unknown): value is TypedError<string> {
+  return isTypedError(value) && Reflect.get(value, declaredExpected) === true;
 }
 
 /** Engines that support it (Node, Bun, Deno) start the stack at the caller instead of the factory. */
@@ -42,11 +64,12 @@ export function error<
   const Type extends string,
   Args extends readonly unknown[],
   const Fields extends ErrorDescription,
->(type: Type, describe: (...args: Args) => Fields): ErrorFactory<Type, Args, Fields>;
+>(type: Type, describe: (...args: Args) => Fields, declaration?: ErrorDeclaration): ErrorFactory<Type, Args, Fields>;
 
 export function error(
   type: string,
   describe?: (...args: never[]) => ErrorDescription,
+  declaration?: ErrorDeclaration,
 ): ErrorFactory<string, readonly unknown[], ErrorDescription> {
   if (typeof type !== "string" || type.length === 0) {
     throw new TypeError("error() requires a non-empty type.");
@@ -67,6 +90,10 @@ export function error(
     }
     const instance = new Error(message ?? type, "cause" in description ? { cause } : undefined);
     Object.defineProperty(instance, "name", { value: type });
+    Object.defineProperty(instance, authored, { value: true });
+    if (declaration?.expected === true) {
+      Object.defineProperty(instance, declaredExpected, { value: true });
+    }
     captureStackTrace?.(instance, create);
     return Object.freeze(Object.assign(instance, fields, { type }));
   }

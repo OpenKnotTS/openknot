@@ -1,6 +1,5 @@
 import type { InternalBehaviorError } from "@openknot-ts/behavior";
 import { error } from "@openknot-ts/behavior";
-import type { VersionConflict } from "@openknot-ts/versioning";
 
 export const ActorAuthenticationError = error("ActorAuthenticationError", () => ({
   message: "The supplied credentials are invalid",
@@ -45,11 +44,14 @@ export const PostCommitError = error("PostCommitError", (phase: CommittedPhase, 
 }));
 export interface PostCommitError extends ReturnType<typeof PostCommitError> {}
 
-/** What a Flow execution may fail with besides its authored errors, including Behavior's own internal failure. */
+/**
+ * What a Flow execution may fail with besides its authored errors, including Behavior's own internal failure. A typed
+ * error a plug throws keeps its identity at runtime but is not part of this union: check it from `unknown` with its
+ * factory's `is()`.
+ */
 export type FlowExecutionError =
   | InternalBehaviorError
   | InternalFlowError
   | InputCancelledError
   | UnitOfWorkError
-  | PostCommitError
-  | VersionConflict;
+  | PostCommitError;

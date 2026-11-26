@@ -1,5 +1,5 @@
 import { InputUnavailableError } from "../errors.ts";
-import { isDefect } from "./safety.ts";
+import { executionError, isDefect } from "./safety.ts";
 import { tagOf } from "./tag.ts";
 import type { ExecutionTrace, ExecutionTraceKind } from "./tracing.ts";
 import { outcomeError, traceExecution } from "./tracing.ts";
@@ -50,14 +50,16 @@ function identify(operation: Pick<ExecutionTrace, "kind" | "reference">): {
 }
 
 /**
- * Started at debug, succeeded at info, a returned failure at warn with its type, a defect at error with the error
- * itself. Inputs, outputs and actors are never written.
+ * Started at debug, succeeded at info, a failure at warn with its type, a defect at error with the error itself. A
+ * failure the work throws, as a plug's does, is classified as one it returns, and rethrown unchanged. Inputs, outputs
+ * and actors are never written.
  */
 async function logExecution<T>(
   logger: Logger,
   duration: boolean,
   operation: Pick<ExecutionTrace, "kind" | "reference">,
   work: () => Promise<T>,
+  signal: AbortSignal | undefined,
 ): Promise<T> {
   const { name, identity } = identify(operation);
   const started = duration ? performance.now() : 0;
@@ -72,7 +74,7 @@ async function logExecution<T>(
   try {
     result = await work();
   } catch (error) {
-    logger.error(`${name} threw`, completed({ error }));
+    logFailure(logger, `${name} failed`, completed, executionError(error, signal), signal);
     throw error;
   }
 
@@ -80,7 +82,7 @@ async function logExecution<T>(
   if (failure === undefined) {
     logger.info(`${name} succeeded`, completed({}));
   } else {
-    logFailure(logger, `${name} failed`, completed, failure);
+    logFailure(logger, `${name} failed`, completed, failure, signal);
   }
   return result;
 }
@@ -90,8 +92,9 @@ function logFailure(
   message: string,
   attributes: (added: LogAttributes) => LogAttributes,
   failure: unknown,
+  signal: AbortSignal | undefined,
 ): void {
-  if (isDefect(failure)) {
+  if (isDefect(failure, signal)) {
     logger.error(message, attributes({ errorType: errorType(failure), error: failure }));
   } else {
     logger.warn(message, attributes({ errorType: errorType(failure) }));
@@ -110,7 +113,13 @@ export function logRefusal(
   }
   const { name, identity } = identify(operation);
   const attributes = (added: LogAttributes): LogAttributes => ({ ...identity, ...added });
-  logFailure(logger, InputUnavailableError.is(error) ? `${name} not admitted` : `${name} failed`, attributes, error);
+  logFailure(
+    logger,
+    InputUnavailableError.is(error) ? `${name} not admitted` : `${name} failed`,
+    attributes,
+    error,
+    undefined,
+  );
 }
 
 /** Every traced execution passes here: the log records it inside its span, so implementations can correlate them. */
@@ -119,6 +128,7 @@ export function observeExecution<T>(
   logs: ExecutionLogs | undefined,
   operation: ExecutionTrace,
   work: () => Promise<T>,
+  signal: AbortSignal | undefined,
 ): Promise<T> {
   const logger = logs?.loggers[operation.kind];
 
@@ -126,5 +136,5 @@ export function observeExecution<T>(
     return traceExecution(tracing, operation, work);
   }
 
-  return traceExecution(tracing, operation, () => logExecution(logger, logs.duration, operation, work));
+  return traceExecution(tracing, operation, () => logExecution(logger, logs.duration, operation, work, signal));
 }

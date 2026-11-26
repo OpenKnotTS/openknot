@@ -236,6 +236,39 @@ test("guard and binding dependencies share a short scope which closes before str
   }
 });
 
+test("the admission's signal has ended when its scope's resources are released, as an exposure's has", async () => {
+  let seen: AbortSignal | undefined;
+  const endedOnRelease: (boolean | undefined)[] = [];
+  const session = resource({
+    lifetime: "scoped",
+    initialize: async () => ({
+      value: {},
+      release() {
+        endedOnRelease.push(seen?.aborted);
+      },
+    }),
+  });
+  const access = guard<string>()({
+    requirements: { session },
+    run: (_token, ctx) => {
+      seen = ctx.signal;
+      return success();
+    },
+  });
+  const changes = topic<string, number>()({ guards: { access } });
+  const checked = expose({ handler: command<string>()({ run: () => success() }), guards: { access } });
+  const output = plug({ port: changes, bind: () => ({ publish() {}, subscribe: () => empty() }) });
+  const app = await runApplication(defineApplication({ modules: [composeModule({ providers: { output, checked } })] }));
+  try {
+    await app.resolve(changes).subscribe({ input: "roles", access: "token" });
+    seen = undefined;
+    await app.resolve(checked)({ input: "x", access: "token" });
+    assert.deepEqual(endedOnRelease, [true, true], "The topic's admission, then the exposure's.");
+  } finally {
+    await app.stop();
+  }
+});
+
 test("an output plug resolves its binding per message, and acquires only what delivery needs", async () => {
   let acquired = 0;
   const session = resource({

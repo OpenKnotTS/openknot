@@ -32,11 +32,15 @@ function describe(id: VersionKey): string {
 }
 
 /** A lost update is the anticipated outcome of optimistic concurrency, not a defect, wherever a writer throws it. */
-export const VersionConflict = error("VersionConflict", (target: string, id: VersionKey, expectedVersion: number) => ({
-  message: `Version conflict on ${target} ${describe(id)}: expected version ${expectedVersion}`,
-  target,
-  id,
-  expectedVersion,
-}));
+export const VersionConflict = error(
+  "VersionConflict",
+  (target: string, id: VersionKey, expectedVersion: number) => ({
+    message: `Version conflict on ${target} ${describe(id)}: expected version ${expectedVersion}`,
+    target,
+    id,
+    expectedVersion,
+  }),
+  { expected: true },
+);
 
 export interface VersionConflict extends ReturnType<typeof VersionConflict> {}

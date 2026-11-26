@@ -236,6 +236,7 @@ export function createInputInvoker(port: InputPortDefinition, host: InputHost): 
             host,
             { ...operation, propagation: options.propagation, attributes: traceAttributes },
             settle,
+            executionSignal,
           );
         },
         (error) => executionError(error, signal),

@@ -6,6 +6,7 @@ import {
   InternalFlowError,
   listener,
   PostCommitError,
+  publisher,
   query,
 } from "../src/index.ts";
 import { provideFlow } from "../src/wire.ts";
@@ -286,4 +287,106 @@ test("invalid execution log settings stop startup, and a tag must be a non-empty
   assert.equal(query({ tag: "roles.list", run: () => success([]) }).tag, "roles.list");
   assert.equal(Object.hasOwn(query({ run: () => success([]) }), "tag"), false);
   assert.throws(() => query({ tag: " ", run: () => success([]) }), /tag must be a non-empty string/);
+});
+
+const Refused = error("Refused");
+const Anticipated = error("Anticipated", () => ({ message: "Anticipated" }), { expected: true });
+
+/** One publish through a publisher plug that throws, its records under LOG_LEVEL_PUBLISH=warn, and what the handler caught. */
+async function publishing(
+  thrown: unknown,
+  how: "now" | "staged" | "cancelled",
+): Promise<{ records: LogRecord[]; caught: unknown[]; failed: unknown }> {
+  const records: LogRecord[] = [];
+  const caught: unknown[] = [];
+  const recorded = unit({
+    provides: logging,
+    factory: () => ({ write: (record: LogRecord) => void records.push(record) }),
+  });
+  const events = publisher<number>();
+  const request = new AbortController();
+  const sending = plug({
+    port: events,
+    bind: () => () => {
+      if (how === "cancelled") {
+        request.abort(new Error("the request was cancelled"));
+      }
+      throw thrown;
+    },
+  });
+  const send = command({
+    requirements: { events },
+    run: async (_, ctx) => {
+      try {
+        await (how === "staged" ? ctx.events.publish(1) : ctx.events.publishNow(1));
+      } catch (error) {
+        caught.push(error);
+        throw error;
+      }
+      return success();
+    },
+  });
+  const api = expose({ tag: "roles.publish", handler: send });
+  const app = await runApplication(
+    defineApplication({ modules: [provideFlow([api]), composeModule({ providers: { recorded, sending } })] }),
+    { env: { LOG_LEVEL_PUBLISH: "warn" } },
+  );
+  let failed: unknown;
+  try {
+    await app.resolve(api)({ input: undefined, signal: request.signal });
+  } catch (error) {
+    failed = error;
+  } finally {
+    await app.stop();
+  }
+  return { records: records.filter((record) => record.attributes.kind === "publish"), caught, failed };
+}
+
+test("a publisher's throw is logged by the rule every record follows: a defect at error, an expected failure at warn", async () => {
+  for (const how of ["now", "staged"] as const) {
+    const raw = new Error("broker down");
+    const unexpected = Refused("undeclared");
+    const expected = Anticipated();
+
+    const rawRun = await publishing(raw, how);
+    assert.deepEqual(
+      rawRun.records.map((record) => [record.level, record.message, record.attributes.errorType]),
+      [["error", "publish failed", "InternalFlowError"]],
+      `${how}, raw`,
+    );
+    const [rawRecord] = rawRun.records;
+    assert.ok(InternalFlowError.is(rawRecord?.attributes.error) && rawRecord.attributes.error.cause === raw);
+
+    const undeclared = await publishing(unexpected, how);
+    assert.deepEqual(
+      undeclared.records.map((record) => [record.level, record.attributes.errorType, record.attributes.error]),
+      [["error", "Refused", unexpected]],
+      `${how}, undeclared`,
+    );
+
+    const anticipated = await publishing(expected, how);
+    assert.deepEqual(
+      anticipated.records.map((record) => [record.level, record.attributes.errorType, "error" in record.attributes]),
+      [["warn", "Anticipated", false]],
+      `${how}, expected`,
+    );
+
+    for (const run of [rawRun, undeclared, anticipated]) {
+      assert.ok(!run.records.some((record) => record.message.endsWith("threw")), `${how}: no record says threw`);
+    }
+  }
+});
+
+test("a publisher's throw reaches the handler's catch as the plug's own error, and an execution cancelled while publishing warns", async () => {
+  const raw = new Error("broker down");
+  const unexpected = Refused("undeclared");
+
+  assert.deepEqual((await publishing(raw, "now")).caught, [raw]);
+  assert.deepEqual((await publishing(unexpected, "now")).caught, [unexpected]);
+
+  const cancelled = await publishing(raw, "cancelled");
+  assert.deepEqual(
+    cancelled.records.map((record) => [record.level, record.attributes.errorType, "error" in record.attributes]),
+    [["warn", "InputCancelledError", false]],
+  );
 });

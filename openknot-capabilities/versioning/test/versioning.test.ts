@@ -1,4 +1,5 @@
 import { VersionConflict } from "../src/index.ts";
+import { isExpectedError } from "@openknot-ts/behavior";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -25,4 +26,8 @@ test("a scalar key, and the scalars of a composite one, are named by their own t
   assert.equal(VersionConflict("flags", true, 1).message, "Version conflict on flags true: expected version 1");
   const mixed = VersionConflict("roles", { tenant: "t1", at }, 1);
   assert.equal(mixed.message, `Version conflict on roles tenant=t1, at=${String(at)}: expected version 1`);
+});
+
+test("a VersionConflict is declared expected, as an anticipated outcome", () => {
+  assert.ok(isExpectedError(VersionConflict("roles", "r1", 1)));
 });

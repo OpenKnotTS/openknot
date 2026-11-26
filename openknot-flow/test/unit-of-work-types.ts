@@ -52,8 +52,6 @@ export function describeFailure(error: FlowExecutionError): string {
       return error.phase;
     case "UnitOfWorkError":
       return String(error.transactionStatus);
-    case "VersionConflict":
-      return error.target;
     case "InternalBehaviorError":
     case "InternalFlowError":
     case "InputCancelledError":

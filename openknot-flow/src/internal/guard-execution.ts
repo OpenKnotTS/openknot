@@ -1,11 +1,11 @@
 import { InputCancelledError } from "../errors.ts";
 import type { GuardDefinition, GuardExecutionOptions, Guards } from "../guard.ts";
 import { GuardRun, guardInputReader } from "../guard.ts";
-import type { ExecutionLifetime } from "./cancellation.ts";
-import { executionLifetime } from "./cancellation.ts";
+import type { CheckSignals } from "./cancellation.ts";
+import { checkSignals } from "./cancellation.ts";
 import type { ExecutionEnvironment } from "./execution-runtime.ts";
-import { executionError, requireGuardOutcome } from "./safety.ts";
-import type { Outcome } from "@openknot-ts/behavior";
+import { executionError, inheritPlugFailure, requireGuardOutcome } from "./safety.ts";
+import type { Failure, Outcome } from "@openknot-ts/behavior";
 import { failure, success } from "@openknot-ts/behavior";
 import { protectAsync } from "@openknot-ts/behavior/internal/safety";
 
@@ -42,6 +42,22 @@ export function guardAdmission(guards: Guards): (request: object) => GuardCheck 
   };
 }
 
+/**
+ * The signals a guard or hook runs under, or the internal failure of a caller's signal that is none: the check
+ * returns an Outcome, so what it cannot even start with is its failure, not a rejection.
+ */
+export function protectedSignals(
+  ambient: AbortSignal | undefined,
+  supplied: AbortSignal | undefined,
+  fallback: AbortSignal | undefined,
+): CheckSignals | Failure<Error> {
+  try {
+    return checkSignals(ambient, supplied, fallback);
+  } catch (error) {
+    return failure(executionError(error, undefined));
+  }
+}
+
 /** Captures resolved dependencies, while every invocation receives its own signal. */
 export function createGuardExecutor(
   definition: GuardDefinition,
@@ -50,25 +66,15 @@ export function createGuardExecutor(
 ): RuntimeGuard {
   const uow = environment?.uow;
   return async (input, options = {}) => {
-    // The check follows both the execution that calls it and the caller's signal, and owns a lifetime only when
-    // neither alone covers it. Its port calls follow the same signal.
+    // The check's port calls follow `signal`; see `checkSignals`.
     const ambient = uow?.executionSignal;
-    const supplied = options.signal;
-    let lifetime: ExecutionLifetime | undefined;
-    let signal: AbortSignal;
-    if (supplied === undefined || supplied === ambient) {
-      if (ambient === undefined) {
-        lifetime = executionLifetime(environment?.signal);
-        signal = lifetime.signal;
-      } else {
-        signal = ambient;
-      }
-    } else if (ambient === undefined) {
-      signal = supplied;
-    } else {
-      lifetime = executionLifetime(ambient, supplied);
-      signal = lifetime.signal;
+    const signals = protectedSignals(ambient, options.signal, environment?.signal);
+
+    if ("isError" in signals) {
+      return signals;
     }
+
+    const { lifetime, signal, visible } = signals;
     try {
       const execute = async () =>
         protectAsync(
@@ -78,7 +84,7 @@ export function createGuardExecutor(
             }
             const ctx = Object.freeze({
               ...dependencies,
-              signal,
+              signal: visible,
               actor: environment?.execution.actor,
             });
             return await definition[GuardRun](input as never, ctx as never);
@@ -91,7 +97,12 @@ export function createGuardExecutor(
           ? execute
           : () =>
               uow.withExecution({ signal, actor: environment?.execution.actor, propagation: uow.propagation }, execute);
-      return await (environment?.trace({ kind: "guard", reference: definition }, run) ?? run());
+      const result = await (environment?.trace({ kind: "guard", reference: definition }, run, signal) ?? run());
+      // A check under a signal of its own fails with what its plug threw; its caller sees that same failure.
+      if (result.isError) {
+        inheritPlugFailure(result.error, signal, ambient);
+      }
+      return result;
     } finally {
       lifetime?.end();
     }

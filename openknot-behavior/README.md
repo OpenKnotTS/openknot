@@ -132,9 +132,10 @@ failure(RoleNotFound("r1"));
 ```
 
 - Each call creates a frozen `Error` with a literal `type`, message, optional cause and the caller's stack. A describer cannot return `name`, `stack` or `type`.
-- Check with `switch (error.type)` or `RoleNotFound.is(value)`, never `instanceof`.
+- Check with `switch (error.type)` or `RoleNotFound.is(value)`, never `instanceof`. `isTypedError(value)` tells an error made by any `error()` factory from every other throw. A factory with a describer may declare `{ expected: true }` as a third argument, `error("VersionConflict", describe, { expected: true })`, to mark its failures as anticipated by their author; `isExpectedError(value)` tells them. What a consumer does with the mark, such as how Flow classifies a plug's failure, is that consumer's policy.
 - Name the type only where needed: `type RoleNotFound = ReturnType<typeof RoleNotFound>`. Packages that publish declarations use `interface RoleNotFound extends ReturnType<typeof RoleNotFound> {}`.
 - Return expected failures with `failure(error)`. Anything thrown, or rejected, inside an operation, reader call, mutation or invariant is thrown as `InternalBehaviorError` with the original `cause`; it never joins an inferred error union.
+- Behavior never turns a throw into an Outcome: Flow does, at its execution boundary (see [Outcome or throw](../openknot-flow/README.md#outcome-or-throw)).
 - Detached promises and timers are outside the boundary.
 
 ## Readers

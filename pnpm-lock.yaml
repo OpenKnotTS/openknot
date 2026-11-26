@@ -672,9 +672,6 @@ importers:
       '@openknot-ts/tracing':
         specifier: workspace:*
         version: link:../openknot-capabilities/tracing
-      '@openknot-ts/versioning':
-        specifier: workspace:*
-        version: link:../openknot-capabilities/versioning
       '@openknot-ts/wire':
         specifier: workspace:*
         version: link:../openknot-wire
@@ -1075,9 +1072,6 @@ importers:
       '@openknot-ts/tracing':
         specifier: workspace:*
         version: link:../../../openknot-capabilities/tracing
-      '@openknot-ts/versioning':
-        specifier: workspace:*
-        version: link:../../../openknot-capabilities/versioning
       '@openknot-ts/wire':
         specifier: workspace:*
         version: link:../../../openknot-wire

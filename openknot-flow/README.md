@@ -51,6 +51,26 @@ const incrementEndpoint = expose({ handler: increment });
 - `HandlerInput`, `HandlerOutput` and `HandlerErrors` extract a handler's contract. A command can take its input from an operation: `command<OperationInput<typeof renameRole>>()`.
 - A command calls its operation and handles the output explicitly: `unchanged` returns `current` without writing or publishing; otherwise persist `next` (or delete `previous`) and publish the events.
 
+## Outcome or throw
+
+Authored code returns; plugs throw; Flow is where the two meet.
+
+- **Authored code returns an Outcome.** Mutations, operations, commands, queries, guards, hooks and the `run` of exposures, listeners and schedulers end in `success(value)` or `failure(error)`. `failure(error)` is for what the author anticipates, and only those errors enter the inferred error union.
+- **Plugs throw.** Readers, writers, publishers, topic and broadcast implementations, Unit of Work drivers and actor resolvers return data or throw, and never see an Outcome. A port call, `publish` included, throws the plug's own error back into the authored code that made it.
+- **Flow converts in exactly two places.** A throw becomes a failed Outcome at the boundary of a Flow execution, classified once. An Outcome becomes a throw where an execution's result leaves Flow for a plug: an invoker or `subscribe` resolves with the value or rejects with the classified failure.
+- **Behavior never converts.** A throw inside a mutation or operation stays a throw (`InternalBehaviorError`), and the Flow execution that called it converts it.
+- **Logs and error reports read the classified failure; a span records the failure it ends with.** One rule covers every record, also one whose work throws, such as `publish`, and one made outside any execution, whose send classifies under a lifetime of its own: a defect goes to `error` with the error, and an expected or cancelled failure to `warn`. A `publish` span records the plug's own error as the send rethrows it, while its log record carries the classification, so a raw throw logs as `InternalFlowError`. If the caller's signal aborts during such a send, the send fails with that cancellation, as a port call inside a cancelled execution does. See the [failure table](#invokers) and the [execution logs](#actors-tracing-and-logging).
+
+An Outcome is a result the caller must decide on; a throw means "stop this execution". Flow is the interceptor that decides rollback, hooks, logging and reporting, as in Spring, where the business return value and the runtime exception are separate and the transaction interceptor decides.
+
+One failure, from a plug to a transport:
+
+```text
+plug throws → the port call rethrows into the handler → the handler does not catch
+→ the execution boundary classifies it, once → the Unit of Work rolls back
+→ the execution is logged and reported → the transport maps the rejection
+```
+
 ## Inputs
 
 ### Exposures and guards
@@ -126,7 +146,7 @@ const invitationsTimer = plug({
 
 ### Invokers
 
-Plugs and transports receive invokers that resolve with the value and reject with the classified failure:
+Plugs and transports receive invokers that resolve with the value and reject with the classified failure (see [Outcome or throw](#outcome-or-throw)):
 
 | Failure | Result |
 | --- | --- |
@@ -134,12 +154,14 @@ Plugs and transports receive invokers that resolve with the value and reject wit
 | Cancellation of the execution's own signal | `InputCancelledError` |
 | Classified error thrown again by nested work | Retained |
 | A Flow error of another execution, via a plug | `InternalFlowError` with that error as cause |
-| Any other throw, rejection or malformed Outcome | `InternalFlowError` with the original cause |
+| An error the Unit of Work itself raises around a writer call: a read-only refusal, an overlapping write, a commit listener's failure | `UnitOfWorkError` or `PostCommitError` as it is, also to a handler that catches it; only the writer plug's own failure is classified as a plug's |
+| A typed error thrown by a plug, made with `error()`, such as a capability's own, from a port call (reader, writer or publisher) made by a handler, guard, hook, listener or scheduler (a hook a handler calls passes its plug's failure on to it, as a guard does), a `transactional()` publication's send, or a native subscription's admission | Retained with its identity, also when that execution's work rethrows it; it is not part of `FlowExecutionError`, so narrow it from `unknown` with its factory's `is()`. It is a defect, logged at `error` with the error and reported as unexpected, unless its factory declared it expected with `error(type, describe, { expected: true })`, as an anticipated outcome. The identity belongs to the execution whose port call threw it, and a nested execution's caller shares it. A port call by a `beforeCommit` hook that a plug fails vetoes the commit as a `UnitOfWorkError` with that error as cause, and a staged publication's send after the commit is a `PostCommitError` with that error as cause. A handler that catches an undeclared plug error and returns it with `failure(error)` still counts it as a defect, because the record follows the instance within that execution. A `beforeCommit` hook Flow runs shares the execution's plug-failure record, as a guard does: one that rethrows an instance a plug threw earlier in that execution is not wrapped as an internal failure, and the instance stays, as the cause of the `UnitOfWorkError` of the veto. `afterCommit` hooks run under the post-commit signal, so they share a record with the rest of the post-commit work under that signal: the other `afterCommit` hooks, the committed effects and the staged publications, whose failures join the `PostCommitError` unclassified |
+| Any other throw, rejection or malformed Outcome, including a typed error that a handler, guard or hook throws on its own, also from a `beforeCommit` hook | `InternalFlowError` with the original cause |
 | Invocation after intake closed | `InputUnavailableError` |
 
 Flow errors are functional `error()` factories; narrow `FlowExecutionError` (which also includes an operation's `InternalBehaviorError`) with `switch (error.type)` and check values with `InputCancelledError.is(value)`. Thrown errors never join inferred unions; `HandlerErrors` and `GuardErrors` name what a transport should expect. Invoker types are `ExecutionInvoker` and `InputInvoker<typeof port>`; request options are `ExecutionOptions`.
 
-An invoker logs every failure it rejects with (see Execution logs), and the promise it returns is already handled: a plug awaits an invocation only to act on its result, as a broker's ack or reject, and its `catch` logs nothing again. Whatever fails before the plug calls `invoke`, such as decoding a message, never reached Flow; that code belongs to the plug, which logs its failure itself.
+An invoker logs every failure it rejects with (see [Execution logs](#actors-tracing-and-logging)), and the promise it returns is already handled: a plug awaits an invocation only to act on its result, as a broker's ack or reject, and its `catch` logs nothing again. Whatever fails before the plug calls `invoke`, such as decoding a message, never reached Flow; that code belongs to the plug, which logs its failure itself.
 
 Each invocation opens a fresh scope. Flow checks cancellation before admission, between guards, before the handler and before every port call, so application code needs no checks; `ctx.signal` remains for native APIs. A supplied `signal` cancels the execution; each root execution's signal aborts when it completes.
 
@@ -172,28 +194,6 @@ const roleWriters = plug({
 - Bindings are built once per application while nothing they depend on is scoped or transient, otherwise once per scope.
 - Plugs return data or throw; they never return Outcomes.
 
-### Persistence results
-
-`upserted(next)` returns `Upserted<State>` and Behavior's `deleted(previous)` returns `Deleted<Payload>`. The writer's author runs the query and checks its native result; Flow does not verify writes. `persist(output, { upsert, delete })` applies an operation output: `created`/`updated` upsert `next`, `deleted` deletes the full `previous`, `unchanged` writes nothing. A list of changes takes list writers such as `saveRoles(roles)`: one `upsert` call with every `next`, then one `delete` call with every `previous`, skipping a call with nothing to write. It returns the kept states in the list's order, without the deleted ones; the upsert writer returns one receipt per state, in order.
-
-```ts
-const result = await ctx.renameRoleOp(input);
-
-if (result.isError) {
-  return result;
-}
-
-const saved = await persist(result.value.output, { upsert: ctx.saveRole, delete: ctx.deleteRole });
-```
-
-### Managed receipts
-
-A managed entity has an `entity` literal and a scalar `id`. Receipts of managed writers (single or arrays) join the Unit of Work's journal by `entity` + `id`; `latest(receipt)` returns the last one. Overlapping writes of the same unversioned entity fail. Versioned receipts are checked: an upsert returns `input.version + 1`, a deletion the input version; [`@openknot-ts/versioning`](../openknot-capabilities/versioning/README.md) supplies `VersionConflict`. A writer whose delete cascades returns a `deleted(state)` for every removed row.
-
-`unitOfWorkChanges` from `/wire` tells read layers what a Unit of Work changed: `touched(result)`, `wrote(entity)`, `transaction()`, `afterCompletion(effect)` and `subscribe(listener)`. [`@openknot-ts/cache`](../openknot-capabilities/cache/README.md) and [`@openknot-ts/replication`](../openknot-capabilities/replication/README.md) use it.
-
-## Unit of Work
-
 ### Model writers
 
 `writer(Model)` declares one writer whose resolved value has `upsert`, `upsertAll`, `delete` and `deleteAll`. Upserts validate each draft against the model invariants before calling the plug; invalid state is a defect in the execution. Deletes take stored state. The plug must have implementations for the model's capabilities at startup; its `bind` receives them as an ordered `capabilities` list of `{ capability, implementation }`. For a `writer.compose`, the list is keyed by model writer member. Use `writer<F>()` for non-model data such as metrics or projections.
@@ -213,6 +213,28 @@ const saved = await persist(result.value.output, ctx.roles);
 ```
 
 `capabilities` is a tuple typed from the model (`CapabilityBindings<M>`); a storage plug that applies it must receive exactly the model's bindings, so one that drops them does not compile. Register an implementation of each capability the model declares, together with the plug that applies them; a storage plug library documents which, as the [Drizzle plugs](../openknot-plugs/drizzle/README.md) do. A missing implementation fails at startup. For a list, `persist` calls `upsertAll` and then `deleteAll`, skipping empty groups. Existing independent writers can still be supplied as `{ upsert, delete }`.
+
+### Persistence results
+
+`upserted(next)` returns `Upserted<State>` and Behavior's `deleted(previous)` returns `Deleted<Payload>`. The writer's author runs the query and checks its native result; Flow does not verify writes. `persist(output, { upsert, delete })` applies an operation output: `created`/`updated` upsert `next`, `deleted` deletes the full `previous`, `unchanged` writes nothing. A list of changes takes list writers such as `saveRoles(roles)`: one `upsert` call with every `next`, then one `delete` call with every `previous`, skipping a call with nothing to write. It returns the kept states in the list's order, without the deleted ones; the upsert writer returns one receipt per state, in order.
+
+```ts
+const result = await ctx.renameRoleOp(input);
+
+if (result.isError) {
+  return result;
+}
+
+const saved = await persist(result.value.output, { upsert: ctx.saveRole, delete: ctx.deleteRole });
+```
+
+### Managed receipts
+
+A managed entity has an `entity` literal and a scalar `id`. Receipts of managed writers (single or arrays) join the Unit of Work's journal by `entity` + `id`; `latest(receipt)` returns the last one. Overlapping writes of the same unversioned entity fail. Versioned receipts are checked: an upsert returns `input.version + 1`, a deletion the input version. A writer that detects a lost update throws its own typed `error()`, which keeps its identity and rolls the Unit of Work back. A writer whose delete cascades returns a `deleted(state)` for every removed row.
+
+`unitOfWorkChanges` from `/wire` tells read layers what a Unit of Work changed: `touched(result)`, `wrote(entity)`, `transaction()`, `afterCompletion(effect)` and `subscribe(listener)`. [`@openknot-ts/cache`](../openknot-capabilities/cache/README.md) and [`@openknot-ts/replication`](../openknot-capabilities/replication/README.md) use it.
+
+## Unit of Work
 
 Commands run `read-write` and queries `read-only` in `defaultUnitOfWork`, unless a handler declares `unitOfWork: anotherUow`. Nested calls join the same Unit of Work; a read-only one cannot be upgraded, and a nested failure marks it for rollback.
 
@@ -295,7 +317,7 @@ const delivery = plug({
 - **Tracing.** Flow consumes `optional(trace)` from [`@openknot-ts/tracing`](../openknot-capabilities/tracing/README.md). Every input, handler, guard, hook, Unit of Work, publication and subscription admission becomes a span named `openknot.<kind>`, with the definition's `tag` as `openknot.execution.tag`; listener deliveries and scheduler ticks are roots. Requests carry a `propagation` carrier (`PropagationCarrier`) and `traceAttributes`; native bindings receive the implementation as `invoke.tracing` and `PublishOptions.tracing`. Add [`provideOpenTelemetry()`](../openknot-plugs/opentelemetry/opentelemetry-tracing/README.md), or bind `trace` yourself. Native plugs trace their own operations with `withTrace()` from `@openknot-ts/tracing`.
 - **Logging.** Flow definitions declare `logger` from [`@openknot-ts/logging/wire`](../openknot-capabilities/logging/README.md) in their requirements and log through `ctx.logger`. It writes on the console, filtered by `LOG_LEVEL`, until a plug such as [`providePinoLogging()`](../openknot-plugs/pino/pino-logging/README.md) provides `logging`.
 - **Error reporting.** Every failure that ends an input, refused requests included, goes once to the application's [error reporter](../openknot-capabilities/error-reporting/README.md) when one is bound, such as Sentry, while the execution's span is active. Without a bound reporter nothing is reported.
-- **Execution logs.** Flow logs its own executions per kind: `LOG_LEVEL_EXPOSE`, `LOG_LEVEL_LISTENER`, `LOG_LEVEL_SCHEDULER`, `LOG_LEVEL_SUBSCRIBE`, `LOG_LEVEL_COMMAND`, `LOG_LEVEL_QUERY`, `LOG_LEVEL_GUARD`, `LOG_LEVEL_HOOK`, `LOG_LEVEL_UNIT_OF_WORK` or `LOG_LEVEL_PUBLISH`. No failure is silent: every execution starts at an input, so exposures and subscriptions default to `error`, since they return failures to a caller whose transport answers a defect without logging it (tRPC answers 500), and listeners and schedulers default to `warn`, since no caller receives their failures at all; the other kinds are off until set. `off` leaves a kind unlogged. An input also logs a request it refuses before any execution runs, `not admitted` while the application stops or `failed` for an invalid request, and the promise its `invoke` returns is already handled: a plug that does not await an invocation, as `void invoke(request)`, can neither crash the process with an unhandled rejection nor lose a failure, while one that awaits still receives it. `trace` and `debug` write `started` and the end, `info` the end (`succeeded` or `failed`), `warn` only failures, `error` only defects; `fatal` writes nothing. A returned failure is written at `warn` with its `errorType`; a defect, which an error reporter also receives as unexpected (an internal error, a failed commit or a failure after commit, such as a scope that fails to release), at `error` with the error. A kind's level replaces `LOG_LEVEL` for these records, so `LOG_LEVEL_COMMAND=debug` works with `LOG_LEVEL=info`. `LOG_DURATION=true` adds `durationMs`, measured with `performance.now()`. Records carry `kind` and `tag`, never inputs, outputs or actors; a kind that is off runs without a wrapper.
+- **Execution logs.** Flow logs its own executions per kind: `LOG_LEVEL_EXPOSE`, `LOG_LEVEL_LISTENER`, `LOG_LEVEL_SCHEDULER`, `LOG_LEVEL_SUBSCRIBE`, `LOG_LEVEL_COMMAND`, `LOG_LEVEL_QUERY`, `LOG_LEVEL_GUARD`, `LOG_LEVEL_HOOK`, `LOG_LEVEL_UNIT_OF_WORK` or `LOG_LEVEL_PUBLISH`. No failure is silent: every execution starts at an input, so exposures and subscriptions default to `error`, since they return failures to a caller whose transport answers a defect without logging it (tRPC answers 500), and listeners and schedulers default to `warn`, since no caller receives their failures at all; the other kinds are off until set. `off` leaves a kind unlogged. An input also logs a request it refuses before any execution runs, `not admitted` while the application stops or `failed` for an invalid request, and the promise its `invoke` returns is already handled: a plug that does not await an invocation, as `void invoke(request)`, can neither crash the process with an unhandled rejection nor lose a failure, while one that awaits still receives it. `trace` and `debug` write `started` and the end, `info` the end (`succeeded` or `failed`), `warn` only failures, `error` only defects, which are Flow's and Behavior's internal failures (a raw throw becomes `InternalFlowError`), Unit of Work and post-commit failures, and the typed errors a plug threw that no factory declared expected; `fatal` writes nothing. An expected failure, whether returned or thrown by a plug (one its factory declared expected, or a cancellation), is written at `warn` with its `errorType`; a defect (a raw throw, an undeclared typed error or a Flow internal error), which an error reporter also receives as unexpected (an internal error, a failed commit or a failure after commit, such as a scope that fails to release), at `error` with the error. A kind's level replaces `LOG_LEVEL` for these records, so `LOG_LEVEL_COMMAND=debug` works with `LOG_LEVEL=info`. `LOG_DURATION=true` adds `durationMs`, measured with `performance.now()`. Records carry `kind` and `tag`, never inputs, outputs or actors; a kind that is off runs without a wrapper.
 
   ```text
   LOG_LEVEL_COMMAND=info LOG_DURATION=true

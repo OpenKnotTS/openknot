@@ -1,10 +1,10 @@
+import type { Issue } from "./errors.ts";
+import { InvalidInput, RestBodyError } from "./errors.ts";
 import type { CompiledRoute, RestHeaders, RouteRequest } from "./routes.ts";
 import { declaredRestRoutes } from "./routes.ts";
-import { error } from "@openknot-ts/behavior";
 import type { UnattendedFailures } from "@openknot-ts/error-reporting";
 import { ActorAuthenticationError, InputCancelledError, InputUnavailableError } from "@openknot-ts/flow";
 import { propagationFields } from "@openknot-ts/tracing";
-import { VersionConflict } from "@openknot-ts/versioning";
 import { config, unit } from "@openknot-ts/wire";
 import type { Requirements, RequirementsOptions, Resolved, ResolvedReferences } from "@openknot-ts/wire";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
@@ -65,13 +65,6 @@ export interface RestResponse {
   readonly body?: string;
 }
 
-/** An adapter's body failure: 400 for malformed JSON, 413 above its limit, 415 for another content type. */
-export const RestBodyError = error("RestBodyError", (status: 400 | 413 | 415, message: string) => ({
-  message,
-  status,
-}));
-export interface RestBodyError extends ReturnType<typeof RestBodyError> {}
-
 const jsonContentType = /^application\/json\s*(;|$)/i;
 
 /** Header lookup over a Node-style header record, as Node's and Fastify's requests carry it. */
@@ -121,16 +114,6 @@ export async function readJsonBody(
 export interface RestRouter {
   handle(request: RestRequest): Promise<RestResponse>;
 }
-
-interface Issue {
-  readonly message: string;
-  readonly path?: readonly string[];
-}
-
-const InvalidInput = error("InvalidInput", (message: string, issues?: readonly Issue[]) => ({
-  message,
-  ...(issues === undefined ? {} : { issues }),
-}));
 
 const bodyMethods = new Set(["POST", "PUT", "PATCH"]);
 const bearer = /^Bearer[ \t]+(\S+)$/i;
@@ -276,16 +259,17 @@ function propagationOf(route: CompiledRoute, headers: RestHeaders): Readonly<Rec
   return carrier;
 }
 
-async function respond(
+/** What the route's exposure is invoked with: the request's input, guard inputs, signal, actor and trace context. */
+async function invocationOf(
   route: CompiledRoute,
   params: Readonly<Record<string, string>>,
+  actor: unknown,
   request: RestRequest,
-): Promise<RestResponse> {
+): Promise<object> {
   const query = queryOf(request.query);
   const view: RouteRequest = { params, query, headers: request.headers };
-  const actor = await actorOf(route, request);
   const input = route.input === undefined ? undefined : await inputOf(route, route.input, params, query, request);
-  const invocation = {
+  return {
     ...route.guards?.(view),
     input,
     signal: request.signal,
@@ -293,38 +277,44 @@ async function respond(
     propagation: propagationOf(route, request.headers),
     traceAttributes: { "http.request.method": route.method, "http.route": route.path },
   };
-  let value: unknown;
-  try {
-    value = await route.invoke(invocation);
-  } catch (cause) {
-    return failed(route, cause, true);
-  }
+}
+
+async function responseOf(route: CompiledRoute, result: unknown): Promise<RestResponse> {
+  let value = result;
   if (route.output !== undefined) {
-    const result = await route.output["~standard"].validate(value);
-    if (result.issues !== undefined) {
+    const checked = await route.output["~standard"].validate(value);
+    if (checked.issues !== undefined) {
       throw new TypeError(`REST route '${route.name}' answered a value its output schema rejects.`);
     }
-    value = result.value;
+    value = checked.value;
   }
   return value === undefined ? { status: 204 } : json(route.status, value);
 }
 
+/** Where a failure came from: the router and its adapter, the actor resolver's plug, or the execution. */
+type Origin = "router" | "resolver" | "execution";
+
 /** The response a route or the framework maps a failure to; undefined for one neither maps. */
-function mapped(route: CompiledRoute, cause: unknown): RestResponse | undefined {
-  if (RestBodyError.is(cause)) {
-    return cause.status === 400
-      ? json(400, { type: "InvalidInput", message: cause.message })
-      : { status: cause.status };
+function mapped(route: CompiledRoute, cause: unknown, origin: Origin): RestResponse | undefined {
+  const type = isRecord(cause) && typeof cause.type === "string" ? cause.type : undefined;
+  // The router and its adapter raise these themselves. An execution's failure of their type is authored when the
+  // application mapped it, as an exposure that declares it must; otherwise a plug threw it, whatever its type.
+  if (origin === "router" || (origin === "execution" && type !== undefined && route.errors.has(type))) {
+    if (RestBodyError.is(cause)) {
+      return cause.status === 400
+        ? json(400, { type: "InvalidInput", message: cause.message })
+        : { status: cause.status };
+    }
+    if (InvalidInput.is(cause)) {
+      return json(400, {
+        type: cause.type,
+        message: cause.message,
+        ...("issues" in cause ? { issues: cause.issues } : {}),
+      });
+    }
   }
-  if (InvalidInput.is(cause)) {
-    return json(400, {
-      type: cause.type,
-      message: cause.message,
-      ...("issues" in cause ? { issues: cause.issues } : {}),
-    });
-  }
-  if (ActorAuthenticationError.is(cause) || VersionConflict.is(cause)) {
-    return json(ActorAuthenticationError.is(cause) ? 401 : 409, { type: cause.type, message: cause.message });
+  if (ActorAuthenticationError.is(cause)) {
+    return json(401, { type: cause.type, message: cause.message });
   }
   if (InputCancelledError.is(cause)) {
     return { status: 499 };
@@ -332,7 +322,6 @@ function mapped(route: CompiledRoute, cause: unknown): RestResponse | undefined 
   if (InputUnavailableError.is(cause)) {
     return { status: 503 };
   }
-  const type = isRecord(cause) && typeof cause.type === "string" ? cause.type : undefined;
   const handling = type === undefined ? undefined : route.errors.get(type);
   if (typeof handling === "number") {
     return json(handling, { type, message: (cause as Error).message });
@@ -348,16 +337,17 @@ function mapped(route: CompiledRoute, cause: unknown): RestResponse | undefined 
 }
 
 /**
- * Answers a failure the route or the framework maps. An unmapped failure of the execution answers 500, since Flow has
- * logged and reported it; the router's own, such as an output its schema rejects, or a mapping that fails, rejects to
- * the host, which logs, reports and answers it.
+ * Answers a failure the route or the framework maps. An unmapped failure of the execution answers 500 without its
+ * message, since Flow has logged it and reported it, as unexpected unless its factory declared it expected; the
+ * router's own, such as an output its schema rejects, or a mapping that fails, and the resolver's, rejects to the host,
+ * which adds the unexpected report through `restFailure`, logs, and answers it.
  */
-function failed(route: CompiledRoute, cause: unknown, executed: boolean): RestResponse {
-  const response = mapped(route, cause);
+function failed(route: CompiledRoute, cause: unknown, origin: Origin): RestResponse {
+  const response = mapped(route, cause, origin);
   if (response !== undefined) {
     return response;
   }
-  if (executed) {
+  if (origin === "execution") {
     return json(500, { type: "InternalError" });
   }
   throw cause;
@@ -396,10 +386,33 @@ function createRouter(routes: readonly CompiledRoute[]): RestRouter {
         return { status: 405, headers: { allow: allowed.join(", ") } };
       }
       const route = match.node.routes.get(request.method)!;
+      let actor: unknown;
       try {
-        return await respond(route, match.params, request);
+        actor = await actorOf(route, request);
       } catch (cause) {
-        return failed(route, cause, false);
+        // The resolver is a plug: its failure answers as an execution's does, by the credential's 401, 499, 503 or the
+        // route's mapping, but never takes the answers only the router and its adapter raise, such as the input's 400.
+        // While the client's signal is aborted, any failure of the plug is that cancellation, as Flow's plug calls are.
+        return failed(route, request.signal.aborted ? InputCancelledError(request.signal.reason) : cause, "resolver");
+      }
+      let invocation: object;
+      try {
+        invocation = await invocationOf(route, match.params, actor, request);
+      } catch (cause) {
+        return failed(route, cause, "router");
+      }
+      let value: unknown;
+      try {
+        value = await route.invoke(invocation);
+      } catch (cause) {
+        // Not caught again below: an unmapped failure of the execution answers 500, and one that only a mapping raises,
+        // as a mapping that throws or maps to an invalid status, rejects to the host.
+        return failed(route, cause, "execution");
+      }
+      try {
+        return await responseOf(route, value);
+      } catch (cause) {
+        return failed(route, cause, "router");
       }
     },
   });

@@ -3,6 +3,7 @@ import type { TraceOptions } from "../execution.ts";
 import type { PublisherDefinition } from "../publisher.ts";
 import type { SubscriptionDefinition } from "../subscription.ts";
 import type { CommitContext } from "../unit-of-work.ts";
+import { executionLifetime } from "./cancellation.ts";
 import { observeExecution } from "./execution-logs.ts";
 import type { ExecutionEnvironment } from "./execution-runtime.ts";
 import { plugFailure } from "./safety.ts";
@@ -83,24 +84,36 @@ export function publication<T extends { readonly publish: (...args: never[]) => 
         forwarded[messageIndex] = message;
       }
 
-      await observeExecution(
-        uow.tracing,
-        uow.logs,
-        { kind: "publish", reference, propagation: supplied.propagation, attributes: supplied.traceAttributes },
-        async () => {
-          const propagation = capturePropagation(uow.tracing) ?? options.propagation;
-          forwarded[index] = Object.freeze({
-            ...options,
-            ...(uow.tracing === undefined ? {} : { tracing: uow.tracing }),
-            ...(propagation === undefined ? {} : { propagation }),
-          });
-          try {
-            await source.publish(...(forwarded as never[]));
-          } catch (error) {
-            throw plugFailure(error, uow.executionSignal);
-          }
-        },
-      );
+      // What the send records follows the execution that sends it. A send with none, as a publication outside any
+      // execution, follows the signal it would inherit, under a lifetime of its own, so that its plug's failure and
+      // its record share one key.
+      const ambient = uow.executionSignal;
+      const own = ambient === undefined ? executionLifetime(options.signal) : undefined;
+      const key = ambient ?? own?.signal;
+
+      try {
+        await observeExecution(
+          uow.tracing,
+          uow.logs,
+          { kind: "publish", reference, propagation: supplied.propagation, attributes: supplied.traceAttributes },
+          async () => {
+            const propagation = capturePropagation(uow.tracing) ?? options.propagation;
+            forwarded[index] = Object.freeze({
+              ...options,
+              ...(uow.tracing === undefined ? {} : { tracing: uow.tracing }),
+              ...(propagation === undefined ? {} : { propagation }),
+            });
+            try {
+              await source.publish(...(forwarded as never[]));
+            } catch (error) {
+              throw plugFailure(error, key);
+            }
+          },
+          key,
+        );
+      } finally {
+        own?.end();
+      }
     });
 
     await uow.publish(send, immediate, transactional);

@@ -1,4 +1,4 @@
-import { error, failure, isOutcome } from "../src/index.ts";
+import { error, failure, isExpectedError, isOutcome, isTypedError } from "../src/index.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { inspect } from "node:util";
@@ -62,4 +62,29 @@ test("is() narrows by type, and error() rejects invalid declarations", () => {
   assert.equal(AccessDenied.is(undefined), false);
   assert.throws(() => error(""), /non-empty type/);
   assert.throws(() => Reflect.apply(error, undefined, ["Bad", "not a function"]), /describe must be a function/);
+});
+
+test("isTypedError tells what error() makes from any other value, whatever its type", () => {
+  assert.ok(isTypedError(AccessDenied()));
+  assert.ok(isTypedError(findRole("r1")));
+  assert.ok(isTypedError(error("Anywhere")("copied factory")));
+  const lookalike = Object.assign(new Error("denied"), { type: "AccessDenied" });
+  for (const value of [lookalike, new Error("plain"), { type: "AccessDenied" }, "AccessDenied", null, undefined]) {
+    assert.ok(!isTypedError(value));
+  }
+  assert.deepEqual(Object.keys(AccessDenied()).sort(), ["type"], "The mark is not an enumerable field.");
+});
+
+test("a factory declares its errors expected, and nothing else is", () => {
+  const Declared = error("Declared", (what: string) => ({ message: what, what }), { expected: true });
+  const Undeclared = error("Undeclared", (what: string) => ({ message: what, what }), {});
+  assert.ok(isExpectedError(Declared("x")));
+  assert.ok(!isExpectedError(Undeclared("x")));
+  assert.ok(!isExpectedError(AccessDenied()));
+  const lookalike = Object.assign(new Error("denied"), { type: "Declared", expected: true });
+  for (const value of [lookalike, new Error("plain"), undefined, { type: "Declared" }]) {
+    assert.ok(!isExpectedError(value));
+  }
+  assert.deepEqual(Object.keys(Declared("x")).sort(), ["type", "what"], "The declaration is not a field.");
+  assert.ok(isTypedError(Declared("x")) && isTypedError(Undeclared("x")));
 });

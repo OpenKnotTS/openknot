@@ -6,8 +6,8 @@ import { HookRun, isHook } from "../../hook.ts";
 import type { UnitOfWorkContext, UnitOfWorkMode } from "../../unit-of-work.ts";
 import { addCheckpoints, portKeys } from "../checkpoint.ts";
 import type { ExecutionEnvironment } from "../execution-runtime.ts";
-import { createGuardExecutor } from "../guard-execution.ts";
-import { executionError, requireVoidOutcome } from "../safety.ts";
+import { createGuardExecutor, protectedSignals } from "../guard-execution.ts";
+import { executionError, inheritPlugFailure, requireVoidOutcome } from "../safety.ts";
 import type { RuntimeUnitOfWork } from "../uow-runtime.ts";
 import type { AdapterRuntime, FamilyAdapter } from "./shared.ts";
 import { lifetime } from "./shared.ts";
@@ -105,17 +105,42 @@ export function createHandlerAdapter(runtime: AdapterRuntime): FamilyAdapter {
             const environment = __environment as ExecutionEnvironment;
             addCheckpoints(dependencies, ports, environment);
             const uow = environment.uow;
-            return (input: never, ctx: { signal: AbortSignal; actor: ExecutionActor | undefined }) =>
-              environment.trace({ kind: "hook", reference: definition }, async () => {
-                const run = () =>
-                  protectAsync(
-                    () => definition[HookRun](input, Object.freeze({ ...dependencies, ...ctx }) as never),
-                    (error) => executionError(error, ctx.signal),
-                    (result) => requireVoidOutcome(result, "Hook run() must return a void Outcome"),
-                  );
-                // The hook's port calls follow the signal it was called with, also when it is called directly.
-                return uow.withExecution({ signal: ctx.signal, actor: ctx.actor, propagation: uow.propagation }, run);
-              });
+            return async (input: never, ctx: { signal: AbortSignal; actor: ExecutionActor | undefined }) => {
+              // As a guard's, its port calls follow the execution that calls it and the signal it was called with.
+              const ambient = uow.executionSignal;
+              const signals = protectedSignals(ambient, ctx.signal, environment.signal);
+
+              if ("isError" in signals) {
+                return signals;
+              }
+
+              const { lifetime: own, signal, visible } = signals;
+              try {
+                const result = await environment.trace(
+                  { kind: "hook", reference: definition },
+                  async () =>
+                    uow.withExecution({ signal, actor: ctx.actor, propagation: uow.propagation }, () =>
+                      protectAsync(
+                        () =>
+                          definition[HookRun](
+                            input,
+                            Object.freeze({ ...dependencies, ...ctx, signal: visible }) as never,
+                          ),
+                        (error) => executionError(error, signal),
+                        (result) => requireVoidOutcome(result, "Hook run() must return a void Outcome"),
+                      ),
+                    ),
+                  signal,
+                );
+                // A hook under a signal of its own fails with what its plug threw; its caller sees that same failure.
+                if (result.isError) {
+                  inheritPlugFailure(result.error, signal, ambient);
+                }
+                return result;
+              } finally {
+                own?.end();
+              }
+            };
           },
         }),
       };

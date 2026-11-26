@@ -3,7 +3,7 @@ import type { ExecutionIdentity, ExecutionOptions } from "../execution.ts";
 import type { ExecutionLifetime } from "./cancellation.ts";
 import { executionLifetime } from "./cancellation.ts";
 import { observeExecution } from "./execution-logs.ts";
-import { executionError } from "./safety.ts";
+import { executionError, inheritPlugFailure } from "./safety.ts";
 import type { ExecutionTrace } from "./tracing.ts";
 import type { UnitOfWorkExecutor } from "./uow-runtime.ts";
 import type { Outcome } from "@openknot-ts/behavior";
@@ -62,8 +62,12 @@ export function createExecutionEnvironment(uow: UnitOfWorkExecutor) {
     get propagation(): PropagationCarrier | undefined {
       return uow.frame?.propagation;
     },
-    trace<T>(operation: Pick<ExecutionTrace, "kind" | "reference">, work: () => Promise<T>): Promise<T> {
-      return observeExecution(tracing, logs, operation, work);
+    trace<T>(
+      operation: Pick<ExecutionTrace, "kind" | "reference">,
+      work: () => Promise<T>,
+      signal: AbortSignal | undefined,
+    ): Promise<T> {
+      return observeExecution(tracing, logs, operation, work, signal);
     },
     async run<A>(
       options: ExecutionOptions,
@@ -78,8 +82,10 @@ export function createExecutionEnvironment(uow: UnitOfWorkExecutor) {
       };
       let lifetime: ExecutionLifetime | undefined;
       let signal: AbortSignal | undefined;
+      // The execution that starts this one; a nested execution with a signal of its own lives under another signal.
+      const parent = uow.executionSignal;
       try {
-        return await protectAsync(
+        const result = await protectAsync(
           () => {
             // A root execution owns a lifetime that follows its scope. Nested work shares the signal of the
             // execution that calls it, which already follows that scope, unless the caller passes a signal of its
@@ -127,11 +133,18 @@ export function createExecutionEnvironment(uow: UnitOfWorkExecutor) {
                 attributes: input ? frame.attributes : options.traceAttributes,
               },
               execute,
+              active,
             );
           },
           (error) => executionError(error, signal),
           (value) => requireOutcome(value, "Handler run() must return an Outcome"),
         );
+
+        if (result.isError) {
+          inheritPlugFailure(result.error, signal, parent);
+        }
+
+        return result;
       } finally {
         lifetime?.end();
       }

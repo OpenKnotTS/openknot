@@ -37,7 +37,6 @@
     "@openknot-ts/flow": "workspace:^",
     "@openknot-ts/logging": "workspace:^",
     "@openknot-ts/tracing": "workspace:^",
-    "@openknot-ts/versioning": "workspace:^",
     "@openknot-ts/wire": "workspace:^"
   },
   "dependencies": {
@@ -50,7 +49,6 @@
     "@openknot-ts/flow": "workspace:*",
     "@openknot-ts/logging": "workspace:*",
     "@openknot-ts/tracing": "workspace:*",
-    "@openknot-ts/versioning": "workspace:*",
     "@openknot-ts/wire": "workspace:*",
     "@types/node": "catalog:",
     "typescript": "catalog:"

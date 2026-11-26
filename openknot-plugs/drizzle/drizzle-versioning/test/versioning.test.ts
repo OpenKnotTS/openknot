@@ -1,5 +1,5 @@
 import { sqlite, versionedApplication } from "./harness.ts";
-import { model, success } from "@openknot-ts/behavior";
+import { isExpectedError, model, success } from "@openknot-ts/behavior";
 import { drizzleWriter } from "@openknot-ts/drizzle-writer";
 import { InternalFlowError, command, writer } from "@openknot-ts/flow";
 import "@openknot-ts/flow/wire";
@@ -65,6 +65,7 @@ test("an insert starts at version 1 and every update, stale or concurrent, is ch
     assert.ok(!updated.isError);
     assert.deepEqual(updated.value.next, stored("a", "second", 2));
     const stale = await app.withScope((scope) => scope.resolve(save)({ ...inserted.value.next, name: "stale" }));
+    assert.ok(isExpectedError(conflictOf(stale)));
     assert.equal(conflictOf(stale).id, "a");
     assert.deepEqual(await database.select().from(items), [stored("a", "second", 2)]);
   } finally {

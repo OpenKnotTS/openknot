@@ -2,13 +2,15 @@ import { InputCancelledError, InputUnavailableError } from "../errors.ts";
 import type { ExecutionOptions } from "../execution.ts";
 import type { GuardRequest } from "../guard.ts";
 import type { SubscriptionDefinition, NativeSubscription, DeliveryOptions } from "../subscription.ts";
+import type { ExecutionLifetime } from "./cancellation.ts";
+import { executionLifetime } from "./cancellation.ts";
 import type { RuntimeGuard } from "./guard-execution.ts";
 import { guardAdmission } from "./guard-execution.ts";
 import { observeInput, refuseInput } from "./input-observation.ts";
 import { optionsIndex } from "./publication.ts";
 import { executionOptions, ownField, requireRequest } from "./request.ts";
 import type { InputHost, RuntimeScope } from "./runtime.ts";
-import { cleanupError, executionError, requireSuccess } from "./safety.ts";
+import { cleanupError, executionError, plugFailure, requireSuccess } from "./safety.ts";
 import type { Outcome } from "@openknot-ts/behavior";
 import { failure, success } from "@openknot-ts/behavior";
 import { protectAsync } from "@openknot-ts/behavior/internal/safety";
@@ -68,6 +70,7 @@ export function createSubscriptionPort(
       const admission = async (
         guards: ReturnType<typeof admit>,
         input: unknown,
+        admitted: ExecutionLifetime,
       ): Promise<Outcome<AsyncIterable<unknown>, Error>> => {
         let settled: Outcome<AsyncIterable<unknown>, Error> | undefined;
         return protectAsync(
@@ -90,18 +93,25 @@ export function createSubscriptionPort(
                     signal:
                       options.signal === undefined ? host.stopping : AbortSignal.any([options.signal, host.stopping]),
                   });
-                  const stream = await native.subscribe(
-                    ...((port.kind === "topic" ? [input, lifetime] : [lifetime]) as never[]),
-                  );
-                  return success(stream);
+                  try {
+                    return success(
+                      await native.subscribe(...((port.kind === "topic" ? [input, lifetime] : [lifetime]) as never[])),
+                    );
+                  } catch (error) {
+                    // The native subscription is a plug's call, like any other port call.
+                    throw plugFailure(error, signal);
+                  }
                 });
+                // The execution adopted the admission's signal; it ends with the admission, before the scope closes.
+                admitted.end();
+
                 return settled;
               },
-              { ...options, root: port },
+              { ...options, signal: admitted.signal, root: port, bounded: true },
             ),
           (error) => {
             if (settled === undefined) {
-              return executionError(error, options.signal);
+              return executionError(error, admitted.signal);
             }
 
             // Only the admission scope's cleanup failed: no caller receives an admitted stream, so it does not stand.
@@ -114,36 +124,45 @@ export function createSubscriptionPort(
         );
       };
 
-      const result = await protectAsync(
-        async () => {
-          if (host.status !== "starting" && host.status !== "ready") {
-            return failure(InputUnavailableError());
-          }
+      // The admission's signal follows the caller's and aborts once the admission completes.
+      let lifetime: ExecutionLifetime | undefined;
+      try {
+        const result = await protectAsync(
+          async () => {
+            if (host.status !== "starting" && host.status !== "ready") {
+              return failure(InputUnavailableError());
+            }
 
-          // Every field is read once, from the request's own fields, before admission runs.
-          const fields = requireRequest(request);
-          const guards = admit(fields);
+            // Every field is read once, from the request's own fields, before admission runs.
+            const fields = requireRequest(request);
+            const guards = admit(fields);
 
-          options = executionOptions(fields);
+            options = executionOptions(fields);
+            const created = executionLifetime(options.signal);
+            lifetime = created;
 
-          const input = ownField(fields, "input");
+            const input = ownField(fields, "input");
 
-          // From here the admission's span covers the outcome, so its failure is reported while the span is active.
-          observed = true;
-          return observeInput(
-            host,
-            { ...operation, propagation: options.propagation, attributes: options.traceAttributes },
-            () => admission(guards, input),
-          );
-        },
-        (error) => executionError(error, options.signal),
-      );
-      // A request refused before its admission ran has no record or span of its own.
-      if (!observed && result.isError) {
-        refuseInput(host, operation, result.error);
+            // From here the admission's span covers the outcome, so its failure is reported while the span is active.
+            observed = true;
+            return observeInput(
+              host,
+              { ...operation, propagation: options.propagation, attributes: options.traceAttributes },
+              () => admission(guards, input, created),
+              created.signal,
+            );
+          },
+          (error) => executionError(error, lifetime?.signal),
+        );
+        // A request refused before its admission ran has no record or span of its own.
+        if (!observed && result.isError) {
+          refuseInput(host, operation, result.error);
+        }
+        // A transport receives the admitted stream, or the admission's classified failure thrown.
+        return requireSuccess(result);
+      } finally {
+        lifetime?.end();
       }
-      // A transport receives the admitted stream, or the admission's classified failure thrown.
-      return requireSuccess(result);
     },
   });
 }

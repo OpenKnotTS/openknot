@@ -1,19 +1,35 @@
 import type { RestRequest } from "../src/index.ts";
-import { readJsonBody, RestBodyError, restHeaders, restRouter, restRoutes } from "../src/index.ts";
+import { readJsonBody, RestBodyError, restFailure, restHeaders, restRouter, restRoutes } from "../src/index.ts";
 import { error, failure, success } from "@openknot-ts/behavior";
-import { command, expose, guard, query, writer } from "@openknot-ts/flow";
+import type { ErrorReport } from "@openknot-ts/error-reporting";
+import { errorReporter } from "@openknot-ts/error-reporting/wire";
+import { ActorAuthenticationError, command, expose, guard, query, writer } from "@openknot-ts/flow";
 import { actorResolver } from "@openknot-ts/flow/wire";
 import type { TraceSpan, Tracing } from "@openknot-ts/tracing";
 import { trace } from "@openknot-ts/tracing/wire";
-import { VersionConflict } from "@openknot-ts/versioning";
 import type { Definition } from "@openknot-ts/wire";
 import { composeModule, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+
+async function rejection(attempt: Promise<unknown>): Promise<unknown> {
+  try {
+    await attempt;
+  } catch (failed) {
+    return failed;
+  }
+  return assert.fail("Expected a rejection.");
+}
 import { z } from "zod";
 
 const RoleNameTaken = error("RoleNameTaken", (role: string) => ({ message: `Role ${role} exists`, role }));
 const AccessDenied = error("AccessDenied");
+/** A capability's own failure: a plug throws it, and no exposure declares it. */
+const WriteConflict = error("WriteConflict", (id: string) => ({ message: `Write conflict on ${id}`, id }));
+const WriteRefused = error("WriteRefused");
+/** Plugs may name their own errors like the framework's; the framework still answers only its own. */
+const LookalikeInput = error("InvalidInput", (message: string) => ({ message, issues: ["internal detail"] }));
+const LookalikeBody = error("RestBodyError", (message: string) => ({ message, status: 413 }));
 const access = guard<string | undefined>()({
   run: (token) => (token === "allow" ? success() : failure(AccessDenied())),
 });
@@ -55,7 +71,7 @@ const renameRole = expose({
 
 const roleRoutes = restRoutes({
   port: expose.compose({ createRole, getRole, newRole, removeRole, renameRole }),
-  errors: { AccessDenied: 403 },
+  errors: { AccessDenied: 403, WriteConflict: 409 },
   routes: {
     createRole: {
       post: "/roles",
@@ -105,7 +121,14 @@ function start(providers: readonly Definition[] = []) {
             unit({ provides: trace, factory: () => tracing }),
             plug({
               port: saveRole,
-              bind: () => (role) => Promise.reject(VersionConflict("roles", role.id, 1)),
+              bind: () => (role) =>
+                Promise.reject(
+                  {
+                    refused: WriteRefused("not mapped"),
+                    lookalike: LookalikeInput("password in a message"),
+                    body: LookalikeBody("password in a message"),
+                  }[role.name] ?? WriteConflict(role.id),
+                ),
             }),
             ...providers,
           ].map((source) => ({ source })),
@@ -207,7 +230,9 @@ test("a router's own failure rejects to the host, while a failed execution answe
 });
 
 test("errors answer through the route's map and framework defaults, without internal details", async () => {
-  const app = await start();
+  const reports: ErrorReport[] = [];
+  const reporting = unit({ provides: errorReporter, factory: () => (report: ErrorReport) => reports.push(report) });
+  const app = await start([reporting]);
   const router = app.resolve(restRouter);
   try {
     const taken = await router.handle(request("POST", "/roles", { body: { name: "taken" }, headers: authorized }));
@@ -215,7 +240,26 @@ test("errors answer through the route's map and framework defaults, without inte
     const internal = await router.handle(request("POST", "/roles", { body: { name: "explode" }, headers: authorized }));
     assert.deepEqual([internal.status, internal.body], [500, JSON.stringify({ type: "InternalError" })]);
     const conflict = await router.handle(request("PUT", "/roles/r1", { body: { name: "x" } }));
-    assert.deepEqual([conflict.status, JSON.parse(conflict.body!).type], [409, "VersionConflict"]);
+    assert.deepEqual(
+      [conflict.status, JSON.parse(conflict.body!)],
+      [409, { type: "WriteConflict", message: "Write conflict on r1" }],
+    );
+    // A typed error a plug threw and no route maps answers 500 without its message. Flow has already reported it,
+    // as unexpected since its factory did not declare it expected, so the router adds no second report. That holds
+    // for a plug's error named like the framework's own, which never takes the framework's answer.
+    reports.length = 0;
+    for (const name of ["refused", "lookalike", "body"]) {
+      const answered = await router.handle(request("PUT", "/roles/r1", { body: { name } }));
+      assert.deepEqual([answered.status, answered.body], [500, JSON.stringify({ type: "InternalError" })], name);
+    }
+    assert.deepEqual(
+      reports.map((report) => [(report.error as { readonly type: string }).type, report.expected]),
+      [
+        ["WriteRefused", false],
+        ["InvalidInput", false],
+        ["RestBodyError", false],
+      ],
+    );
     const tooLarge = RestBodyError(413, "too large");
     assert.deepEqual(await router.handle(request("PUT", "/roles/r1", { body: tooLarge })), { status: 413 });
     const malformed = await router.handle(request("PUT", "/roles/r1", { body: RestBodyError(400, "malformed JSON") }));
@@ -309,4 +353,163 @@ test("readJsonBody keeps characters split across chunks whole and stops at the l
     restHeaders({ accept: ["text/plain", "application/json"] }).get("Accept"),
     "text/plain, application/json",
   );
+});
+
+test("an exposure's own error named like one of Flow's is declared and mapped like any other", async () => {
+  const Own = error("UnitOfWorkError", (message: string) => ({ message }));
+  const clashing = expose({ handler: command({ run: () => failure(Own("declared by the exposure")) }) });
+  for (const routes of [
+    restRoutes({ port: clashing, routes: { post: "/clashing", errors: { UnitOfWorkError: 409 } } }),
+    restRoutes({ port: clashing, errors: { UnitOfWorkError: 409 }, routes: { post: "/clashing" } }),
+  ]) {
+    const app = await runApplication(
+      defineApplication({
+        modules: [composeModule({ providers: [clashing, routes, restRouter].map((source) => ({ source })) })],
+      }),
+    );
+    try {
+      const answered = await app.resolve(restRouter).handle(request("POST", "/clashing"));
+      assert.deepEqual(
+        [answered.status, JSON.parse(answered.body!)],
+        [409, { type: "UnitOfWorkError", message: "declared by the exposure" }],
+      );
+    } finally {
+      await app.stop();
+    }
+  }
+});
+
+test("the router answers a failed credential and an exposure's own input error, and never a plug's lookalike", async () => {
+  /** An exposure's own authored error, which shares a name with the router's input failure. */
+  const DeclaredInput = error("InvalidInput", (message: string) => ({ message }));
+  const ResolverInput = error("InvalidInput", (message: string) => ({ message, issues: ["internal detail"] }));
+  const denying = guard({ requirements: {}, run: () => failure(ActorAuthenticationError()) });
+  const guarded = expose({ handler: command({ run: () => success() }), guards: { denying } });
+  const declaring = expose({ handler: command({ run: () => failure(DeclaredInput("declared by the exposure")) }) });
+  const resolved = expose({ handler: command({ run: () => success() }) });
+  const routes = restRoutes({
+    port: expose.compose({ guarded, declaring, resolved }),
+    routes: {
+      guarded: { post: "/guarded", errors: { ActorAuthenticationError: 401 } },
+      declaring: { post: "/declaring", errors: { InvalidInput: 409 } },
+      resolved: { post: "/resolved", authenticate: true },
+    },
+  });
+  const resolver = actorResolver({
+    resolve: (token) => {
+      if (token === "lookalike") {
+        throw ResolverInput("password in a message");
+      }
+      return { userId: "u1" };
+    },
+  });
+  const app = await runApplication(
+    defineApplication({
+      modules: [
+        composeModule({
+          providers: [guarded, declaring, resolved, routes, restRouter, resolver].map((source) => ({ source })),
+        }),
+      ],
+    }),
+  );
+  try {
+    const router = app.resolve(restRouter);
+    const unauthorized = await router.handle(request("POST", "/guarded"));
+    assert.deepEqual([unauthorized.status, JSON.parse(unauthorized.body!).type], [401, "ActorAuthenticationError"]);
+    const authored = await router.handle(request("POST", "/declaring"));
+    assert.deepEqual(
+      [authored.status, JSON.parse(authored.body!)],
+      [400, { type: "InvalidInput", message: "declared by the exposure" }],
+    );
+    const lookalike = request("POST", "/resolved", { headers: { authorization: "Bearer lookalike" } });
+    const failed = await rejection(router.handle(lookalike));
+    assert.ok(ResolverInput.is(failed));
+    const answered = restFailure(() => undefined, failed);
+    assert.deepEqual([answered.status, answered.body], [500, JSON.stringify({ type: "InternalError" })]);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("a plug's error named like the router's own is taken for the declared one only where the application maps that name", async () => {
+  const DeclaredInput = error("InvalidInput", (message: string) => ({ message }));
+  const PlugInput = error("InvalidInput", (message: string) => ({ message }));
+  const save = writer<(value: string) => Promise<void>>();
+  const declaring = expose({ handler: command({ run: () => failure(DeclaredInput("declared")) }) });
+  const plugged = expose({
+    handler: command({
+      requirements: { save },
+      run: async (_, ctx) => {
+        await ctx.save("x");
+        return success();
+      },
+    }),
+  });
+  const port = expose.compose({ declaring, plugged });
+  const answer = async (routes: Definition) => {
+    const app = await runApplication(
+      defineApplication({
+        modules: [
+          composeModule({
+            providers: [
+              declaring,
+              plugged,
+              routes,
+              restRouter,
+              plug({ port: save, bind: () => () => Promise.reject(PlugInput("plug detail")) }),
+            ].map((source) => ({ source })),
+          }),
+        ],
+      }),
+    );
+    try {
+      const router = app.resolve(restRouter);
+      return (await router.handle(request("POST", "/plugged"))).status;
+    } finally {
+      await app.stop();
+    }
+  };
+  // Mapped on the declaring route alone, the name is not mapped for the route whose plug threw it.
+  const own = restRoutes({
+    port,
+    routes: { declaring: { post: "/declaring", errors: { InvalidInput: 409 } }, plugged: { post: "/plugged" } },
+  });
+  assert.equal(await answer(own), 500, "An unmapped plug failure answers 500.");
+  // Mapped for the whole router, the name is the router's for every route, so a plug's error takes the input answer.
+  const shared = restRoutes({
+    port,
+    errors: { InvalidInput: 409 },
+    routes: { declaring: { post: "/declaring" }, plugged: { post: "/plugged" } },
+  });
+  assert.equal(await answer(shared), 400);
+});
+
+test("a client that goes away while its actor resolves is a cancellation, answered 499 and not reported", async () => {
+  const resolved = expose({ handler: command({ run: () => success() }) });
+  const routes = restRoutes({ port: resolved, routes: { post: "/resolved", authenticate: true } });
+  const resolver = actorResolver({
+    resolve: (_token, { signal }) =>
+      new Promise((_, reject) => {
+        if (signal.aborted) {
+          return reject(signal.reason);
+        }
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }),
+  });
+  const app = await runApplication(
+    defineApplication({
+      modules: [composeModule({ providers: [resolved, routes, restRouter, resolver].map((source) => ({ source })) })],
+    }),
+  );
+  try {
+    const client = new AbortController();
+    const pending = app
+      .resolve(restRouter)
+      .handle(request("POST", "/resolved", { headers: { authorization: "Bearer slow" }, signal: client.signal }));
+    client.abort(new Error("the client went away"));
+    const answered = await pending;
+    assert.deepEqual(answered, { status: 499 });
+  } finally {
+    await app.stop();
+  }
 });

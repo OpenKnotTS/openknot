@@ -3,8 +3,15 @@ export { success, failure, isOutcome } from "./outcome.ts";
 export { created, updated, deleted, unchanged } from "./changes.ts";
 export type { Created, Updated, Deleted, Unchanged } from "./changes.ts";
 export type { Event } from "./event.ts";
-export { error, InternalBehaviorError, BehaviorBindingError, ModelValidationError } from "./errors.ts";
-export type { ErrorDescription, ErrorFactory, TypedError } from "./errors.ts";
+export {
+  error,
+  isExpectedError,
+  isTypedError,
+  InternalBehaviorError,
+  BehaviorBindingError,
+  ModelValidationError,
+} from "./errors.ts";
+export type { ErrorDeclaration, ErrorDescription, ErrorFactory, TypedError } from "./errors.ts";
 export type { Reader, ReaderDefinition, ReaderBinding, ReaderComposition, ReaderFunction } from "./reader.ts";
 export { reader, isReader, isReaderBinding, isReaderComposition } from "./reader.ts";
 export type {

@@ -22,7 +22,6 @@ test("the built topology infers routes and queues and emits portable bindings wi
     ["error-reporting", "openknot-capabilities/error-reporting"],
     ["tracing", "openknot-capabilities/tracing"],
     ["logging", "openknot-capabilities/logging"],
-    ["versioning", "openknot-capabilities/versioning"],
     ["health", "openknot-capabilities/health"],
     ["rabbitmq", "openknot-plugs/rabbitmq"],
   ] as const) {

@@ -1,4 +1,5 @@
-import type { ErrorOf } from "@openknot-ts/behavior";
+import type { ReservedErrorType } from "./errors.ts";
+import type { ErrorOf, TypedError } from "@openknot-ts/behavior";
 import type {
   ActorResolver,
   ExecutionActor,
@@ -50,6 +51,19 @@ export type RouteErrors<P> =
 
 type ErrorType<E> = E extends { readonly type: infer T extends string } ? T : never;
 type Handling<E, K> = ErrorHandling<Extract<E, { readonly type: K }>>;
+/** The router's handling of a type: a declared error's, or a plug's own failure, which is no reserved one. */
+type RouterHandling<E, K extends string> = [Extract<E, { readonly type: K }>] extends [never]
+  ? K extends ReservedErrorType
+    ? never
+    : ErrorHandling<TypedError<K>>
+  : Handling<E, K>;
+
+/** Whether every key is a literal type, not `string` or a template pattern, which could stand for any error. */
+type Literal<K extends string> = [K] extends [never]
+  ? true
+  : [K extends string ? ({} extends Record<K, 1> ? false : true) : never] extends [true]
+    ? true
+    : false;
 
 type MethodField = {
   readonly [M in RestMethod]: { readonly [K in M]: string } & { readonly [K in Exclude<RestMethod, M>]?: never };
@@ -93,10 +107,15 @@ type PortErrors<T> = RouteErrors<PortMembers<T>[keyof PortMembers<T>]>;
 type PortRoutes<T, Mapped extends string> =
   T extends ExposureComposition<infer M> ? { readonly [K in keyof M]: Route<M[K], Mapped> } : Route<T, Mapped>;
 
-export interface RestRoutesOptions<T extends Port, Mapped extends ErrorType<PortErrors<T>>> {
+export interface RestRoutesOptions<T extends Port, Mapped extends string> {
   readonly port: T;
   readonly authenticate?: boolean;
-  readonly errors?: { readonly [K in Mapped]: Handling<PortErrors<T>, K> };
+  /**
+   * Statuses by error type, for every route: declared errors, and failures plugs throw, such as a capability's. The
+   * types are literal keys, which is what lets a route see that a declared error still lacks its status, and none is
+   * one the framework answers itself unless an exposure declares it.
+   */
+  readonly errors?: Literal<Mapped> extends true ? { readonly [K in Mapped]: RouterHandling<PortErrors<T>, K> } : never;
   readonly routes: PortRoutes<T, Mapped>;
 }
 
@@ -257,7 +276,7 @@ function specOf(
  * REST routes over one exposure or a composition, as `plug()` binds one port or a composition: one route per
  * exposure, checked against it. The selected route sets join the router an HTTP adapter serves.
  */
-export function restRoutes<const T extends Port, const Mapped extends ErrorType<PortErrors<T>> = never>(
+export function restRoutes<const T extends Port, const Mapped extends string = never>(
   options: RestRoutesOptions<T, Mapped>,
 ): RestRoutes<T> {
   const { port, authenticate = false, errors } = options;

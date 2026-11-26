@@ -30,28 +30,70 @@ export function executionLifetime(...sources: readonly (AbortSignal | undefined)
 
   const forward = (event: Event): void => controller.abort((event.target as AbortSignal).reason);
 
-  for (const source of sources) {
-    if (source === undefined) {
-      continue;
+  const detach = (): void => {
+    for (const source of attached) {
+      source.removeEventListener("abort", forward);
     }
+  };
 
-    if (source.aborted) {
-      controller.abort(source.reason);
-      break;
+  try {
+    for (const source of sources) {
+      if (source === undefined) {
+        continue;
+      }
+
+      if (source.aborted) {
+        controller.abort(source.reason);
+        break;
+      }
+
+      source.addEventListener("abort", forward, { once: true });
+      attached.push(source);
     }
-
-    source.addEventListener("abort", forward, { once: true });
-    attached.push(source);
+  } catch (error) {
+    // A source that is no signal leaves the valid ones no listener behind.
+    detach();
+    throw error;
   }
 
   return {
     signal: controller.signal,
     end(): void {
-      for (const source of attached) {
-        source.removeEventListener("abort", forward);
-      }
-
+      detach();
       controller.abort(completed);
     },
   };
+}
+
+/** The signals a guard or hook runs under. */
+export interface CheckSignals {
+  /** A lifetime of its own, when neither signal alone covers the check; the check ends it. */
+  readonly lifetime: ExecutionLifetime | undefined;
+  /** What its port calls, records and classification follow. */
+  readonly signal: AbortSignal;
+  /** What it reads as `ctx.signal`: the caller's own signal when that is the only one, else `signal`. */
+  readonly visible: AbortSignal;
+}
+
+/**
+ * A check follows both the execution that calls it (`ambient`) and the caller's signal (`supplied`), and owns a
+ * lifetime only when neither alone covers it. A caller's signal is never the key of what the check records, so a
+ * check with no execution around it runs under a lifetime of its own, though it still reads the caller's signal.
+ */
+export function checkSignals(
+  ambient: AbortSignal | undefined,
+  supplied: AbortSignal | undefined,
+  fallback: AbortSignal | undefined,
+): CheckSignals {
+  if (supplied === undefined || supplied === ambient) {
+    if (ambient === undefined) {
+      const lifetime = executionLifetime(fallback);
+      return { lifetime, signal: lifetime.signal, visible: lifetime.signal };
+    }
+
+    return { lifetime: undefined, signal: ambient, visible: ambient };
+  }
+
+  const lifetime = executionLifetime(ambient, supplied);
+  return { lifetime, signal: lifetime.signal, visible: ambient === undefined ? supplied : lifetime.signal };
 }

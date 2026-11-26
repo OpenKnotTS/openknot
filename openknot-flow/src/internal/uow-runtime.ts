@@ -25,7 +25,7 @@ import { failure, InternalBehaviorError } from "@openknot-ts/behavior";
 import { isCancellation, protectAsync, requireOutcome } from "@openknot-ts/behavior/internal/safety";
 import type { PropagationCarrier, Tracing } from "@openknot-ts/tracing";
 import { bindTrace } from "@openknot-ts/tracing";
-import { isThenable } from "@openknot-ts/wire/internal/synchronous";
+import { isThenable, mapFailure } from "@openknot-ts/wire/internal/synchronous";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 export interface ExecutionState extends HookExecutionContext {
@@ -590,14 +590,22 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
         if (token !== undefined) {
           journal!.settle(token);
         }
-        if (journal !== undefined && !journal.failures.includes(error)) {
-          journal.failures.push(error);
-        }
         throw error;
       }
 
+      // Only the plug's own call is a plug's failure; what the Unit of Work raises around it is its own, and it has
+      // already failed the work itself. The Unit of Work classifies the raw error under its own signal when it
+      // settles the writes, while the caller receives it under the execution that made the call.
+      const signal = currentExecution()?.signal;
+      const plugged = (error: unknown): unknown => {
+        if (journal !== undefined && !journal.failures.includes(error)) {
+          journal.failures.push(error);
+        }
+        return plugFailure(error, signal);
+      };
+
       try {
-        const source = run();
+        const source = mapFailure(run, plugged);
 
         if (isThenable(source)) {
           const promise = Promise.resolve(source).then(recorded).catch(failed);
@@ -714,8 +722,12 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
         vetoed: undefined,
       };
 
-      return observeExecution(tracing, logs, { kind: "unit-of-work", reference: driver.reference }, async () =>
-        contexts.run({ ...contexts.getStore(), work }, () => root(work, run)),
+      return observeExecution(
+        tracing,
+        logs,
+        { kind: "unit-of-work", reference: driver.reference },
+        async () => contexts.run({ ...contexts.getStore(), work }, () => root(work, run)),
+        signal,
       );
     },
 

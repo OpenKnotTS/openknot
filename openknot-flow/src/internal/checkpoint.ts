@@ -94,14 +94,16 @@ export function addCheckpoints(
       const signal = uow.executionSignal;
       signal?.throwIfAborted();
 
+      // A writer's plug is mapped where the Unit of Work runs it, so that only the plug's failure is, and not the
+      // Unit of Work's own around it.
+      if (isWriter(reference)) {
+        return isRecorded(call) ? call(...args) : uow.write(() => call(...args), args, reference);
+      }
+
       const failed = (error: unknown): unknown =>
         operation && signal?.aborted !== true && InternalBehaviorError.is(error) ? error : plugFailure(error, signal);
 
-      return mapFailure(
-        () =>
-          isWriter(reference) && !isRecorded(call) ? uow.write(() => call(...args), args, reference) : call(...args),
-        failed,
-      );
+      return mapFailure(() => call(...args), failed);
     };
   }
 }

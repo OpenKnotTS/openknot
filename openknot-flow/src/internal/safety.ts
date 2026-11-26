@@ -1,10 +1,17 @@
 import type { FlowExecutionError } from "../errors.ts";
-import { InputCancelledError, InternalFlowError, PostCommitError, UnitOfWorkError } from "../errors.ts";
+import {
+  ActorAuthenticationError,
+  InputCancelledError,
+  InputUnavailableError,
+  InternalFlowError,
+  PostCommitError,
+  UnitOfWorkError,
+} from "../errors.ts";
 import type { Outcome } from "@openknot-ts/behavior";
-import { InternalBehaviorError } from "@openknot-ts/behavior";
-import type { Classification } from "@openknot-ts/behavior/internal/safety";
+import type { TypedError } from "@openknot-ts/behavior";
+import { InternalBehaviorError, isExpectedError, isTypedError } from "@openknot-ts/behavior";
+import type { Classification, ErrorKind } from "@openknot-ts/behavior/internal/safety";
 import { classify, requireOutcome } from "@openknot-ts/behavior/internal/safety";
-import { VersionConflict } from "@openknot-ts/versioning";
 
 /** Where Flow hands a result to a plug: Flow keeps Outcomes, a plug sees the value or the classified failure thrown. */
 export function requireSuccess<T>(result: Outcome<T, Error>): T {
@@ -27,8 +34,7 @@ export function requireVoidOutcome(value: unknown, message: string): asserts val
 }
 
 /** Failures a framework boundary already classified, Behavior's included; a later Flow boundary keeps them. */
-const flowErrors: Classification<FlowExecutionError>["classified"] = [
-  VersionConflict,
+const flowErrors: readonly ErrorKind<FlowExecutionError>[] = [
   InternalBehaviorError,
   InternalFlowError,
   InputCancelledError,
@@ -36,41 +42,88 @@ const flowErrors: Classification<FlowExecutionError>["classified"] = [
   PostCommitError,
 ];
 
-const classification: Classification<FlowExecutionError> = {
-  classified: flowErrors,
-  internal: InternalFlowError,
-  cancelled: InputCancelledError,
-};
+/**
+ * A typed error a plug throws, made with `error()`: a capability's own failure, which the caller narrows with the
+ * factory's `is()`. It is not part of the inferred error unions, as no thrown error is.
+ */
+export type PlugFailure = TypedError<string>;
 
-export function isClassified(error: unknown): error is FlowExecutionError {
-  return flowErrors.some((kind) => kind.is(error));
+/** Every error Flow itself defines: another execution's failure, which a plug may carry but never declares. */
+const flowOwnErrors: readonly ErrorKind<Error>[] = [...flowErrors, InputUnavailableError, ActorAuthenticationError];
+
+function isFlowError(error: unknown): boolean {
+  return flowOwnErrors.some((kind) => kind.is(error));
+}
+
+/**
+ * The typed errors plugs threw in an execution, by identity and by that execution's signal. Only the plug boundary
+ * declares a failure: the same error rethrown by that execution's work keeps it, while a typed error work throws on
+ * its own, even one instance reused by a plug elsewhere, is a throw like any other, and unexpected.
+ */
+const fromPlugs = new WeakMap<AbortSignal, WeakSet<object>>();
+
+/**
+ * A nested execution that lives under a signal of its own fails with what its plug threw; its caller sees that same
+ * failure, so it belongs to the caller's execution as well.
+ */
+export function inheritPlugFailure(error: unknown, from: AbortSignal | undefined, to: AbortSignal | undefined): void {
+  if (from !== undefined && to !== undefined && plugFailuresOf(from).is(error)) {
+    registerPlugFailure(to, error);
+  }
+}
+
+function registerPlugFailure(signal: AbortSignal, error: object): void {
+  fromPlugs.set(signal, (fromPlugs.get(signal) ?? new WeakSet<object>()).add(error));
+}
+
+function plugFailuresOf(signal: AbortSignal | undefined): ErrorKind<PlugFailure> {
+  const thrown = signal === undefined ? undefined : fromPlugs.get(signal);
+  return {
+    is: (error): error is PlugFailure => typeof error === "object" && error !== null && thrown?.has(error) === true,
+  };
 }
 
 const defects = [InternalBehaviorError, InternalFlowError, UnitOfWorkError, PostCommitError];
 
 /**
- * A failure no business rule anticipates, as opposed to an authored failure, a version conflict or a cancellation: an
- * execution log writes it at `error` with the error itself, and an error reporter receives it as unexpected.
+ * A failure no business rule anticipates, as opposed to an authored failure, a cancellation or a typed failure a plug
+ * threw that its factory declared expected: an execution log writes it at `error` with the error itself, and an error
+ * reporter receives it as unexpected. Every place that tells the two apart asks here, with the signal of the
+ * execution that failed, since only that execution knows a plug threw the error.
  */
-export function isDefect(error: unknown): boolean {
-  return defects.some((kind) => kind.is(error));
+export function isDefect(error: unknown, signal: AbortSignal | undefined): boolean {
+  return defects.some((kind) => kind.is(error)) || (plugFailuresOf(signal).is(error) && !isExpectedError(error));
 }
 
 /**
  * A plug's failure is infrastructure for the execution that called it: a classified Flow error it carries belongs to
- * another execution, so it becomes this one's internal failure. `VersionConflict` is the versioning contract's own
- * failure and keeps its identity. While this execution is cancelled, any failure of
- * its port calls is that cancellation.
+ * another execution, so it becomes this one's internal failure. A typed error made with `error()` is the plug's
+ * own failure and keeps its identity, wherever the execution rethrows it, though it is a defect unless its factory
+ * declared it expected; any other throw is unexpected. While this execution is cancelled, any failure of its port
+ * calls is that cancellation.
  */
 export function plugFailure(error: unknown, signal: AbortSignal | undefined): unknown {
   if (signal?.aborted === true) {
     return signal.reason;
   }
-  return isClassified(error) && !VersionConflict.is(error) ? InternalFlowError(error) : error;
+  if (isFlowError(error)) {
+    return InternalFlowError(error);
+  }
+
+  if (signal !== undefined && isTypedError(error)) {
+    registerPlugFailure(signal, error);
+  }
+
+  return error;
 }
 
 /** Flow's classification of a failure its work throws, given the execution's signal. */
-export function executionError(error: unknown, signal?: AbortSignal): FlowExecutionError {
+export function executionError(error: unknown, signal: AbortSignal | undefined): FlowExecutionError | PlugFailure {
+  const classification: Classification<FlowExecutionError | PlugFailure> = {
+    classified: [...flowErrors, plugFailuresOf(signal)],
+    internal: InternalFlowError,
+    cancelled: InputCancelledError,
+  };
   return classify(error, classification, signal);
 }
 

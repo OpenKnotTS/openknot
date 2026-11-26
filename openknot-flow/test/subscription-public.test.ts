@@ -16,7 +16,6 @@ test("subscription and publisher declarations, native bindings and root imports 
       ["wire", "openknot-wire"],
       ["tracing", "openknot-capabilities/tracing"],
       ["logging", "openknot-capabilities/logging"],
-      ["versioning", "openknot-capabilities/versioning"],
     ] as const) {
       const destination = join(project, "node_modules", "@openknot-ts", name);
       mkdirSync(destination, { recursive: true });

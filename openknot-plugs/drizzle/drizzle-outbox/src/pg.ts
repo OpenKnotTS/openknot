@@ -28,6 +28,6 @@ interface PostgresDatabase {
 
 /** The outbox store over PostgreSQL, saving records in the Drizzle Unit of Work's transaction. */
 export const drizzleOutbox = drizzleOutboxOf<PostgresDatabase>({
-  now: sql`(extract(epoch from clock_timestamp()) * 1000)::bigint`,
+  now: sql`(extract(epoch from statement_timestamp()) * 1000)::bigint`,
   rows: async (database, query) => database.execute(query, "objects"),
 });

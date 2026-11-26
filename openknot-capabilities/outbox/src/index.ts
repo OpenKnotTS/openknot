@@ -42,7 +42,12 @@ export interface OutboxStore {
    * longer claimed by that owner, as when its lease ended and another owner took the name over.
    */
   renew(ids: readonly string[], owner: string): Promise<boolean>;
-  /** Milliseconds until another owner's claim on the name ends, by the database's clock; undefined when none holds it. */
+  /**
+   * Who holds the name, answered by one atomic read of the database's clock: `undefined` when the name has no pending
+   * record, `0` when it has some that no other owner holds, so a claim can take them now, and otherwise the milliseconds
+   * until the last claim of another owner ends and the name can be claimed. Never a value a claim could contradict
+   * without another owner or a new record having intervened.
+   */
   heldFor(name: string, owner: string): Promise<number | undefined>;
   /** Removes delivered records. */
   complete(ids: readonly string[]): Promise<void>;
@@ -199,13 +204,22 @@ export function outbox<M, R extends Requirements, C extends Requirement = never>
       let stopping = false;
       let expiry: ReturnType<typeof setTimeout> | undefined;
 
-      /** Sends the name's records in order until none is left, a send fails or the application stops. */
+      /**
+       * Sends the name's records in order until none is left, a send fails or the application stops. An empty claim
+       * asks the store who holds the name: nobody, so claim again; another owner, so wake up when its lease ends;
+       * no pending record, so the round is over.
+       */
       async function drain(): Promise<void> {
-        for (let first = true; ; first = false) {
+        while (!stopping) {
           const records = await store.claim(name, owner, batchSize);
           if (records.length === 0) {
-            if (first) {
-              await awaitLease();
+            const held = await store.heldFor(name, owner);
+            if (held === 0) {
+              continue;
+            }
+            if (held !== undefined && !stopping) {
+              clearTimeout(expiry);
+              expiry = setTimeout(deliver, held);
             }
             return;
           }
@@ -218,13 +232,14 @@ export function outbox<M, R extends Requirements, C extends Requirement = never>
               return;
             }
             // A batch can outlast its lease; once another owner holds the name, its records are no longer ours to send.
+            // Claiming again finds out who holds them now.
             if (
               !(await store.renew(
                 records.slice(index).map((each) => each.id),
                 owner,
               ))
             ) {
-              return;
+              break;
             }
             try {
               await send(
@@ -250,18 +265,6 @@ export function outbox<M, R extends Requirements, C extends Requirement = never>
             }
             await store.complete([record.id]);
           }
-        }
-      }
-
-      /**
-       * Another owner holds the name, such as an instance that crashed while sending: delivery resumes once its lease
-       * ends. The lease's native expiry is the only time this dispatcher follows.
-       */
-      async function awaitLease(): Promise<void> {
-        const held = await store.heldFor(name, owner);
-        if (held !== undefined && !stopping) {
-          clearTimeout(expiry);
-          expiry = setTimeout(deliver, held + 1);
         }
       }
 

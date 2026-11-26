@@ -167,6 +167,84 @@ test("a publication outside the Drizzle transaction fails and rolls back", async
   await close();
 });
 
+test("heldFor answers undefined without pending records, 0 when nobody holds them and the time left otherwise", async () => {
+  const { db, client, close } = await database();
+  const { start } = application(db, { drizzleWork: true });
+  const app = await start();
+  try {
+    const store = app.resolve(outboxStore);
+    const insert = (id: string, name: string) =>
+      client.execute({
+        sql: "INSERT INTO openknot_outbox (id, name, message) VALUES (?, ?, '{}')",
+        args: [id, name],
+      });
+    assert.equal(await store.heldFor("direct", "one"), undefined, "nothing pending");
+
+    await insert("a", "direct");
+    await insert("b", "other");
+    assert.equal(await store.heldFor("direct", "one"), 0, "pending and unclaimed");
+
+    await store.claim("direct", "one", 1);
+    assert.equal(await store.heldFor("direct", "one"), 0, "held by the asking owner itself");
+    const left = await store.heldFor("direct", "two");
+    assert.ok(left !== undefined && left > 0 && left <= 30_001, `held by another owner: ${left}`);
+    assert.equal(await store.heldFor("other", "two"), 0, "another name is not held");
+
+    // A lease lasts through the millisecond it ends in, then the name is free again.
+    await client.execute("UPDATE openknot_outbox SET claimed_until = 0 WHERE id = 'a'");
+    assert.equal(await store.heldFor("direct", "two"), 0, "expired");
+    await client.execute(
+      "UPDATE openknot_outbox SET claimed_until = cast(unixepoch('subsec') * 1000 as integer) + 5000 WHERE id = 'a'",
+    );
+    const longer = await store.heldFor("direct", "two");
+    assert.ok(longer !== undefined && longer > 4000 && longer <= 5001, `a lease of five seconds: ${longer}`);
+
+    await insert("c", "direct");
+    await client.execute(
+      "UPDATE openknot_outbox SET claimed_by = 'one', claimed_until = cast(unixepoch('subsec') * 1000 as integer) + 9000 WHERE id = 'c'",
+    );
+    const last = await store.heldFor("direct", "two");
+    assert.ok(last !== undefined && last > 8000, `until the last claim ends, not the first: ${last}`);
+
+    await store.complete(["a", "c"]);
+    assert.equal(await store.heldFor("direct", "two"), undefined, "delivered records are not pending");
+  } finally {
+    await app.stop();
+    await close();
+  }
+});
+
+test("a claim without an owner is claimable whatever its lease says, and heldFor agrees", async () => {
+  const { db, client, close } = await database();
+  const { start } = application(db, { drizzleWork: true });
+  const app = await start();
+  try {
+    const store = app.resolve(outboxStore);
+    const future = "cast(unixepoch('subsec') * 1000 as integer) + 60000";
+    // An owner cleared by hand leaves a lease behind, and an owner without a lease holds nothing.
+    await client.execute(
+      `INSERT INTO openknot_outbox (id, name, message, claimed_by, claimed_until) VALUES ('a', 'direct', '{}', NULL, ${future})`,
+    );
+    await client.execute(
+      `INSERT INTO openknot_outbox (id, name, message, claimed_by, claimed_until) VALUES ('b', 'leased', '{}', 'gone', NULL)`,
+    );
+    assert.equal(await store.heldFor("direct", "one"), 0);
+    assert.equal(await store.heldFor("leased", "one"), 0);
+    assert.deepEqual(
+      (await store.claim("direct", "one", 10)).map((record) => record.id),
+      ["a"],
+    );
+    assert.deepEqual(
+      (await store.claim("leased", "one", 10)).map((record) => record.id),
+      ["b"],
+    );
+    assert.ok(((await store.heldFor("direct", "two")) ?? 0) > 0);
+  } finally {
+    await app.stop();
+    await close();
+  }
+});
+
 test("claims hold a name for one owner until their lease ends, in insertion order", async () => {
   const { db, client, rows, close } = await database();
   const { start } = application(db, { drizzleWork: true });
@@ -189,7 +267,7 @@ test("claims hold a name for one owner until their lease ends, in insertion orde
     );
     assert.deepEqual(await store.claim("direct", "two", 10), []);
     assert.ok(((await store.heldFor("direct", "two")) ?? 0) > 0);
-    assert.equal(await store.heldFor("direct", "one"), undefined);
+    assert.equal(await store.heldFor("direct", "one"), 0, "the owner itself is not held back");
 
     assert.equal(await store.renew(["a", "b"], "one"), true);
     assert.equal(await store.renew(["a", "b"], "two"), false);

@@ -12,7 +12,11 @@ export interface Transaction<D> {
   current(): Promise<D>;
 }
 
-/** What differs between databases: how a statement returns its rows and the database clock in milliseconds. */
+/**
+ * What differs between databases: how a statement returns its rows and the database clock in milliseconds. The clock
+ * reads the same instant everywhere within one statement, so that a claim and the question who holds a name judge the
+ * same claims alike.
+ */
 export interface Dialect<D> {
   readonly now: SQL;
   rows(database: D, query: SQL): Promise<readonly Row[]>;
@@ -37,8 +41,18 @@ function list(values: readonly string[]): SQL {
   );
 }
 
+/**
+ * Whether the row's claim belongs to an owner other than `owner` and has not ended: the one definition of "held". It is
+ * never NULL, so its negation is exactly what a claim may take, whatever a column holds. A claim lasts through the
+ * millisecond it ends in. The columns are the innermost table's.
+ */
+function heldByOther(owner: string, now: SQL): SQL {
+  return sql`(claimed_by is not null and claimed_by <> ${owner} and claimed_until is not null and claimed_until >= ${now})`;
+}
+
 function outboxOf<D>(transaction: Transaction<D>, dialect: Dialect<D>, leaseMs: number): OutboxStore {
   const { now } = dialect;
+  const held = (owner: string) => heldByOther(owner, now);
   const run = async (query: SQL) => dialect.rows(await transaction.current(), query);
 
   const store: OutboxStore = {
@@ -66,12 +80,12 @@ function outboxOf<D>(transaction: Transaction<D>, dialect: Dialect<D>, leaseMs: 
         update ${table} set claimed_by = ${owner}, claimed_until = ${now} + ${leaseMs}
         where sequence in (
           select sequence from ${table}
-          where name = ${name} and (claimed_until is null or claimed_until < ${now} or claimed_by = ${owner})
+          where name = ${name} and not ${held(owner)}
           order by sequence limit ${limit}
         )
         and not exists (
           select 1 from ${table} other
-          where other.name = ${name} and other.claimed_by <> ${owner} and other.claimed_until >= ${now}
+          where other.name = ${name} and ${held(owner)}
         )
         returning sequence, id, name, message, propagation`);
       return rows
@@ -95,9 +109,12 @@ function outboxOf<D>(transaction: Transaction<D>, dialect: Dialect<D>, leaseMs: 
       return renewed.length === ids.length;
     },
     async heldFor(name, owner) {
+      // One statement, one reading of the clock, the claim's own definition of held: no row means nothing is pending, 0
+      // that nobody else holds the name, and a held name always answers at least 1.
       const [row] = await run(sql`
-        select max(claimed_until) - ${now} as held from ${table}
-        where name = ${name} and claimed_by <> ${owner} and claimed_until >= ${now}`);
+        select max(case when ${held(owner)} then claimed_until - ${now} + 1 else 0 end) as held
+        from ${table}
+        where name = ${name}`);
       return row?.held === null || row?.held === undefined ? undefined : Number(row.held);
     },
     async complete(ids) {

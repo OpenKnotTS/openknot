@@ -55,7 +55,7 @@ There is no polling; the only timer follows another owner's lease by the databas
 - A publication outside a Unit of Work, or outside the store's transaction, fails and rolls back. `publishNow` stores its record at once.
 - Names are stable and unique (a duplicate fails startup), and two services sharing a table must not share a name.
 - A failed send records the attempt and error and keeps the record in place, holding its name. Nothing skips a record automatically.
-- Several instances share the table through claims: one owner per name until its lease ends. The dispatcher renews the claim before each send and stops if another owner took over.
+- Several instances share the table through claims: one owner per name until its lease ends. The dispatcher renews the claim before each send and, if another owner took over, goes back to claiming, which waits for that owner's lease to end.
 - Records are ordered by insertion; concurrent transactions on one name become visible in commit order, so order holds for events the application serializes.
 - Deliveries run in the dispatcher's own context; each record carries its own trace propagation.
 - `connection` accepts any `ConnectionWatch` from `@openknot-ts/wire`, such as `rabbitConnection` or a Redis client's `connection.commands`.
@@ -63,8 +63,8 @@ There is no polling; the only timer follows another owner's lease by the databas
 
 ## Store contract
 
-`outboxStore` is a `unit.contract<OutboxStore>()` with `save`, `claim`, `renew`, `heldFor`, `complete`, `attempted`, `release`, `stuck` and `discard`. `save` joins the current Unit of Work's native transaction and rejects outside it; `claim` returns the oldest records of a name and holds it for one owner until the lease ends; `renew` extends the claim and reports whether it is still the owner's; `heldFor` reports how long another owner's lease has left.
+`outboxStore` is a `unit.contract<OutboxStore>()` with `save`, `claim`, `renew`, `heldFor`, `complete`, `attempted`, `release`, `stuck` and `discard`. `save` joins the current Unit of Work's native transaction and rejects outside it; `claim` returns the oldest records of a name and holds it for one owner until the lease ends; `renew` extends the claim and reports whether it is still the owner's; `heldFor` answers in one atomic read, which a round uses whenever a claim comes back empty: `undefined` when the name has no pending record (the round ends), `0` when it has records nobody else holds (claim again, since a lease ended after the claim), and otherwise the milliseconds until the last claim of another owner ends (the dispatcher's one timer).
 
 ## Tests
 
-[test/outbox.test.ts](test/outbox.test.ts) covers commit, rollback, the JSON shape, ordered redelivery, startup recovery, a crashed instance's lease, draining on stop, duplicate names, health and control.
+[test/outbox.test.ts](test/outbox.test.ts) covers commit, rollback, the JSON shape, ordered redelivery, startup recovery, a crashed instance's lease, a lease that changes again while the dispatcher waits for it, draining on stop, duplicate names, health and control.

@@ -147,3 +147,75 @@ test("on PostgreSQL concurrent claims never hand one name to two owners", { skip
     await app.stop();
   }
 });
+
+test("on PostgreSQL heldFor answers undefined, 0 or the time left of another owner's claim", { skip }, async () => {
+  await prepare();
+  const { start } = application();
+  const app = await start();
+  try {
+    const store = app.resolve(outboxStore);
+    const client = new pg.Client({ connectionString: url });
+    await client.connect();
+    try {
+      assert.equal(await store.heldFor("direct", "one"), undefined, "nothing pending");
+      for (const id of ["a", "b"]) {
+        await client.query("INSERT INTO openknot_outbox (id, name, message) VALUES ($1, 'direct', '{}')", [id]);
+      }
+      assert.equal(await store.heldFor("direct", "one"), 0, "pending and unclaimed");
+
+      await store.claim("direct", "one", 1);
+      assert.equal(await store.heldFor("direct", "one"), 0, "held by the asking owner itself");
+      const left = await store.heldFor("direct", "two");
+      assert.ok(left !== undefined && left > 0 && left <= 30_001, `held by another owner: ${left}`);
+
+      await client.query("UPDATE openknot_outbox SET claimed_until = 0");
+      assert.equal(await store.heldFor("direct", "two"), 0, "expired");
+
+      await store.complete(["a", "b"]);
+      assert.equal(await store.heldFor("direct", "two"), undefined, "delivered records are not pending");
+    } finally {
+      await client.end();
+    }
+  } finally {
+    await app.stop();
+  }
+});
+
+test(
+  "on PostgreSQL a claim without an owner is claimable whatever its lease says, and heldFor agrees",
+  { skip },
+  async () => {
+    await prepare();
+    const { start } = application();
+    const app = await start();
+    try {
+      const store = app.resolve(outboxStore);
+      const client = new pg.Client({ connectionString: url });
+      await client.connect();
+      try {
+        const future = "(extract(epoch from clock_timestamp()) * 1000)::bigint + 60000";
+        await client.query(
+          `INSERT INTO openknot_outbox (id, name, message, claimed_by, claimed_until) VALUES ('a', 'direct', '{}', NULL, ${future})`,
+        );
+        await client.query(
+          "INSERT INTO openknot_outbox (id, name, message, claimed_by, claimed_until) VALUES ('b', 'leased', '{}', 'gone', NULL)",
+        );
+        assert.equal(await store.heldFor("direct", "one"), 0);
+        assert.equal(await store.heldFor("leased", "one"), 0);
+        assert.deepEqual(
+          (await store.claim("direct", "one", 10)).map((record) => record.id),
+          ["a"],
+        );
+        assert.deepEqual(
+          (await store.claim("leased", "one", 10)).map((record) => record.id),
+          ["b"],
+        );
+        assert.ok(((await store.heldFor("direct", "two")) ?? 0) > 0);
+      } finally {
+        await client.end();
+      }
+    } finally {
+      await app.stop();
+    }
+  },
+);

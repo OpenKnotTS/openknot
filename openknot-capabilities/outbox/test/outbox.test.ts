@@ -22,6 +22,14 @@ interface Row extends OutboxRecord {
   until?: number;
 }
 
+/** How long the in-memory store's claims last. */
+const lease = 60_000;
+
+/** The one definition of a claim held by another owner, as the SQL stores have it: an owner and a lease not yet ended. */
+function heldByOther(row: Row, owner: string): boolean {
+  return row.owner !== undefined && row.owner !== owner && row.until !== undefined && row.until >= Date.now();
+}
+
 /** An in-memory store whose saves join the fake transaction, with a change event for exact waiting. */
 function memory() {
   const rows: Row[] = [];
@@ -67,9 +75,7 @@ function memory() {
       );
     },
     async claim(name, owner, limit) {
-      const held = (row: Row) =>
-        row.owner !== undefined && row.owner !== owner && (row.until ?? Infinity) >= Date.now();
-      if (rows.some((row) => row.name === name && held(row))) {
+      if (rows.some((row) => row.name === name && heldByOther(row, owner))) {
         return [];
       }
       const claimed = rows
@@ -78,7 +84,7 @@ function memory() {
         .slice(0, limit);
       for (const row of claimed) {
         row.owner = owner;
-        delete row.until;
+        row.until = Date.now() + lease;
       }
       return claimed.map(({ id, name, message, propagation }) => ({ id, name, message, propagation }));
     },
@@ -87,11 +93,12 @@ function memory() {
       return owned.length === ids.length;
     },
     async heldFor(name, owner) {
-      const ends = rows
-        .filter((row) => row.name === name && row.owner !== undefined && row.owner !== owner && row.until !== undefined)
-        .map((row) => row.until! - Date.now())
-        .filter((left) => left >= 0);
-      return ends.length === 0 ? undefined : Math.max(...ends);
+      const pending = rows.filter((row) => row.name === name);
+      if (pending.length === 0) {
+        return undefined;
+      }
+      const ends = pending.filter((row) => heldByOther(row, owner)).map((row) => row.until! - Date.now() + 1);
+      return Math.max(0, ...ends);
     },
     async complete(ids) {
       remove(ids);
@@ -152,6 +159,67 @@ function memory() {
       ...(claim === undefined ? {} : { until: claim.until }),
     });
   return { rows, uow, store, until, seed };
+}
+
+/**
+ * Counts the timers the dispatcher sets to deliver again, for as long as the test runs; they are what a claim that
+ * could have been repeated at once would otherwise have needed.
+ */
+function watchDeliveryTimers() {
+  const original = globalThis.setTimeout;
+  let count = 0;
+  globalThis.setTimeout = ((handler: unknown, ...rest: unknown[]) => {
+    if (typeof handler === "function" && handler.name === "deliver") {
+      count++;
+    }
+    return (original as (...args: unknown[]) => unknown)(handler, ...rest);
+  }) as typeof setTimeout;
+  return {
+    get count() {
+      return count;
+    },
+    stop() {
+      globalThis.setTimeout = original;
+    },
+  };
+}
+
+/**
+ * Watches a scenario's delivery rounds through its store: what heldFor answered, and the failures a round reported.
+ * Wrap the store's other stubs first, then call this. `finished` waits for the answer that ends a round, the normal end
+ * of a drain, and asserts that nothing failed and that the answer was undefined.
+ */
+function watchRounds(store: OutboxStore) {
+  const answers: (number | undefined)[] = [];
+  const failures: ErrorReport[] = [];
+  const ended = Promise.withResolvers<void>();
+  const heldFor = store.heldFor;
+  store.heldFor = async (...args) => {
+    const held = await heldFor(...args);
+    answers.push(held);
+    if (held === undefined) {
+      ended.resolve();
+    }
+    return held;
+  };
+  const reporter = unit({
+    provides: errorReporter,
+    factory: () => (report: ErrorReport) => void failures.push(report),
+  });
+  return {
+    answers,
+    reporter,
+    async finished(label?: string) {
+      await ended.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.deepEqual(
+        failures.map((report) => report.error),
+        [],
+        label,
+      );
+      assert.equal(answers.at(-1), undefined, label);
+    },
+  };
 }
 
 interface Event {
@@ -417,6 +485,219 @@ test("a record a crashed instance still holds leaves once that instance's lease 
   }
 });
 
+test(
+  "a lease expiring between claim and heldFor is claimed again at once, without a timer",
+  { timeout: 1000 },
+  async () => {
+    const timers = watchDeliveryTimers();
+    const { start, sent, seed, store, rows, until } = scenario();
+    seed("events", { name: "orphaned" }, { owner: "crashed", until: Date.now() + 60_000 });
+    const heldFor = store.heldFor;
+    let asked = 0;
+    store.heldFor = async (name, owner) => {
+      if (++asked === 1) {
+        // The lease ends between the claim that found the name held and this question.
+        rows[0]!.until = 0;
+      }
+      return heldFor(name, owner);
+    };
+    const rounds = watchRounds(store);
+    const app = await start([rounds.reporter]);
+    try {
+      await until(() => sent.length === 1 && rows.length === 0);
+      assert.deepEqual(sent[0]!.message, { name: "orphaned" });
+      await rounds.finished();
+      assert.deepEqual(rounds.answers, [0, undefined]);
+      assert.equal(timers.count, 0);
+    } finally {
+      timers.stop();
+      await app.stop();
+    }
+  },
+);
+
+test("stopping during heldFor prevents a new claim when the lease expires", { timeout: 1000 }, async () => {
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const unwatched = Promise.withResolvers<void>();
+  const connection = unit({ factory: () => ({ watch: () => () => unwatched.resolve() }) });
+  const { start, seed, store, rows } = scenario({ connection });
+  seed("events", { name: "held" }, { owner: "other", until: Date.now() + lease });
+  const claim = store.claim;
+  let claims = 0;
+  store.claim = (...args) => {
+    claims++;
+    return claim(...args);
+  };
+  const heldFor = store.heldFor;
+  store.heldFor = async (...args) => {
+    entered.resolve();
+    await resume.promise;
+    rows[0]!.until = 0;
+    return heldFor(...args);
+  };
+  const app = await start();
+  try {
+    await entered.promise;
+    const stopped = app.stop();
+    await unwatched.promise;
+    resume.resolve();
+    await stopped;
+    assert.equal(claims, 1);
+  } finally {
+    resume.resolve();
+    await app.stop();
+  }
+});
+
+test("an active lease does not cause immediate claim retries", { timeout: 1000 }, async () => {
+  const { start, seed, store, sent } = scenario();
+  seed("events", { name: "held" }, { owner: "other", until: Date.now() + 60_000 });
+  const checked = Promise.withResolvers<void>();
+  const claim = store.claim;
+  let claims = 0;
+  store.claim = (...args) => {
+    claims++;
+    return claim(...args);
+  };
+  const heldFor = store.heldFor;
+  store.heldFor = async (...args) => {
+    const held = await heldFor(...args);
+    checked.resolve();
+    return held;
+  };
+  const app = await start();
+  try {
+    await checked.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(claims, 1);
+    assert.equal(sent.length, 0);
+  } finally {
+    await app.stop();
+  }
+});
+
+test(
+  "a lease that changes again during the second claim is still claimed again, without a timer",
+  { timeout: 2000 },
+  async () => {
+    for (const second of ["released", "expires"] as const) {
+      const timers = watchDeliveryTimers();
+      const { start, sent, seed, store, rows, until } = scenario();
+      seed("events", { name: "orphaned" }, { owner: "crashed", until: Date.now() + 60_000 });
+      const claim = store.claim;
+      let claims = 0;
+      store.claim = async (name, owner, limit) => {
+        const attempt = ++claims;
+        if (attempt === 2) {
+          // Another instance, woken by the same lease, takes the record in the gap before this claim.
+          rows[0]!.owner = "other";
+          rows[0]!.until = Date.now() + 100;
+        }
+        const records = await claim(name, owner, limit);
+        if (attempt === 1) {
+          rows[0]!.until = 0;
+        }
+        if (attempt === 2) {
+          // It then stops, or dies, before this instance asks who holds the name.
+          if (second === "released") {
+            rows[0]!.owner = undefined;
+          } else {
+            rows[0]!.until = 0;
+          }
+        }
+        return records;
+      };
+      const rounds = watchRounds(store);
+      const app = await start([rounds.reporter]);
+      try {
+        await until(() => sent.length === 1 && rows.length === 0);
+        assert.deepEqual(sent[0]!.message, { name: "orphaned" }, second);
+        await rounds.finished(second);
+        assert.equal(timers.count, 0, second);
+      } finally {
+        timers.stop();
+        await app.stop();
+      }
+    }
+  },
+);
+
+test("a lease without an owner holds nothing, and stopping returns", { timeout: 2000 }, async () => {
+  const { start, sent, seed, store, rows, until } = scenario();
+  seed("events", { name: "unowned" });
+  rows[0]!.until = Date.now() + 60_000;
+  const rounds = watchRounds(store);
+  const app = await start([rounds.reporter]);
+  try {
+    await until(() => sent.length === 1 && rows.length === 0);
+    await rounds.finished();
+  } finally {
+    await app.stop();
+  }
+});
+
+test(
+  "a name nobody holds is claimed again, a held one waits for its lease, and an empty one ends the round",
+  { timeout: 2000 },
+  async () => {
+    const { start, seed, store, sent } = scenario();
+    seed("events", { name: "pending" });
+    // The first claim finds nothing although a record is pending: the store answers 0 and the next claim takes it.
+    const claim = store.claim;
+    let claims = 0;
+    store.claim = async (...args) => (++claims === 1 ? [] : claim(...args));
+    const rounds = watchRounds(store);
+    const app = await start([rounds.reporter]);
+    try {
+      await rounds.finished();
+      assert.equal(sent.length, 1);
+      assert.deepEqual(rounds.answers, [0, undefined]);
+      assert.equal(claims, 3);
+    } finally {
+      await app.stop();
+    }
+  },
+);
+
+test(
+  "an instance whose claim another owner took over resumes once that owner's lease ends",
+  { timeout: 2000 },
+  async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { start, sent, rows, seed, store, until } = scenario({
+      send: async (message) => {
+        if (message.name === "one") {
+          entered.resolve();
+          await release.promise;
+        }
+      },
+    });
+    seed("events", { name: "one" });
+    seed("events", { name: "two" });
+    const rounds = watchRounds(store);
+    const app = await start([rounds.reporter]);
+    try {
+      await entered.promise;
+      // The lease ended during the send and another instance took the name over, then died holding it.
+      for (const row of rows) {
+        row.owner = "other";
+        row.until = Date.now() + 100;
+      }
+      release.resolve();
+      await until(() => sent.length === 2 && rows.length === 0);
+      assert.deepEqual(
+        sent.map((each) => each.message.name),
+        ["one", "two"],
+      );
+      await rounds.finished();
+    } finally {
+      await app.stop();
+    }
+  },
+);
+
 test("a restored connection delivers what a failed send left, and stopping stops watching", async () => {
   let down = true;
   const watchers = new Set<{ readonly restored: () => void }>();
@@ -471,6 +752,7 @@ test("a claim another owner takes over during a send stops the batch before its 
     // The lease ended during the send and another instance took the name over.
     for (const row of rows) {
       row.owner = "other";
+      row.until = Date.now() + 60_000;
     }
     release.resolve();
     await until(() => sent.length === 1 && rows.length === 1);
@@ -502,6 +784,7 @@ test("a send that fails after another owner took its record over leaves that own
   try {
     await entered.promise;
     rows[0]!.owner = "other";
+    rows[0]!.until = Date.now() + 60_000;
     release.resolve();
   } finally {
     // Stopping waits for the failing send and what it records afterwards.

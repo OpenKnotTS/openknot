@@ -193,11 +193,11 @@ const roleWriters = plug({
 - A plug takes one port or one `reader.compose`/`writer.compose`; `bind` returns one implementation per member. Separate plugs share resources through requirements.
 - Bindings are built once per application while nothing they depend on is scoped or transient, otherwise once per scope.
 - Plugs return data or throw; they never return Outcomes.
-- A port supplied by an `override` or `unit({ provides })` is taken as given when a plain unit or a scope calls it: a writer's calls are not recorded or validated, and a publisher's are not staged. A handler, hook or guard stages an unmanaged publisher. A unit that forwards a plug-bound port keeps its behavior: a writer is recorded, and a publication stages and sends as its own port. If a decorator made the publication a new object, the consumer stages it as an unmanaged publisher.
+- A port supplied by an `override` or `unit({ provides })` is taken as given when a plain unit or a scope calls it: a writer's calls are not recorded or validated, and a publisher's are not staged. A handler, hook or guard stages an unmanaged publisher. A unit that forwards a plug-bound port keeps its behavior: a writer is recorded and validated, and a publication stages and sends as its own port. If a decorator made the publication a new object, the consumer stages it as an unmanaged publisher.
 
 ### Model writers
 
-`writer(Model)` declares one writer whose resolved value has `upsert`, `upsertAll`, `delete` and `deleteAll`. Upserts validate each draft against the model invariants before calling the plug; invalid state is a defect in the execution. Deletes take stored state. The plug must have implementations for the model's capabilities at startup; its `bind` receives them as an ordered `capabilities` list of `{ capability, implementation }`. For a `writer.compose`, the list is keyed by model writer member. Use `writer<F>()` for non-model data such as metrics or projections.
+`writer(Model)` declares one writer whose resolved value has `upsert`, `upsertAll`, `delete` and `deleteAll`. A handler, hook or guard validates each upsert draft at the call; the plug validates what reaches it unless the call it runs directly inside, of the same writer, already checked that same object. A plain unit or scope checks only what reaches the plug. An in-place change to a draft that call already checked is not checked again. Invalid state is a defect in the execution: the call throws an `InternalFlowError` with the invariant's error as cause, and nothing reaches the plug; a Flow boundary the error crosses later may wrap it again. Deletes take stored state. The plug must have implementations for the model's capabilities at startup; its `bind` receives them as an ordered `capabilities` list of `{ capability, implementation }`. For a `writer.compose`, the list is keyed by model writer member. Use `writer<F>()` for non-model data such as metrics or projections.
 
 ```ts
 const roles = writer(Role);
@@ -264,7 +264,7 @@ const change = command<Change>()({
 run → beforeCommit → native commit → afterCommit hooks → read-layer changes → staged effects → publications → afterCompletion
 ```
 
-- **Staging.** Inside a Unit of Work, `publish()` (publishers, topics, broadcasts) stages until commit; the outer call awaits delivery. `publishNow()` delivers at once and survives a later rollback. Rollback discards staged work.
+- **Staging.** Inside a Unit of Work, `publish()` (publishers, topics, broadcasts) stages until commit; the outer call awaits delivery. `publishNow()` delivers at once and survives a later rollback. Rollback discards staged work. A decorator over a publishing port a plug binds runs at the call: what it publishes through `inner` or through another publishing port a plug binds stages, and what it sends by itself is outside the Unit of Work.
 - **Deferred messages.** `publish(({ latest }) => message | undefined)` runs once after commit and effects, with the Unit of Work's receipts.
 - **Hooks.** `hook<UowCommitted>()({ requirements?, run })` in the `beforeCommit`, `afterCommit`, `afterRollback` and `afterCompletion` slots. A beforeCommit failure vetoes the commit as a `UnitOfWorkError`.
 - **After commit**, every hook and effect runs even when one fails, and publications are delivered in order up to the first failure. Any failure is a `PostCommitError` with `committed: true` and its `phase`: `effects`, `changes`, `publications` or `completion`.

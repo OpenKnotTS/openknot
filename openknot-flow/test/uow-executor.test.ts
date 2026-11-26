@@ -47,6 +47,7 @@ test("the executor keeps its members: getters stay getters and the rest are the 
     fail: "function",
     frame: "getter",
     logs: "undefined",
+    plugged: "object",
     propagation: "getter",
     publish: "function",
     run: "function",

@@ -5,11 +5,11 @@ import { error, failure, success } from "@openknot-ts/behavior";
 import type { ErrorReport } from "@openknot-ts/error-reporting";
 import { errorReporter } from "@openknot-ts/error-reporting/wire";
 import type { PublishOptions, UnitOfWorkImplementation } from "@openknot-ts/flow";
-import { command, defaultUnitOfWork, publisher } from "@openknot-ts/flow";
+import { command, defaultUnitOfWork, PostCommitError, publisher } from "@openknot-ts/flow";
 import type {} from "@openknot-ts/flow/wire";
 import { health, healthProbes } from "@openknot-ts/health";
-import type { Definition } from "@openknot-ts/wire";
-import { composeModule, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
+import type { Decoration, Definition } from "@openknot-ts/wire";
+import { composeModule, decorate, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { test } from "node:test";
@@ -205,7 +205,7 @@ function scenario(
     plug({ port: defaultUnitOfWork, bind: () => state.uow }),
     outboxControl,
   ];
-  const start = (extra: readonly Definition[] = [], probes = false) =>
+  const start = (extra: readonly (Definition | Decoration)[] = [], probes = false) =>
     runApplication(
       defineApplication({
         modules: [
@@ -241,6 +241,56 @@ test("a rolled-back publication is neither stored nor sent", async () => {
     assert.deepEqual([rows.length, sent.length], [0, 0]);
   } finally {
     await app.stop();
+  }
+});
+
+test("a decorated outbox publisher stores its message in the transaction like an undecorated one", async () => {
+  for (const form of ["undecorated", "spread", "new object"] as const) {
+    for (const reject of [false, true]) {
+      const label = `${form}, ${reject ? "rollback" : "commit"}`;
+      // The send waits, so that what the commit stored can be seen before delivery removes it.
+      const release = Promise.withResolvers<void>();
+      const { start, change, events, sent, rows, until } = scenario({ send: () => release.promise });
+      const decorated: string[] = [];
+      const app = await start(
+        form === "undecorated"
+          ? []
+          : [
+              decorate(events, {
+                requirements: {},
+                wrap: (inner) => ({
+                  ...(form === "spread" ? inner : {}),
+                  publish: async (message, options) => {
+                    decorated.push("publish");
+                    await inner.publish(message, options);
+                  },
+                  publishNow: (message, options) => inner.publishNow(message, options),
+                }),
+              }),
+            ],
+      );
+      try {
+        const result = await app.withScope((scope) => scope.resolve(change)({ name: "created", reject }));
+        assert.equal(result.isError, reject, label);
+        assert.ok(!result.isError || !PostCommitError.is(result.error), label);
+        assert.deepEqual(decorated, form === "undecorated" ? [] : ["publish"], label);
+        assert.deepEqual(
+          rows.map((row) => row.message),
+          reject ? [] : [{ name: "created", reject }],
+          label,
+        );
+        assert.equal(sent.length, 0, label);
+        release.resolve();
+        if (!reject) {
+          await until(() => sent.length === 1 && rows.length === 0);
+          assert.match(sent[0]!.id ?? "", /^[0-9a-f-]{36}$/, label);
+        }
+        assert.equal(sent.length, reject ? 0 : 1, label);
+      } finally {
+        release.resolve();
+        await app.stop();
+      }
+    }
   }
 });
 
@@ -597,5 +647,42 @@ test("a delivery round that fails is reported once, with the outbox's name", { t
     );
   } finally {
     await app.stop();
+  }
+});
+
+test("a unit forwarding an outbox publisher stores inside the transaction", async () => {
+  for (const reject of [false, true]) {
+    const release = Promise.withResolvers<void>();
+    const { start, events, rows, sent, until } = scenario({ send: () => release.promise });
+    const alias = publisher<Event>();
+    const forward = unit({
+      provides: alias,
+      lifetime: "scoped",
+      requirements: { events },
+      factory: ({ events }) => events,
+    });
+    const send = command({
+      requirements: { alias },
+      run: async (_, ctx) => {
+        await ctx.alias.publish({ name: "forwarded" });
+        return reject ? failure(Rejected()) : success();
+      },
+    });
+    const app = await start([forward, send]);
+    try {
+      const result = await app.withScope((scope) => scope.resolve(send)());
+      assert.equal(result.isError, reject);
+      assert.deepEqual(
+        rows.map((row) => row.message),
+        reject ? [] : [{ name: "forwarded" }],
+      );
+      release.resolve();
+      if (!reject) {
+        await until(() => sent.length === 1);
+      }
+    } finally {
+      release.resolve();
+      await app.stop();
+    }
   }
 });

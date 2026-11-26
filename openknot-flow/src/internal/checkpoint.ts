@@ -10,6 +10,7 @@ import { plugFailure } from "./safety.ts";
 import type { UnitOfWorkExecutor } from "./uow-runtime.ts";
 import type { Call } from "./write-recording.ts";
 import { invariants, wrapCalls } from "./write-recording.ts";
+import type { Check } from "./write-runtime.ts";
 import { InternalBehaviorError, isOperation, isReader } from "@openknot-ts/behavior";
 import { isOptionalDependency } from "@openknot-ts/wire";
 import { mapFailure } from "@openknot-ts/wire/internal/synchronous";
@@ -37,16 +38,10 @@ function mapped(call: Call, uow: UnitOfWorkExecutor, operation: boolean): Call {
 }
 
 /** Writes classify failures and cancellation in the execution that called them; the cancellation checkpoint comes first. */
-function written(
-  call: Call,
-  reference: object,
-  uow: UnitOfWorkExecutor,
-  check?: (args: readonly unknown[]) => void,
-): Call {
+function written(call: Call, reference: object, uow: UnitOfWorkExecutor, check?: Check): Call {
   return (...args: never[]) => {
     checkpoint(uow);
-    check?.(args);
-    return uow.write(() => call(...args), args, reference);
+    return uow.write(() => call(...args), args, reference, check);
   };
 }
 

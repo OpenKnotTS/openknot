@@ -1,4 +1,4 @@
-import { PostCommitError, UnitOfWorkError } from "../errors.ts";
+import { InternalFlowError, PostCommitError, UnitOfWorkError } from "../errors.ts";
 import type { createCommitListeners } from "./commit-listeners.ts";
 import type { createExecutionContext } from "./execution-context.ts";
 import type { Journal, WriteToken } from "./journal.ts";
@@ -31,6 +31,12 @@ const wasDelivered = (delivered: Delivered | undefined, change: CommittedChange)
 
 const noChanges: readonly CommittedChange[] = Object.freeze([]);
 
+/**
+ * What a write checks of its arguments before it runs, given the states its parent has checked: it names every state
+ * of the call, those it checked and those it skipped, and throws what the first state it checks that fails fails with.
+ */
+export type Check = (args: readonly unknown[], known: ReadonlySet<unknown> | undefined) => ReadonlySet<unknown>;
+
 /** A running write, as the writes of its writer that run directly inside it see it. */
 export interface Write {
   /** Binding and work identify writes belonging to the same chain. */
@@ -42,7 +48,12 @@ export interface Write {
   raised: Set<unknown> | undefined;
   /** What those writes delivered, themselves or through the writes inside them: it is not delivered again. */
   delivered: Delivered | undefined;
-  /** An ended write accepts nothing from the writes inside it. */
+  /** The states it checked, by identity: those writes of its writer do not check them again. */
+  checked: ReadonlySet<unknown> | undefined;
+  /**
+   * An ended write accepts nothing from the writes inside it, and its `raised`, `delivered` and `checked` are
+   * released; only what names it, its writer, work and token, stays.
+   */
   ended: boolean;
 }
 
@@ -60,7 +71,7 @@ export function createWrites(
   journalOf: (work: Work) => Journal,
 ) {
   /** Records each write in its Unit of Work or delivers its own standalone changes. */
-  function write(run: () => unknown, args: readonly unknown[] = [], writer?: object): unknown {
+  function write(run: () => unknown, args: readonly unknown[] = [], writer?: object, check?: Check): unknown {
     const snapshot = current.snapshot();
     const work = activeWork(snapshot?.work);
     const outer = writer === undefined ? undefined : snapshot?.write;
@@ -74,6 +85,14 @@ export function createWrites(
       }
       return failure;
     };
+    // Whatever a check throws, returned by an invariant or thrown, is an internal failure of the execution that made the
+    // state: the write never starts and nothing of it is recorded. A caller that catches it sees it, unless cancelled.
+    let checked: ReadonlySet<unknown> | undefined;
+    try {
+      checked = check?.(args, parent?.checked);
+    } catch (error) {
+      throw unlessCancelled(InternalFlowError(error), signal);
+    }
     // Each standalone write records independently and delivers its newest states when it settles.
     const journal = work === undefined ? undefined : journalOf(work);
     const token = journal?.begin(parent?.token);
@@ -83,6 +102,7 @@ export function createWrites(
       token,
       raised: undefined,
       delivered: undefined,
+      checked,
       ended: false,
     };
 
@@ -102,7 +122,7 @@ export function createWrites(
     const end = (delivering: readonly CommittedChange[] = noChanges): void => {
       const inner = own.delivered;
       own.ended = true;
-      own.raised = own.delivered = undefined;
+      own.raised = own.delivered = own.checked = undefined;
       if (parent?.ended === false) {
         for (const [state, types] of inner ?? []) {
           parent.delivered = remember(parent.delivered, state, types);

@@ -1036,7 +1036,7 @@ model.upsert | compose | query | read-only | throw-sync -> implementation:start:
 model.upsert | compose | unit | n/a | second-invalid -> n/a: single-state method
 model.upsert | compose | unit | read-write | aborted -> implementation:start:upsert:aborted=true;implementation:end:upsert;recorded:role:item;returned;settled:item;error:InputCancelledError:other
 model.upsert | compose | unit | read-write | foreign -> implementation:start:upsert:aborted=false;error:InternalFlowError:same-plug
-model.upsert | compose | unit | read-write | invalid -> implementation:start:upsert:aborted=false;implementation:end:upsert;recorded:role:item;returned;committed:set:item::same;settled:item;success
+model.upsert | compose | unit | read-write | invalid -> error:InternalFlowError:same-invariant
 model.upsert | compose | unit | read-write | optional-aborted -> implementation:start:upsert:aborted=true;implementation:end:upsert;recorded:role:item;returned;settled:item;error:InputCancelledError:other
 model.upsert | compose | unit | read-write | optional-success -> implementation:start:upsert:aborted=false;implementation:end:upsert;recorded:role:item;returned;committed:set:item:one:same;settled:item;success
 model.upsert | compose | unit | read-write | reject -> implementation:start:upsert:aborted=false;error:InternalFlowError:same-plug
@@ -1090,7 +1090,7 @@ model.upsert | decorated | query | read-only | throw-sync -> decorator:start:ups
 model.upsert | decorated | unit | n/a | second-invalid -> n/a: single-state method
 model.upsert | decorated | unit | read-write | aborted -> decorator:start:upsert;implementation:start:upsert:aborted=true;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;settled:item;error:InputCancelledError:other
 model.upsert | decorated | unit | read-write | foreign -> decorator:start:upsert;implementation:start:upsert:aborted=false;error:InternalFlowError:same-plug
-model.upsert | decorated | unit | read-write | invalid -> decorator:start:upsert;implementation:start:upsert:aborted=false;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;committed:set:item::same;settled:item;success
+model.upsert | decorated | unit | read-write | invalid -> decorator:start:upsert;error:InternalFlowError:same-invariant
 model.upsert | decorated | unit | read-write | optional-aborted -> decorator:start:upsert;implementation:start:upsert:aborted=true;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;settled:item;error:InputCancelledError:other
 model.upsert | decorated | unit | read-write | optional-success -> decorator:start:upsert;implementation:start:upsert:aborted=false;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;committed:set:item:one:same;settled:item;success
 model.upsert | decorated | unit | read-write | reject -> decorator:start:upsert;implementation:start:upsert:aborted=false;error:InternalFlowError:same-plug
@@ -1144,7 +1144,7 @@ model.upsert | decorated-changed | query | read-only | throw-sync -> decorator:s
 model.upsert | decorated-changed | unit | n/a | second-invalid -> n/a: single-state method
 model.upsert | decorated-changed | unit | read-write | aborted -> decorator:start:upsert;implementation:start:upsert:aborted=true;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;settled:item;error:InputCancelledError:other
 model.upsert | decorated-changed | unit | read-write | foreign -> decorator:start:upsert;implementation:start:upsert:aborted=false;error:InternalFlowError:same-plug
-model.upsert | decorated-changed | unit | read-write | invalid -> decorator:start:upsert;implementation:start:upsert:aborted=false;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;committed:set:item::same;settled:item;success
+model.upsert | decorated-changed | unit | read-write | invalid -> decorator:start:upsert;error:InternalFlowError:same-invariant
 model.upsert | decorated-changed | unit | read-write | optional-aborted -> decorator:start:upsert;implementation:start:upsert:aborted=true;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;settled:item;error:InputCancelledError:other
 model.upsert | decorated-changed | unit | read-write | optional-success -> decorator:start:upsert;implementation:start:upsert:aborted=false;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;committed:set:item:one:same;settled:item;success
 model.upsert | decorated-changed | unit | read-write | reject -> decorator:start:upsert;implementation:start:upsert:aborted=false;error:InternalFlowError:same-plug
@@ -1198,7 +1198,7 @@ model.upsert | decorated-new | query | read-only | throw-sync -> decorator:start
 model.upsert | decorated-new | unit | n/a | second-invalid -> n/a: single-state method
 model.upsert | decorated-new | unit | read-write | aborted -> decorator:start:upsert;implementation:start:upsert:aborted=true;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;settled:item;error:InputCancelledError:other
 model.upsert | decorated-new | unit | read-write | foreign -> decorator:start:upsert;implementation:start:upsert:aborted=false;error:InternalFlowError:same-plug
-model.upsert | decorated-new | unit | read-write | invalid -> decorator:start:upsert;implementation:start:upsert:aborted=false;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;committed:set:item::same;settled:item;success
+model.upsert | decorated-new | unit | read-write | invalid -> decorator:start:upsert;error:InternalFlowError:same-invariant
 model.upsert | decorated-new | unit | read-write | optional-aborted -> decorator:start:upsert;implementation:start:upsert:aborted=true;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;settled:item;error:InputCancelledError:other
 model.upsert | decorated-new | unit | read-write | optional-success -> decorator:start:upsert;implementation:start:upsert:aborted=false;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;committed:set:item:one:same;settled:item;success
 model.upsert | decorated-new | unit | read-write | reject -> decorator:start:upsert;implementation:start:upsert:aborted=false;error:InternalFlowError:same-plug
@@ -1306,7 +1306,7 @@ model.upsert | plug | query | read-only | throw-sync -> implementation:start:ups
 model.upsert | plug | unit | n/a | second-invalid -> n/a: single-state method
 model.upsert | plug | unit | read-write | aborted -> implementation:start:upsert:aborted=true;implementation:end:upsert;recorded:role:item;returned;settled:item;error:InputCancelledError:other
 model.upsert | plug | unit | read-write | foreign -> implementation:start:upsert:aborted=false;error:InternalFlowError:same-plug
-model.upsert | plug | unit | read-write | invalid -> implementation:start:upsert:aborted=false;implementation:end:upsert;recorded:role:item;returned;committed:set:item::same;settled:item;success
+model.upsert | plug | unit | read-write | invalid -> error:InternalFlowError:same-invariant
 model.upsert | plug | unit | read-write | optional-aborted -> implementation:start:upsert:aborted=true;implementation:end:upsert;recorded:role:item;returned;settled:item;error:InputCancelledError:other
 model.upsert | plug | unit | read-write | optional-success -> implementation:start:upsert:aborted=false;implementation:end:upsert;recorded:role:item;returned;committed:set:item:one:same;settled:item;success
 model.upsert | plug | unit | read-write | reject -> implementation:start:upsert:aborted=false;error:InternalFlowError:same-plug
@@ -1360,7 +1360,7 @@ model.upsert | twice | query | read-only | throw-sync -> decorator:start:upsert;
 model.upsert | twice | unit | n/a | second-invalid -> n/a: single-state method
 model.upsert | twice | unit | read-write | aborted -> decorator:start:upsert;implementation:start:upsert:aborted=true;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;settled:item;error:InputCancelledError:other
 model.upsert | twice | unit | read-write | foreign -> decorator:start:upsert;implementation:start:upsert:aborted=false;error:InternalFlowError:same-plug
-model.upsert | twice | unit | read-write | invalid -> decorator:start:upsert;implementation:start:upsert:aborted=false;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;committed:set:item::same;settled:item;success
+model.upsert | twice | unit | read-write | invalid -> decorator:start:upsert;error:InternalFlowError:same-invariant
 model.upsert | twice | unit | read-write | optional-aborted -> decorator:start:upsert;implementation:start:upsert:aborted=true;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;settled:item;error:InputCancelledError:other
 model.upsert | twice | unit | read-write | optional-success -> decorator:start:upsert;implementation:start:upsert:aborted=false;implementation:end:upsert;recorded:role:item;decorator:end:upsert;returned;committed:set:item:one:same;settled:item;success
 model.upsert | twice | unit | read-write | reject -> decorator:start:upsert;implementation:start:upsert:aborted=false;error:InternalFlowError:same-plug
@@ -1527,11 +1527,11 @@ model.upsertAll | compose | query | read-only | success -> implementation:start:
 model.upsertAll | compose | query | read-only | throw-sync -> implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
 model.upsertAll | compose | unit | read-write | aborted -> implementation:start:upsertAll:aborted=true;implementation:end:upsertAll;recorded:role:item;returned;settled:item;error:InputCancelledError:other
 model.upsertAll | compose | unit | read-write | foreign -> implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
-model.upsertAll | compose | unit | read-write | invalid -> implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;returned;committed:set:item::same;settled:item;success
+model.upsertAll | compose | unit | read-write | invalid -> error:InternalFlowError:same-invariant
 model.upsertAll | compose | unit | read-write | optional-aborted -> implementation:start:upsertAll:aborted=true;implementation:end:upsertAll;recorded:role:item;returned;settled:item;error:InputCancelledError:other
 model.upsertAll | compose | unit | read-write | optional-success -> implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;returned;committed:set:item:one:same;settled:item;success
 model.upsertAll | compose | unit | read-write | reject -> implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
-model.upsertAll | compose | unit | read-write | second-invalid -> implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;recorded:role:second;returned;committed:set:item:one:same,set:second::same;settled:item,second;success
+model.upsertAll | compose | unit | read-write | second-invalid -> error:InternalFlowError:same-invariant
 model.upsertAll | compose | unit | read-write | success -> implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;returned;committed:set:item:one:same;settled:item;success
 model.upsertAll | compose | unit | read-write | throw-sync -> implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
 model.upsertAll | decorated | command | read-write | aborted -> error:InputCancelledError:other
@@ -1581,11 +1581,11 @@ model.upsertAll | decorated | query | read-only | success -> decorator:start:ups
 model.upsertAll | decorated | query | read-only | throw-sync -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
 model.upsertAll | decorated | unit | read-write | aborted -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=true;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;settled:item;error:InputCancelledError:other
 model.upsertAll | decorated | unit | read-write | foreign -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
-model.upsertAll | decorated | unit | read-write | invalid -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;committed:set:item::same;settled:item;success
+model.upsertAll | decorated | unit | read-write | invalid -> decorator:start:upsertAll;error:InternalFlowError:same-invariant
 model.upsertAll | decorated | unit | read-write | optional-aborted -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=true;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;settled:item;error:InputCancelledError:other
 model.upsertAll | decorated | unit | read-write | optional-success -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;committed:set:item:one:same;settled:item;success
 model.upsertAll | decorated | unit | read-write | reject -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
-model.upsertAll | decorated | unit | read-write | second-invalid -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;recorded:role:second;decorator:end:upsertAll;returned;committed:set:item:one:same,set:second::same;settled:item,second;success
+model.upsertAll | decorated | unit | read-write | second-invalid -> decorator:start:upsertAll;error:InternalFlowError:same-invariant
 model.upsertAll | decorated | unit | read-write | success -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;committed:set:item:one:same;settled:item;success
 model.upsertAll | decorated | unit | read-write | throw-sync -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
 model.upsertAll | decorated-changed | command | read-write | aborted -> error:InputCancelledError:other
@@ -1635,11 +1635,11 @@ model.upsertAll | decorated-changed | query | read-only | success -> decorator:s
 model.upsertAll | decorated-changed | query | read-only | throw-sync -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
 model.upsertAll | decorated-changed | unit | read-write | aborted -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=true;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;settled:item;error:InputCancelledError:other
 model.upsertAll | decorated-changed | unit | read-write | foreign -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
-model.upsertAll | decorated-changed | unit | read-write | invalid -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;committed:set:item::same;settled:item;success
+model.upsertAll | decorated-changed | unit | read-write | invalid -> decorator:start:upsertAll;error:InternalFlowError:same-invariant
 model.upsertAll | decorated-changed | unit | read-write | optional-aborted -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=true;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;settled:item;error:InputCancelledError:other
 model.upsertAll | decorated-changed | unit | read-write | optional-success -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;committed:set:item:one:same;settled:item;success
 model.upsertAll | decorated-changed | unit | read-write | reject -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
-model.upsertAll | decorated-changed | unit | read-write | second-invalid -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;recorded:role:second;decorator:end:upsertAll;returned;committed:set:item:one:same,set:second::same;settled:item,second;success
+model.upsertAll | decorated-changed | unit | read-write | second-invalid -> decorator:start:upsertAll;error:InternalFlowError:same-invariant
 model.upsertAll | decorated-changed | unit | read-write | success -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;committed:set:item:one:same;settled:item;success
 model.upsertAll | decorated-changed | unit | read-write | throw-sync -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
 model.upsertAll | decorated-new | command | read-write | aborted -> error:InputCancelledError:other
@@ -1689,11 +1689,11 @@ model.upsertAll | decorated-new | query | read-only | success -> decorator:start
 model.upsertAll | decorated-new | query | read-only | throw-sync -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
 model.upsertAll | decorated-new | unit | read-write | aborted -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=true;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;settled:item;error:InputCancelledError:other
 model.upsertAll | decorated-new | unit | read-write | foreign -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
-model.upsertAll | decorated-new | unit | read-write | invalid -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;committed:set:item::same;settled:item;success
+model.upsertAll | decorated-new | unit | read-write | invalid -> decorator:start:upsertAll;error:InternalFlowError:same-invariant
 model.upsertAll | decorated-new | unit | read-write | optional-aborted -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=true;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;settled:item;error:InputCancelledError:other
 model.upsertAll | decorated-new | unit | read-write | optional-success -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;committed:set:item:one:same;settled:item;success
 model.upsertAll | decorated-new | unit | read-write | reject -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
-model.upsertAll | decorated-new | unit | read-write | second-invalid -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;recorded:role:second;decorator:end:upsertAll;returned;committed:set:item:one:same,set:second::same;settled:item,second;success
+model.upsertAll | decorated-new | unit | read-write | second-invalid -> decorator:start:upsertAll;error:InternalFlowError:same-invariant
 model.upsertAll | decorated-new | unit | read-write | success -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;committed:set:item:one:same;settled:item;success
 model.upsertAll | decorated-new | unit | read-write | throw-sync -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
 model.upsertAll | override | command | n/a | optional-aborted -> n/a: an override needs its target to be available, and an optional requirement does not make it so
@@ -1797,11 +1797,11 @@ model.upsertAll | plug | query | read-only | success -> implementation:start:ups
 model.upsertAll | plug | query | read-only | throw-sync -> implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
 model.upsertAll | plug | unit | read-write | aborted -> implementation:start:upsertAll:aborted=true;implementation:end:upsertAll;recorded:role:item;returned;settled:item;error:InputCancelledError:other
 model.upsertAll | plug | unit | read-write | foreign -> implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
-model.upsertAll | plug | unit | read-write | invalid -> implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;returned;committed:set:item::same;settled:item;success
+model.upsertAll | plug | unit | read-write | invalid -> error:InternalFlowError:same-invariant
 model.upsertAll | plug | unit | read-write | optional-aborted -> implementation:start:upsertAll:aborted=true;implementation:end:upsertAll;recorded:role:item;returned;settled:item;error:InputCancelledError:other
 model.upsertAll | plug | unit | read-write | optional-success -> implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;returned;committed:set:item:one:same;settled:item;success
 model.upsertAll | plug | unit | read-write | reject -> implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
-model.upsertAll | plug | unit | read-write | second-invalid -> implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;recorded:role:second;returned;committed:set:item:one:same,set:second::same;settled:item,second;success
+model.upsertAll | plug | unit | read-write | second-invalid -> error:InternalFlowError:same-invariant
 model.upsertAll | plug | unit | read-write | success -> implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;returned;committed:set:item:one:same;settled:item;success
 model.upsertAll | plug | unit | read-write | throw-sync -> implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
 model.upsertAll | twice | command | read-write | aborted -> error:InputCancelledError:other
@@ -1851,11 +1851,11 @@ model.upsertAll | twice | query | read-only | success -> decorator:start:upsertA
 model.upsertAll | twice | query | read-only | throw-sync -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
 model.upsertAll | twice | unit | read-write | aborted -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=true;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;settled:item;error:InputCancelledError:other
 model.upsertAll | twice | unit | read-write | foreign -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
-model.upsertAll | twice | unit | read-write | invalid -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;committed:set:item::same;settled:item;success
+model.upsertAll | twice | unit | read-write | invalid -> decorator:start:upsertAll;error:InternalFlowError:same-invariant
 model.upsertAll | twice | unit | read-write | optional-aborted -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=true;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;settled:item;error:InputCancelledError:other
 model.upsertAll | twice | unit | read-write | optional-success -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;committed:set:item:one:same;settled:item;success
 model.upsertAll | twice | unit | read-write | reject -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
-model.upsertAll | twice | unit | read-write | second-invalid -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;recorded:role:second;decorator:end:upsertAll;returned;committed:set:item:one:same,set:second::same;settled:item,second;success
+model.upsertAll | twice | unit | read-write | second-invalid -> decorator:start:upsertAll;error:InternalFlowError:same-invariant
 model.upsertAll | twice | unit | read-write | success -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;implementation:end:upsertAll;recorded:role:item;decorator:end:upsertAll;returned;committed:set:item:one:same;settled:item;success
 model.upsertAll | twice | unit | read-write | throw-sync -> decorator:start:upsertAll;implementation:start:upsertAll:aborted=false;error:InternalFlowError:same-plug
 model.upsertAll | unit | command | read-write | aborted -> error:InputCancelledError:other

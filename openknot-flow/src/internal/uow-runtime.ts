@@ -78,6 +78,7 @@ function ownFailure(error: Error, signal: AbortSignal): boolean {
 
 /** Application-local async carrier. Every native input starts an isolated execution. */
 export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs) {
+  const plugged = new Set<object>();
   const current = createExecutionContext<Work, Write>();
   const { work: currentWork, execution: currentExecution } = current;
   const commits = createCommitListeners();
@@ -447,6 +448,7 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
   return {
     tracing,
     logs,
+    plugged,
     touched(result: unknown): boolean {
       return active()?.journal?.touched(result) ?? false;
     },

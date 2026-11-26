@@ -41,9 +41,6 @@ function publication<T extends Publishing>(
   reference: PublishingPort,
   fallback?: () => PublicationContext,
 ): T {
-  if (Publication in source) {
-    return source;
-  }
   const index = optionsIndex(reference);
   const messageIndex = index - 1;
   const transactional = isTransactional(source);
@@ -134,26 +131,49 @@ function publication<T extends Publishing>(
   }) as T;
 }
 
-/** The publication boundary a plug provides. */
+/** Whether a plug binds a port is a fact of the port in its application: the plug declares it, and no decorator changes that. */
 export function plugPublication<T extends Publishing>(
   source: T,
   uow: UnitOfWorkExecutor,
   reference: PublishingPort,
   fallback?: () => PublicationContext,
 ): T {
+  uow.plugged.add(reference);
   return publication(source, uow, reference, fallback);
 }
 
-/** A consumer wraps an unmanaged publication with its execution context. */
+/** Every consumer admits calls; only unmanaged values need a publication boundary. */
 export function consumerPublication<T extends Publishing>(
   source: T,
   environment: ExecutionEnvironment,
   reference: PublishingPort,
 ): T {
-  return publication(source, environment.uow, reference, () => ({
-    signal: environment.signal,
-    propagation: environment.propagation,
-  }));
+  const uow = environment.uow;
+  if (!uow.plugged.has(reference) && !(Publication in source)) {
+    return publication(source, uow, reference, () => ({
+      signal: environment.signal,
+      propagation: environment.propagation,
+    }));
+  }
+  // A decorator can drop the mark of a plug-bound port, while a unit can forward a marked publication.
+  const index = optionsIndex(reference);
+  return Object.freeze({
+    ...source,
+    ...(reference.kind === "publisher"
+      ? {}
+      : {
+          subscribe: (...args: unknown[]) =>
+            (source as T & { subscribe: (...args: never[]) => unknown }).subscribe(...(args as never[])),
+        }),
+    publish: async (...args: unknown[]) => {
+      admit(args, index, uow);
+      return source.publish(...(args as never[]));
+    },
+    publishNow: async (...args: unknown[]) => {
+      admit(args, index, uow);
+      return (source as T & { publishNow: (...args: never[]) => Promise<void> }).publishNow(...(args as never[]));
+    },
+  }) as T;
 }
 
 function publicationOptions(

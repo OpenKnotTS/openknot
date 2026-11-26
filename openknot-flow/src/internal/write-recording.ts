@@ -1,6 +1,7 @@
 import { isModelWriter, modelWriterMethods } from "../writer.ts";
 import type { ModelWriterBinding, WriterBinding } from "../writer.ts";
 import type { UnitOfWorkExecutor } from "./uow-runtime.ts";
+import type { Check } from "./write-runtime.ts";
 import { ValidateModel } from "@openknot-ts/behavior/internal/model-validation";
 import { BindPort } from "@openknot-ts/wire/internal/marker";
 
@@ -40,19 +41,28 @@ const drafts: Readonly<Record<string, (args: readonly unknown[]) => readonly unk
   upsertAll: (args) => args[0] as readonly unknown[],
 };
 
-/** A consumer's upsert checks every draft before running the writer. */
-export function invariants(writer: object, name: string | undefined): ((args: readonly unknown[]) => void) | undefined {
+/**
+ * What an upsert of a model writer checks before it writes: each draft against the model's invariants, so that invalid
+ * state reaches no plug, at the consumer and again at the plug. A draft its parent checked, which is the same object,
+ * is not checked again.
+ */
+export function invariants(writer: object, name: string | undefined): Check | undefined {
   const select = name === undefined ? undefined : drafts[name];
   if (select === undefined || !isModelWriter(writer)) {
     return undefined;
   }
-  return (args) => {
+  return (args, known) => {
+    const checked = new Set<unknown>();
     for (const state of select(args)) {
-      const outcome = writer.model[ValidateModel](state);
-      if (outcome.isError) {
-        throw outcome.error;
+      if (known?.has(state) !== true) {
+        const outcome = writer.model[ValidateModel](state);
+        if (outcome.isError) {
+          throw outcome.error;
+        }
       }
+      checked.add(state);
     }
+    return checked;
   };
 }
 
@@ -67,9 +77,10 @@ export function recordWriterBinding<M>(
   const implementation = wrapCalls(
     binding.implementation,
     isModelWriter(binding.writer) ? modelWriterMethods : undefined,
-    (call) =>
-      (...args: never[]) =>
-        carrier.write(() => call(...args), args, binding.writer),
+    (call, name) => {
+      const check = invariants(binding.writer, name);
+      return (...args: never[]) => carrier.write(() => call(...args), args, binding.writer, check);
+    },
   );
   return Reflect.apply(binding.writer[BindPort], binding.writer, [implementation]);
 }

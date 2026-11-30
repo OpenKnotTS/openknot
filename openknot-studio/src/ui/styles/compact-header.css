@@ -1,0 +1,43 @@
+@media (max-width: 1050px) {
+  .top-actions .tag {
+    display: none;
+  }
+  .top-actions {
+    gap: 5px;
+  }
+  #graph-view {
+    max-width: 146px;
+  }
+}
+@media (max-width: 700px) {
+  .brand .sub {
+    display: none;
+  }
+  .brand {
+    gap: 6px;
+  }
+  .brand strong {
+    font-size: 14px;
+  }
+  #graph-view {
+    max-width: 107px;
+    font-size: 10px;
+    padding: 0 4px;
+  }
+  #overview {
+    font-size: 0;
+    gap: 0;
+  }
+  .top-actions {
+    gap: 3px;
+  }
+  .top .btn {
+    padding: 0 6px;
+  }
+  .top .icon-btn {
+    width: 30px;
+  }
+  .top {
+    padding: 0 8px;
+  }
+}

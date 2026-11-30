@@ -1,0 +1,314 @@
+/* Local source preview. Does not participate in the 3D scene or camera. */
+.source-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.source-toggle:hover,
+.source-toggle[aria-expanded="true"] {
+  color: var(--text);
+}
+.source-toggle svg {
+  width: 14px;
+  height: 14px;
+}
+.source-toggle .source-chevron {
+  width: 10px;
+  height: 10px;
+  transition: transform 0.16s;
+}
+.source-toggle[aria-expanded="true"] .source-chevron {
+  transform: rotate(180deg);
+}
+.source-preview {
+  width: min(330px, 27vw);
+  max-width: 100%;
+  margin-top: 7px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--source-bg);
+  box-shadow: 0 4px 16px var(--shadow);
+  overflow: hidden;
+}
+.source-preview[hidden] {
+  display: none;
+}
+.source-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--source-head-bg);
+  font:
+    10px ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  color: var(--muted);
+}
+.source-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.source-file svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--accent);
+}
+.source-filename {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.source-state {
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: var(--faint);
+  flex: none;
+}
+.source-preview pre {
+  margin: 0;
+  padding: 12px 11px 14px;
+  max-height: 34vh;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  font:
+    11px/1.65 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    "Liberation Mono",
+    monospace;
+  tab-size: 2;
+  color: var(--text);
+  white-space: pre;
+  user-select: text;
+}
+.source-preview code {
+  font: inherit;
+}
+.source-keyword {
+  color: var(--source-keyword);
+}
+.source-string {
+  color: var(--source-string);
+}
+.source-comment {
+  color: var(--source-comment);
+}
+.hud-left > .leaf-info {
+  position: static;
+  margin-top: 8px;
+}
+@media (max-width: 1050px) {
+  .source-preview {
+    width: min(300px, 26vw);
+  }
+  .source-preview pre {
+    font-size: 10px;
+  }
+}
+@media (max-width: 760px) {
+  .source-preview {
+    width: min(310px, 45vw);
+    max-width: 100%;
+  }
+  .source-preview pre {
+    max-height: 28vh;
+  }
+}
+/* Center only the source snippet. The original HUD stays in its original position. */
+.workspace > .source-preview {
+  position: absolute;
+  left: 25px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--details-width, 330px);
+  max-width: calc(100% - 50px);
+  margin: 0;
+  z-index: 6;
+  pointer-events: auto;
+}
+@media (max-width: 800px) {
+  .workspace > .source-preview {
+    left: 13px;
+    max-width: calc(100% - 26px);
+  }
+}
+
+/* Adaptive, read-only file preview. The graph uses the remaining viewport. */
+.workspace > .source-preview {
+  top: var(--source-top, 160px);
+  transform: none;
+  width: var(--details-width, 330px);
+  max-width: calc(50% - 25px);
+  display: flex;
+  flex-direction: column;
+  max-height: var(--source-max-height, 60vh);
+}
+.workspace > .source-preview[hidden] {
+  display: none;
+}
+.source-preview .source-head {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+.source-preview pre {
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+  font:
+    11px/1.65 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    "Liberation Mono",
+    monospace;
+  padding: 12px 12px 14px;
+  white-space: normal;
+  overscroll-behavior: contain;
+}
+.source-preview code {
+  display: block;
+  counter-reset: source-line;
+}
+.source-line {
+  display: grid;
+  grid-template-columns: 3em minmax(0, 1fr);
+  counter-increment: source-line;
+  min-height: 1.65em;
+}
+.source-line::before {
+  content: counter(source-line);
+  color: var(--faint);
+  text-align: right;
+  padding-right: 1em;
+  user-select: none;
+}
+.source-line-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  tab-size: 2;
+}
+.source-filename {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10.5px;
+  direction: rtl;
+  text-align: left;
+}
+@media (max-width: 800px) {
+  .workspace > .source-preview {
+    max-width: calc(50% - 13px);
+  }
+}
+/* Unified, read-only proposed source diff. */
+.source-diff-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  font:
+    10px/1.4 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  color: var(--muted);
+}
+.source-diff-toolbar[hidden],
+.source-diff-note[hidden],
+.source-diff-files[hidden] {
+  display: none !important;
+}
+.source-diff-files {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--bar);
+  color: var(--text);
+  font:
+    10px ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  text-overflow: ellipsis;
+}
+.source-diff-note {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  font:
+    10px/1.45 Inter,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  color: var(--muted);
+}
+.source-diff-stats {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  white-space: nowrap;
+}
+.source-diff-stats .plus {
+  color: var(--diff-add);
+}
+.source-diff-stats .minus {
+  color: var(--diff-del);
+}
+.source-preview.diff-mode pre {
+  padding: 8px 0 10px;
+}
+.source-preview.diff-mode .source-line {
+  grid-template-columns: 2.65em 2.65em 1.35em minmax(0, 1fr);
+  padding: 0 9px 0 3px;
+}
+.source-preview.diff-mode .source-line::before {
+  display: none;
+}
+.diff-line-no,
+.diff-sign {
+  color: var(--faint);
+  text-align: right;
+  padding-right: 0.65em;
+  user-select: none;
+}
+.diff-sign {
+  text-align: center;
+  padding: 0;
+}
+.diff-added {
+  background: var(--diff-add-bg);
+  box-shadow: inset 2px 0 var(--diff-add);
+}
+.diff-removed {
+  background: var(--diff-del-bg);
+  box-shadow: inset 2px 0 var(--diff-del);
+}
+.diff-added .diff-sign,
+.diff-added .diff-line-no {
+  color: var(--diff-add);
+}
+.diff-removed .diff-sign,
+.diff-removed .diff-line-no {
+  color: var(--diff-del);
+}

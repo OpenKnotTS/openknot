@@ -1,0 +1,56 @@
+.publish-annotation {
+  position: absolute;
+  left: calc(100% + 12px);
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  white-space: nowrap;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+  max-width: 185px;
+  z-index: 2;
+}
+html[data-theme="blueprint"] .publish-annotation {
+  background: var(--card-panel);
+}
+.publish-annotation:before {
+  content: "";
+  position: absolute;
+  width: 12px;
+  left: -13px;
+  top: 50%;
+  border-top: 1px dashed var(--accent);
+  opacity: 0.7;
+}
+.publish-annotation strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  color: var(--accent);
+  font-size: 11px;
+}
+.publish-annotation:hover {
+  border-color: var(--accent);
+}
+.dry-run .publish-annotation,
+body.alternate-graph .publish-annotation {
+  display: none !important;
+}
+.graph-nav-section .nav-item span {
+  font-size: 10px;
+}
+.graph-nav-section .nav-item {
+  padding: 8px 9px;
+}
+.graph-nav-section .nav-item strong {
+  font-size: 12px;
+}

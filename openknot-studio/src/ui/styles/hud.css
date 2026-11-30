@@ -1,0 +1,248 @@
+.hud {
+  position: absolute;
+  top: 24px;
+  left: 25px;
+  right: 25px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  pointer-events: none;
+  z-index: 5;
+  gap: 10px;
+}
+.hud > * {
+  pointer-events: auto;
+}
+.hud-left {
+  max-width: calc(100% - 150px);
+}
+.crumbs {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted);
+  flex-wrap: wrap;
+  min-height: 20px;
+}
+.crumbs button {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--muted);
+}
+.crumbs button:hover {
+  color: var(--text);
+}
+.crumbs svg {
+  width: 11px;
+  height: 11px;
+  color: var(--faint);
+}
+.crumbs .current {
+  color: var(--text);
+}
+.headline {
+  font-size: 22px;
+  font-weight: 620;
+  letter-spacing: -0.65px;
+  margin: 7px 0 0;
+}
+.description {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  max-width: 390px;
+  margin: 7px 0 0;
+}
+.status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 7px 9px;
+  white-space: nowrap;
+}
+.status i {
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+  border-radius: 50%;
+  display: block;
+}
+.bottom {
+  position: absolute;
+  bottom: 17px;
+  left: 25px;
+  right: 25px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  pointer-events: none;
+  z-index: 5;
+}
+.bottom > * {
+  pointer-events: auto;
+}
+.legend {
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  gap: 11px;
+  flex-wrap: wrap;
+  max-width: 480px;
+  align-items: center;
+}
+.legend .sample {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.legend .dot {
+  width: 17px;
+  height: 1px;
+  background: var(--accent);
+  display: inline-block;
+  position: relative;
+  opacity: 0.7;
+}
+.legend .dot:after {
+  content: "";
+  position: absolute;
+  width: 3px;
+  height: 3px;
+  background: var(--accent);
+  right: 0;
+  top: -1px;
+  border-radius: 50%;
+}
+.controls {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px;
+  box-shadow: 0 2px 10px var(--shadow);
+}
+.controls .btn {
+  border: 0;
+  width: 31px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 4px;
+}
+.zoom-readout {
+  font:
+    11px ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  color: var(--muted);
+  width: 42px;
+  text-align: center;
+}
+.sep {
+  width: 1px;
+  height: 20px;
+  background: var(--line);
+  margin: 0 3px;
+}
+.help {
+  position: absolute;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--faint);
+  font-size: 10px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.leaf-info {
+  position: absolute;
+  top: 110px;
+  left: 25px;
+  font-size: 11px;
+  color: var(--muted);
+  display: none;
+  max-width: 360px;
+}
+.leaf-info.visible {
+  display: block;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}
+@media (max-width: 800px) {
+  .top {
+    padding: 0 13px;
+    height: 55px;
+    flex-basis: 55px;
+  }
+  .brand-divider,
+  .brand-section,
+  .tag {
+    display: none;
+  }
+  .brand .sub {
+    font-size: 10px;
+  }
+  .brand > svg {
+    width: 24px;
+    height: 24px;
+  }
+  .hud {
+    left: 13px;
+    right: 13px;
+    top: 16px;
+  }
+  .headline {
+    font-size: 18px;
+  }
+  .description {
+    font-size: 11px;
+    max-width: 260px;
+  }
+  .bottom {
+    left: 13px;
+    right: 13px;
+    bottom: 12px;
+  }
+  .help {
+    display: none;
+  }
+  .legend {
+    font-size: 10px;
+    max-width: 130px;
+    gap: 4px;
+  }
+  .btn {
+    font-size: 11px;
+    padding: 0 8px;
+  }
+  .status {
+    font-size: 9px;
+  }
+  .node {
+    box-shadow: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}

@@ -2,6 +2,7 @@ packages:
   - openknot-wire
   - openknot-behavior
   - openknot-flow
+  - openknot-studio
   - openknot
   - openknot-capabilities/*
   - openknot-plugs/rabbitmq
@@ -17,6 +18,8 @@ autoInstallPeers: true
 
 catalog:
   "@libsql/client": 0.18.0
+  "@modelcontextprotocol/ext-apps": 1.7.5
+  "@modelcontextprotocol/sdk": 1.32.2
   "@opentelemetry/api": 1.10.0
   "@opentelemetry/context-async-hooks": 3.0.0
   "@opentelemetry/core": 3.0.0
@@ -31,13 +34,16 @@ catalog:
   "@types/pg": 8.23.1
   "@types/ws": 8.18.2
   drizzle-orm: 1.0.0-rc.5
+  esbuild: 0.28.2
   fastify: 5.12.7
   jose: 6.2.13
   mysql2: 3.24.6
+  oxc-parser: 0.152.0
   oxfmt: 0.76.0
   oxlint: 1.91.0
   pg: 8.23.1
   pino: 10.4.0
+  playwright-core: 1.65.1
   rabbitmq-client: 5.0.5
   redis: 6.3.1
   typescript: 7.0.2

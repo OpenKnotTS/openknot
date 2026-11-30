@@ -1,0 +1,167 @@
+.node {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  text-align: left;
+  pointer-events: auto;
+  transform-origin: 0 0;
+  background: color-mix(in srgb, var(--card-panel, var(--panel)) 94%, transparent);
+  border: 1px solid var(--node-line);
+  border-radius: 7px;
+  width: 224px;
+  min-height: 91px;
+  padding: 11px 12px 10px;
+  box-shadow: 0 6px 23px var(--shadow);
+  will-change: transform, opacity;
+  transition:
+    border-color 0.18s,
+    background 0.18s;
+  cursor: pointer;
+  overflow: visible;
+  user-select: none;
+}
+.node:hover:where(body:not(.review-has-plan) .node, .review-ok, .review-change, .review-new) {
+  background: var(--card-hover, var(--hover));
+  border-color: var(--accent);
+  z-index: 1000 !important;
+}
+.node:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 4px;
+}
+.node.inactive {
+  pointer-events: none;
+}
+.node-type {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  text-transform: uppercase;
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 9px;
+}
+.node-type svg {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+}
+.node-body {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.node-icon {
+  width: 25px;
+  height: 25px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--accent);
+}
+.node-icon svg {
+  width: 15px;
+  height: 15px;
+}
+.node-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.25px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.node-detail {
+  font-size: 11px;
+  line-height: 1.35;
+  margin-top: 4px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.node-copy {
+  min-width: 0;
+  flex: 1;
+}
+.node-foot {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+  display: none;
+}
+.node.selected .node-foot,
+.node.uow .node-foot {
+  display: block;
+}
+.node.selected {
+  border-color: var(--accent);
+  background: var(--card-surface, var(--surface));
+}
+.node.uow {
+  width: 238px;
+  padding: 15px 16px;
+  min-height: 135px;
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--card-panel, var(--panel)) 97%, transparent);
+}
+.node.uow .node-type {
+  margin-bottom: 12px;
+}
+.node.uow .node-name {
+  font-size: 17px;
+  letter-spacing: -0.5px;
+}
+.node.uow .node-icon {
+  width: 32px;
+  height: 32px;
+}
+.node.uow .node-icon svg {
+  width: 21px;
+  height: 21px;
+}
+.node.selected .node-type {
+  color: var(--accent);
+}
+.node.selected .node-type svg {
+  color: var(--accent);
+}
+.node.selected .node-name {
+  font-size: 15px;
+}
+.node.uow.selected .node-name {
+  font-size: 17px;
+}
+.node-rootmark {
+  display: none;
+}
+.node.selected .node-rootmark {
+  display: inline;
+}
+.node.selected .node-openmark {
+  display: none;
+}
+.floating-label {
+  position: absolute;
+  pointer-events: none;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  white-space: nowrap;
+  color: var(--muted);
+  text-transform: uppercase;
+  transform: translate(-50%, -50%);
+}
+.floating-label span {
+  color: var(--faint);
+  margin-left: 5px;
+}

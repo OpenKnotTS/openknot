@@ -1,0 +1,21 @@
+<div id="node-menu" class="node-menu" role="menu" aria-label="Card actions" hidden>
+  <button type="button" role="menuitem" data-context-action="Analyze">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="10.5" cy="10.5" r="6.5" />
+      <path d="m16 16 5 5" /></svg
+    >Analyze
+  </button>
+  <button type="button" role="menuitem" data-context-action="Explain">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5" /></svg>Explain
+  </button>
+</div>
+<dialog id="context-request" class="context-request" aria-labelledby="context-title">
+  <h2 id="context-title"></h2>
+  <p>Request for the IDE chat. Edit the prompt before it is sent.</p>
+  <textarea id="context-prompt" aria-label="IDE chat prompt"></textarea>
+  <div class="context-request-footer">
+    <output id="context-copy-status" aria-live="polite"></output
+    ><button class="btn" id="context-close" type="button">Close</button
+    ><button class="btn" id="context-send" type="button">Send to chat</button>
+  </div>
+</dialog>

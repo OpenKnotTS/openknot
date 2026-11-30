@@ -1,0 +1,45 @@
+/* Studio host additions: the target picker, Refresh and the notice line sit with the Blueprint's own controls. */
+#application {
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  height: 34px;
+  padding: 0 8px;
+  max-width: 220px;
+  cursor: pointer;
+}
+#application:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+#application:focus-visible {
+  outline: 1px solid var(--accent);
+}
+.notice {
+  margin: 8px 0 0;
+  max-width: 340px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.notice.error {
+  color: var(--review-change);
+}
+.notice[hidden] {
+  display: none;
+}
+@media (max-width: 1050px) {
+  #application {
+    max-width: 146px;
+  }
+}
+@media (max-width: 700px) {
+  #application {
+    max-width: 107px;
+    font-size: 10px;
+    padding: 0 4px;
+  }
+}

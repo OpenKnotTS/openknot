@@ -1,0 +1,25 @@
+/* Side-layer implementation affordance. */
+.node-detail .plug-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.node-detail .plug-link:hover {
+  color: var(--text);
+  text-decoration-style: solid;
+}
+.node.infrastructure .node-icon {
+  color: var(--muted);
+}
+.node.infrastructure:not(.selected) .node-name {
+  font-size: 14px;
+}
+.node.infrastructure.selected .node-icon {
+  color: var(--accent);
+}
+.legend .impl-sample {
+  background: none;
+  border-top: 1px dashed var(--accent);
+}

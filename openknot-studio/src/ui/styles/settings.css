@@ -1,0 +1,56 @@
+/* The settings of the user, in a panel under the controls of the header. */
+.settings {
+  position: fixed;
+  top: 68px;
+  right: 12px;
+  left: auto;
+  margin: 0;
+  z-index: 40;
+  width: min(300px, calc(100vw - 24px));
+  padding: 12px 14px 14px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: 0 8px 28px var(--menu-shadow);
+}
+.settings:not([open]) {
+  display: none;
+}
+.settings h2 {
+  margin: 0 0 10px;
+  font-size: 14px;
+}
+.settings h3 {
+  margin: 0 0 8px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+  font-size: 12px;
+}
+.settings-row[hidden] {
+  display: none;
+}
+.settings-row select {
+  font: inherit;
+  color: var(--text);
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  height: 28px;
+  padding: 0 6px;
+  min-width: 112px;
+  cursor: pointer;
+}
+.settings-row select:focus-visible {
+  outline: 1px solid var(--accent);
+}

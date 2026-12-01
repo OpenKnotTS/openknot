@@ -1,8 +1,10 @@
+import { texts } from "../../texts/index.ts";
+import { categories, hasPicker, modeOf } from "../categories.ts";
 import { fitDistance, fitTarget } from "./details.js";
 import { openImplementation } from "./lenses.js";
 import { V, clamp } from "./math.js";
 import { closeNodeMenu } from "./menu.js";
-import { graphKey, graphTitles, hierarchy, isUow } from "./model.js";
+import { categoryOfMode, graphTitle, hierarchy, isUow, kindOfMode } from "./model.js";
 import { marking } from "./review.js";
 import { applyScene, project, requestDraw } from "./scene.js";
 import { S } from "./state.js";
@@ -16,11 +18,93 @@ export function architectureKey(id) {
   return choices.find((o) => !isUow(o.root))?.key || choices[0]?.key;
 }
 
+/** The picker of the kinds of the category that is shown: only a category that has kinds to pick shows it. */
+export function syncCategory() {
+  const category = categoryOfMode(S.graphMode),
+    kind = kindOfMode(S.graphMode),
+    picker = document.getElementById("kind-picker"),
+    kinds = S.pickers[category] ?? [];
+  document.getElementById("graph-view").value = category;
+  picker.replaceChildren(
+    ...[{ kind: "", label: texts.blueprint.picker.all }, ...kinds].map(({ kind: value, label }) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      return option;
+    }),
+  );
+  picker.value = kind ?? "";
+  picker.hidden = !hasPicker(category);
+}
+
+/** Show a category, and one kind of it when it has a picker; a card of it is opened when there is one. */
+export function openCategory(category, kind = null, focusId = null) {
+  switchGraph(modeOf(category, kind), focusId);
+}
+
+export function mountCategories() {
+  const view = document.getElementById("graph-view"),
+    picker = document.getElementById("kind-picker");
+  view.replaceChildren(
+    ...categories.map((category) => {
+      const option = document.createElement("option");
+      option.value = category;
+      option.textContent = texts.blueprint.categories[category].title;
+      return option;
+    }),
+  );
+  view.setAttribute("aria-label", texts.blueprint.picker.category);
+  view.title = texts.blueprint.picker.categoryTitle;
+  picker.setAttribute("aria-label", texts.blueprint.picker.label);
+  picker.title = texts.blueprint.picker.title;
+  view.addEventListener("change", () => openCategory(view.value));
+  picker.addEventListener("change", () => openCategory(categoryOfMode(S.graphMode), picker.value || null));
+  syncCategory();
+}
+
+// The occurrence of a card that a row of another leads to: below it when it has one there, else anywhere in the view that is
+// shown, else in the architecture, else in the first of the other views that has the card, in the order that they are built
+// in. Nothing when no view has it: a row that leads nowhere is not a link.
+export function linkedKey(fromKey, id) {
+  const here = [...hierarchy.values()].filter((o) => o.id === id && (o.alternate ?? "architecture") === S.graphMode);
+  return (
+    here.find((o) => o.parent === fromKey)?.key ??
+    here[0]?.key ??
+    architectureKey(id) ??
+    [...hierarchy.values()].find((o) => o.id === id && o.alternate)?.key
+  );
+}
+
+export function openLinked(fromKey, id) {
+  const key = linkedKey(fromKey, id);
+  if (key) {
+    select(key);
+  }
+}
+
+// The first occurrence of a card in a view: the root that shows it, or the card that holds it.
+export const occurrenceIn = (mode, id) => [...hierarchy.values()].find((o) => o.alternate === mode && o.id === id);
+
+// The cards above an occurrence of a view, from its root, which are the way back from it.
+export const ancestorsOf = (o) => {
+  const chain = [];
+  for (let a = o.parent ? hierarchy.get(o.parent) : null; a; a = a.parent ? hierarchy.get(a.parent) : null) {
+    chain.unshift({ id: a.id, key: a.key, anchor: { ...a.home } });
+  }
+  return chain;
+};
+
+// Open an occurrence of a view, which is the card that the view has now, with the way back to what it was.
+export function openOccurrence(o) {
+  S.history.push({ ...S.current }, ...ancestorsOf(o));
+  S.current = { id: o.id, key: o.key, anchor: { ...o.home } };
+}
+
 export function switchGraph(mode, focusId = null) {
   if (S.reviewMode && mode !== "architecture") {
     return;
   }
-  if (!graphTitles[mode]) {
+  if (!graphTitle(mode)) {
     return;
   }
   if (S.graphMode === mode && !focusId) {
@@ -37,7 +121,7 @@ export function switchGraph(mode, focusId = null) {
   }
   S.graphMode = mode;
   document.body.classList.toggle("alternate-graph", mode !== "architecture");
-  document.getElementById("graph-view").value = mode;
+  syncCategory();
   let restoreCamera = false;
   if (mode === "architecture" && S.savedArchitecture) {
     S.current = S.savedArchitecture.current;
@@ -50,18 +134,9 @@ export function switchGraph(mode, focusId = null) {
     S.history = [];
   }
   if (focusId && mode !== "architecture") {
-    const key = graphKey(mode, focusId),
-      o = hierarchy.get(key);
+    const o = occurrenceIn(mode, focusId);
     if (o) {
-      S.history.push({ ...S.current });
-      const chain = [];
-      for (let a = o.parent ? hierarchy.get(o.parent) : null; a; a = a.parent ? hierarchy.get(a.parent) : null) {
-        chain.unshift(a);
-      }
-      for (const a of chain) {
-        S.history.push({ id: a.id, key: a.key, anchor: { ...a.home } });
-      }
-      S.current = { id: o.id, key, anchor: { ...o.home } };
+      openOccurrence(o);
     }
   }
   applyScene(false, restoreCamera);

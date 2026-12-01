@@ -544,7 +544,14 @@ describe("Appearance in a host", { skip }, () => {
          <span class="source-keyword">const</span> <span class="source-string">"s"</span> <span class="source-comment">// c</span></code></pre>`,
       );
       document.querySelector<HTMLElement>("#node-menu")!.hidden = false;
-      document.querySelector<HTMLDialogElement>("#context-request")!.show();
+      document.querySelector<HTMLElement>("#menu-comment")!.hidden = false;
+      const badge = document.querySelector<HTMLElement>("#attachments-badge")!;
+      badge.hidden = false;
+      badge.textContent = "2 attachments";
+      const attachments = document.querySelector<HTMLElement>("#attachments-list")!;
+      attachments.hidden = false;
+      attachments.innerHTML =
+        '<ul><li class="attachment"><span class="attachment-text">Comment · Exposure endpoint<em>Rename it.</em></span><button type="button" class="attachment-remove" aria-label="Remove"></button></li></ul><button type="button" class="btn">Clear all</button>';
       document.querySelector<HTMLDialogElement>("#settings")!.show();
     });
 

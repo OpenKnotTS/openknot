@@ -10,6 +10,9 @@ export const S = {
   publications: {},
   rootLayout: { nodes: [], edges: [], labels: [] },
   graphLayouts: {},
+  pickers: {},
+  lensRoots: {},
+  groupsSignature: "",
   references: new Set(),
   uowByPath: {},
   navGroups: [],
@@ -43,8 +46,6 @@ export const S = {
   depthRatio: 1,
   drawNodes: [],
   drawEdges: [],
-  roomShift: V(),
-  drawingRoom: false,
   // The preview and camera share a viewport, not a fixed-length connector.
   // Only the visible foreground geometry participates in framing.
   previewFitCache: null,
@@ -54,7 +55,6 @@ export const S = {
   reviewPreviewOverride: null,
   reviewFileChoice: null,
   sourceRenderKey: null,
-  contextSubject: null,
   contextTarget: null,
   contextInvoker: null,
   // The dry run of a proposed change. The host reports it; the graph overlay is reversible.

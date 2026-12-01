@@ -70,30 +70,35 @@ test("a host offers the model the tools that are not the page's, and so never th
   );
 });
 
-test("a client that did not say it shows pages does not see the page's tools, and cannot call them", async (t) => {
-  const { client, errors } = await connectStudio(undefined, {});
+test("a client that declares no MCP Apps extension, as Theia's does, is listed the page's tools and can call them for the page", async (t) => {
+  // The client of Theia declares only its roots: that is what the host of an app lists the tools of the server with.
+  const { client, errors } = await connectStudio(undefined, { roots: { listChanged: true } });
   t.after(() => client.close());
 
   const { tools } = await client.listTools();
 
   assert.deepEqual(
     tools.map(({ name }) => name),
+    [
+      "graph",
+      "blueprint_propose_architecture",
+      "blueprint_approve_architecture",
+      "blueprint_propose",
+      "blueprint_status",
+      "blueprint_apply",
+      "studio_settings_get",
+      "studio_settings_set",
+    ],
+  );
+  // The model is not offered them, by what each declares, and the page can call each: a host calls what it lists for the app.
+  assert.deepEqual(
+    tools.filter((tool) => !isToolVisibilityAppOnly(tool)).map(({ name }) => name),
     ["graph", "blueprint_propose_architecture", "blueprint_propose", "blueprint_status"],
   );
-  const approve = await client.callTool({ name: "blueprint_approve_architecture", arguments: { id: "x" } });
-  const apply = await client.callTool({ name: "blueprint_apply", arguments: { id: "x", approvedGuards: [] } });
-  for (const refused of [approve, apply]) {
-    assert.equal(refused.isError, true);
-    assert.match(JSON.stringify(refused.content), /disabled|not found/i);
-  }
+  const settings = await client.callTool({ name: "studio_settings_get", arguments: {} });
+  assert.notEqual(settings.isError, true);
+  assert.ok(settings.structuredContent);
   assert.deepEqual(errors, []);
-
-  // A client that declares another extension, or the page's with another type of content, is not one that shows pages.
-  const other = await connectStudio(undefined, {
-    extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/plain"] } },
-  });
-  t.after(() => other.client.close());
-  assert.equal((await other.client.listTools()).tools.length, 4);
 });
 
 test("the project's .mcp.json starts Studio from the repository root", async () => {

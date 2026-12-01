@@ -117,23 +117,22 @@ test("a file that is not valid settings is an error that names it, and nothing r
   });
 });
 
-test("only the page calls the settings: a client that does not show pages does not see their tools and cannot call them", async (t) => {
-  const { client } = await connect(t, {});
+test("the settings are for the page: a client that declares no MCP Apps extension is listed their tools and can call them", async (t) => {
+  const { client } = await connect(t, { roots: { listChanged: true } });
 
   const { tools } = await client.listTools();
 
   assert.deepEqual(
-    tools.filter(({ name }) => name.startsWith("studio_settings")),
-    [],
+    tools.filter(({ name }) => name.startsWith("studio_settings")).map(({ name, _meta }) => [name, _meta?.ui]),
+    [
+      ["studio_settings_get", { visibility: ["app"] }],
+      ["studio_settings_set", { visibility: ["app"] }],
+    ],
   );
-  for (const [name, args] of [
-    ["studio_settings_get", {}],
-    ["studio_settings_set", { appearance: {} }],
-  ] as const) {
-    const refused = await call(client, name, args);
-    assert.equal(refused.isError, true);
-    assert.match(JSON.stringify(refused.content), /disabled|not found/i);
-  }
+  const read = await call(client, "studio_settings_get", {});
+  assert.notEqual(read.isError, true);
+  const written = await call(client, "studio_settings_set", { appearance: {} });
+  assert.notEqual(written.isError, true);
 });
 
 test("the file is in the configuration directory of the user", () => {

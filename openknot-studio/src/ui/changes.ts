@@ -51,6 +51,8 @@ type Host = {
   canPost(): boolean;
   /** Post a message to the conversation of the host as the user's own; whether the host took it. */
   post(content: ContentBlock[]): Promise<boolean>;
+  /** Tell the host what the selection is, as context, in the kinds of content that it takes; it rejects when the host does not take it. */
+  tell(selection: { text: string; structured: Record<string, unknown> }): Promise<void>;
   /** Read the graph of the selected target again. */
   refreshGraph(): Promise<void>;
 };
@@ -456,20 +458,15 @@ export function changesView(app: App, host: Host) {
     try {
       const selection = JSON.stringify(selectionArguments(selected));
       // The selection is told as the kinds of content that the host takes for context, and is not what the message needs.
-      const taken = app.getHostCapabilities()?.updateModelContext;
       let unheard = "";
-      if (taken?.text || taken?.structuredContent) {
-        try {
-          await app.updateModelContext({
-            ...(taken.text
-              ? { content: [{ type: "text" as const, text: text.context(selected.label, selection) }] }
-              : {}),
-            ...(taken.structuredContent ? { structuredContent: { selection: selectionArguments(selected) } } : {}),
-          });
-        } catch (error) {
-          unheard = text.contextRejected(error instanceof Error ? error.message : String(error));
-          message.textContent = unheard;
-        }
+      try {
+        await host.tell({
+          text: text.context(selected.label, selection),
+          structured: { selection: selectionArguments(selected) },
+        });
+      } catch (error) {
+        unheard = text.contextRejected(error instanceof Error ? error.message : String(error));
+        message.textContent = unheard;
       }
       if (!(await host.post(host.compose(write(selected, selection))))) {
         return false;

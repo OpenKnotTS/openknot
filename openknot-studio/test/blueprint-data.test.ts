@@ -106,11 +106,24 @@ test("a unit that another input already shows is a leaf there, and a cycle is cu
 test("a view with nothing to show says so, and the others are the same cards from another side", () => {
   const { graphLayouts } = blueprintData(graph, entry);
 
-  assert.deepEqual(Object.keys(graphLayouts), ["events", "plugs", "models", "errors", "composition"]);
-  assert.deepEqual(graphLayouts.models!.roots, []);
-  assert.match(graphLayouts.models!.summary, /This target has none\./);
-  assert.ok(graphLayouts.events!.roots.some(({ id }) => id === "n6"));
-  assert.ok(graphLayouts.plugs!.roots.some(({ id }) => id === "n4"));
+  assert.deepEqual(Object.keys(graphLayouts), [
+    "container",
+    "flow",
+    "flow:expose",
+    "flow:listener",
+    "flow:command",
+    "flow:guard",
+    "flow:unit-of-work",
+    "behavior",
+    "behavior:reader",
+    "infrastructure",
+  ]);
+  assert.deepEqual(graphLayouts.infrastructure!.roots, []);
+  assert.match(graphLayouts.infrastructure!.summary, /This target has none\./);
+  assert.deepEqual(
+    graphLayouts.flow!.roots.map(({ id }) => id),
+    ["n1", "n6"],
+  );
 });
 
 // The same flow with its infrastructure: plugs that bind ports, a unit and a resource that they need, a hook of the

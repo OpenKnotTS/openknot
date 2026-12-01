@@ -3,7 +3,7 @@ import { ctx, depthCanvas, depthCtx, nodeLayer } from "./dom.js";
 import { esc, leafIcon, openIcon, selectedIcon, svg } from "./html.js";
 import { openImplementation } from "./lenses.js";
 import { cardType, hierarchy, isUow, typedError } from "./model.js";
-import { openInArchitecture, select, switchGraph } from "./navigation.js";
+import { linkedKey, openCategory, openInArchitecture, openLinked, select } from "./navigation.js";
 import { marking, reviewStatus } from "./review.js";
 import { S } from "./state.js";
 
@@ -50,12 +50,34 @@ function errorAnnotationHTML(key, selected) {
   return `<span class="error-annotation" title="${esc(texts.engine.errorsTitle)}"><span class="error-caption">${errorIcon} ${esc(texts.engine.mayReturn)}</span><span class="error-list">${errors.map((k) => `<span class="error-link" data-error-link="${k}">${S.N[hierarchy.get(k).id].name}</span>`).join("")}</span></span>`;
 }
 
+// The sections of a card are the same for every card: a title, then rows, which lead to the card that each names.
+function sectionsHTML(id, key) {
+  // A row is a link when there is a card for it in some view.
+  const rows = ({ text, detail, id: to }) =>
+    `<span class="section-row"${to && linkedKey(key, to) ? ` data-card-link="${esc(to)}"` : ""}><strong>${esc(text)}</strong>${detail ? `<span>${esc(detail)}</span>` : ""}</span>`;
+  return `<span class="card-sections">${S.N[id].sections
+    .map(
+      ({ title, groups }) =>
+        `<span class="section"><span class="section-title">${esc(title)}</span>${groups.map(({ label, rows: items }) => `${label ? `<span class="section-group">${esc(label)}</span>` : ""}${items.map(rows).join("")}`).join("")}</span>`,
+    )
+    .join("")}</span>`;
+}
+
 export function cardHTML(id, selected, key = id) {
   const o = hierarchy.get(key),
     d = S.N[id],
-    connected = o?.reference ? 0 : (o?.alternate ? o : d).children.length + (S.bindingByUnit[id] ? 1 : 0),
+    connected = o?.reference
+      ? 0
+      : o?.members?.length || (o?.alternate ? o : d).children.length + (S.bindingByUnit[id] ? 1 : 0),
     published = o?.reference ? [] : (S.publications[id] ?? []);
-  return `<div class="node-type"><span>${esc(d.type)}</span><span class="node-rootmark">${selectedIcon}</span><span class="node-openmark">${connected ? openIcon : leafIcon}</span></div><div class="node-body"><span class="node-icon">${typedError(id) ? errorIcon : svg(d.icon)}</span><div class="node-copy"><div class="node-name">${esc(d.name)}</div><div class="node-detail">${S.plugByPort[id] && !o?.reference ? `<span class="plug-link" title="${esc(texts.engine.openImplementation)}">${esc(d.detail)}</span>` : esc(d.detail)}</div></div></div><div class="node-foot">${o?.reference ? texts.engine.openReference : connected ? texts.engine.connectedUnits(connected) + (selected ? "" : texts.engine.clickToExplore) : texts.engine.leaf}</div>${published.length ? `<span class="publish-annotation" title="${esc(texts.engine.publishedTitle)}">${esc(texts.engine.publishes)}${published.map((p) => `<strong data-event-link="${p.publisher}">${esc(p.message)}</strong><span>${esc(S.N[p.publisher].name)}</span>`).join("")}</span>` : ""}${o?.reference ? "" : errorAnnotationHTML(key, selected)}`;
+  return `<div class="node-type"><span>${esc(d.type)}</span><span class="node-rootmark">${selectedIcon}</span><span class="node-openmark">${connected ? openIcon : leafIcon}</span></div><div class="node-body"><span class="node-icon">${typedError(id) ? errorIcon : svg(d.icon)}</span><div class="node-copy"><div class="node-name">${esc(d.name)}</div><div class="node-detail">${S.plugByPort[id] && !o?.reference ? `<span class="plug-link" title="${esc(texts.engine.openImplementation)}">${esc(d.detail)}</span>` : esc(d.detail)}</div></div></div><div class="node-foot">${
+    o?.reference
+      ? texts.engine.openReference
+      : connected
+        ? (o?.members?.length ? texts.engine.group.members(connected) : texts.engine.connectedUnits(connected)) +
+          (selected || o?.members?.length ? "" : texts.engine.clickToExplore)
+        : texts.engine.leaf
+  }</div>${published.length ? `<span class="publish-annotation" title="${esc(texts.engine.publishedTitle)}">${esc(texts.engine.publishes)}${published.map((p) => `<strong data-event-link="${p.publisher}">${esc(p.message)}</strong><span>${esc(S.N[p.publisher].name)}</span>`).join("")}</span>` : ""}${o?.reference ? "" : errorAnnotationHTML(key, selected)}${S.N[id].sections && !o?.reference ? sectionsHTML(id, key) : ""}`;
 }
 
 export function makeCard(id, key = id) {
@@ -66,7 +88,8 @@ export function makeCard(id, key = id) {
     (S.infrastructure[id] || S.bindingByUnit[id] ? " infrastructure" : "") +
     (hierarchy.get(key)?.reference ? " template-reference" : "") +
     (typedError(id) ? " typed-error" : "") +
-    (S.publications[id] ? " has-publication" : "");
+    (S.publications[id] ? " has-publication" : "") +
+    (S.N[id].sections ? " has-sections" : "");
   e.type = "button";
   e.dataset.id = id;
   e.dataset.key = key;
@@ -80,7 +103,12 @@ export function makeCard(id, key = id) {
     }
     const publication = ev.target.closest("[data-event-link]");
     if (publication && !S.reviewMode) {
-      switchGraph("events", publication.dataset.eventLink);
+      openCategory("flow", null, publication.dataset.eventLink);
+      return;
+    }
+    const linked = ev.target.closest("[data-card-link]");
+    if (linked && !S.reviewMode) {
+      openLinked(key, linked.dataset.cardLink);
       return;
     }
     if (ev.target.closest(".plug-link") && S.plugByPort[id]) {
@@ -112,7 +140,7 @@ export function makeCard(id, key = id) {
     e.addEventListener("keydown", (ev) => {
       if (ev.altKey && ev.key.toLowerCase() === "e" && !S.reviewMode) {
         ev.preventDefault();
-        switchGraph("events", S.publications[id][0].publisher);
+        openCategory("flow", null, S.publications[id][0].publisher);
       }
     });
     e.setAttribute("aria-keyshortcuts", "Alt+E");

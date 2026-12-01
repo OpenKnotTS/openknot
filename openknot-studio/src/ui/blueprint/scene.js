@@ -1,12 +1,13 @@
 import { cardHTML, drawDepthCards, makeCard } from "./cards.js";
 import { drawDetailsLink, fitDistance, fitTarget, layoutFocusDetails, previewOpen, updateHUD } from "./details.js";
 import { canvas, ctx, depthCanvas, labelLayer, reduced, stage } from "./dom.js";
-import { edgeMap, worldLayout } from "./layout.js";
+import { edgeMap, regroup, worldLayout } from "./layout.js";
 import { V, add, clamp, cross, dot, mix, mixV, mul, sub, unit } from "./math.js";
-import { hierarchy } from "./model.js";
+import { hierarchy, isUow } from "./model.js";
 import { setPosition } from "./navigation.js";
 import { syncNavigator } from "./navigator.js";
 import { clearReviewHover, marking, paintReviewCard, reviewStatus } from "./review.js";
+import { roomOf } from "./room.js";
 import { syncSourcePreview } from "./source.js";
 import { S } from "./state.js";
 import {
@@ -59,6 +60,7 @@ export function resize() {
   const ratio = S.W / Math.max(S.H, 1);
   S.baseDist = Math.max(24, (24 * 1.48) / ratio, (S.focal * 19.45) / Math.max(1, S.W / 2 - 14) - 9);
   S.focusDist = Math.max(16.5, (16.5 * 1.48) / ratio);
+  regroup();
   S.goal.distance = fitDistance();
   if (previewOpen()) {
     S.goal.target = fitTarget();
@@ -105,10 +107,6 @@ export function project(p) {
 }
 
 export function path3(a, b) {
-  if (S.drawingRoom) {
-    a = add(a, S.roomShift);
-    b = add(b, S.roomShift);
-  }
   let A = toCam(a),
     B = toCam(b);
   const near = 0.4;
@@ -141,55 +139,99 @@ export function box(x0, x1, y0, y1, z0, z1) {
   }
 }
 
+// The boxes that the room has to hold: the cards that are drawn where they are now, and the labels of the columns.
+function roomBoxes() {
+  const cards = S.drawNodes
+    .filter((o) => o.alpha >= 0.008)
+    .map((o) => {
+      const u = isUow(o.id) && !o.reference,
+        worldWidth = u ? 5.7 : 5.2,
+        width = u ? 238 : 224,
+        height = o.el ? o.height : u ? 135 : 91;
+      return { p: o.p, w: worldWidth / 2, h: ((height / width) * worldWidth) / 2 };
+    });
+  return [...cards, ...S.labelList.map(({ p }) => ({ p, w: 0, h: 0 }))];
+}
+
+// Where the room is on the screen, from its corners, for what looks at the scene: nothing when a corner is behind the viewer.
+function publishCube(room) {
+  const corners = room
+    ? [room.x0, room.x1].flatMap((x) =>
+        [room.y0, room.y1].flatMap((y) => [room.z0, room.z1].map((z) => project(V(x, y, z)))),
+      )
+    : [];
+  const complete = corners.length > 0 && corners.every(Boolean);
+  const value = complete
+    ? [
+        Math.min(...corners.map((c) => c.x)),
+        Math.min(...corners.map((c) => c.y)),
+        Math.max(...corners.map((c) => c.x)),
+        Math.max(...corners.map((c) => c.y)),
+      ]
+        .map((n) => n.toFixed(1))
+        .join(" ")
+    : "";
+  if (canvas.dataset.cube !== value) {
+    canvas.dataset.cube = value;
+  }
+}
+
 function drawRoom() {
-  // A literal 3D wireframe room: rear wall, sides, ceiling, and floor.
-  S.roomShift = V(
-    S.cam.target.x * 0.25,
-    S.cam.target.y * 0.65,
-    S.cam.target.z * (S.graphMode === "architecture" ? 0.55 : 1),
-  );
-  S.drawingRoom = true;
-  const x = 13,
-    y = 7.5,
-    z0 = -34,
-    z1 = 8;
+  // A literal 3D wireframe room: rear wall, sides, ceiling, and floor, around the cards that are drawn.
+  const room = roomOf(roomBoxes());
+  publishCube(room);
+  if (!room) {
+    return;
+  }
+  const { x0, x1, y0, y1, z0, z1 } = room;
+  const step = (from, to) => Math.max(1, Math.ceil((to - from) / 26));
+  const marks = (from, to) => {
+    const every = step(from, to),
+      found = [];
+    for (let i = Math.ceil(from / every) * every; i <= to; i += every) {
+      found.push(i);
+    }
+    return found;
+  };
   ctx.save();
   ctx.strokeStyle = colors.grid;
   ctx.lineWidth = 0.65;
   ctx.globalAlpha = roomAlpha.grid;
   ctx.beginPath();
-  for (let i = -12; i <= 12; i += 1) {
-    path3(V(i, -y, z0), V(i, y, z0));
-    path3(V(i, -y, z0), V(i, -y, z1));
-    path3(V(i, y, z0), V(i, y, z1));
+  for (const i of marks(x0, x1)) {
+    path3(V(i, y0, z0), V(i, y1, z0));
+    path3(V(i, y0, z0), V(i, y0, z1));
+    path3(V(i, y1, z0), V(i, y1, z1));
   }
-  for (let j = -7; j <= 7; j += 1) {
-    path3(V(-x, j, z0), V(x, j, z0));
-    path3(V(-x, j, z0), V(-x, j, z1));
-    path3(V(x, j, z0), V(x, j, z1));
+  for (const j of marks(y0, y1)) {
+    path3(V(x0, j, z0), V(x1, j, z0));
+    path3(V(x0, j, z0), V(x0, j, z1));
+    path3(V(x1, j, z0), V(x1, j, z1));
   }
-  for (let z = z0; z <= z1; z += 1.5) {
-    path3(V(-x, -y, z), V(x, -y, z));
-    path3(V(-x, y, z), V(x, y, z));
-    path3(V(-x, -y, z), V(-x, y, z));
-    path3(V(x, -y, z), V(x, y, z));
+  const across = Math.max(1.5, (z1 - z0) / 28);
+  for (let z = z0; z <= z1; z += across) {
+    path3(V(x0, y0, z), V(x1, y0, z));
+    path3(V(x0, y1, z), V(x1, y1, z));
+    path3(V(x0, y0, z), V(x0, y1, z));
+    path3(V(x1, y0, z), V(x1, y1, z));
   }
   ctx.stroke();
   ctx.globalAlpha = roomAlpha.box;
   ctx.lineWidth = 1;
   ctx.beginPath();
-  box(-x, x, -y, y, z0, z1);
+  box(x0, x1, y0, y1, z0, z1);
   ctx.stroke();
   // Axis lines add a technical drawing feel without decorative glow.
+  const cx = (x0 + x1) / 2,
+    cy = (y0 + y1) / 2;
   ctx.globalAlpha = roomAlpha.axis;
   ctx.setLineDash([3, 5]);
   ctx.beginPath();
-  path3(V(0, -y, z0), V(0, -y, z1));
-  path3(V(-x, 0, z0), V(x, 0, z0));
-  path3(V(0, -y, z0), V(0, y, z0));
+  path3(V(cx, y0, z0), V(cx, y0, z1));
+  path3(V(x0, cy, z0), V(x1, cy, z0));
+  path3(V(cx, y0, z0), V(cx, y1, z0));
   ctx.stroke();
   ctx.restore();
-  S.drawingRoom = false;
 }
 
 export function applyScene(initial = false, preserveCamera = false) {

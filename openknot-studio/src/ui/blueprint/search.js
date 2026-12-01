@@ -1,6 +1,6 @@
 import { texts } from "../../texts/index.ts";
 import { esc } from "./html.js";
-import { graphTitles, hierarchy } from "./model.js";
+import { graphTitle, hierarchy } from "./model.js";
 import { select } from "./navigation.js";
 import { marking, reviewStatus, reviewStatusEnabled } from "./review.js";
 import { S } from "./state.js";
@@ -60,7 +60,7 @@ export function mountComponentsSearch(nav) {
       const title = document.createElement("strong"),
         detail = document.createElement("span");
       title.textContent = S.N[o.id].name;
-      detail.textContent = S.N[o.id].type + " · " + (o.alternate ? graphTitles[o.alternate] : graphTitles.architecture);
+      detail.textContent = S.N[o.id].type + " · " + graphTitle(o.alternate ?? "architecture");
       b.append(title, detail);
       b.onclick = () => {
         select(o.key);

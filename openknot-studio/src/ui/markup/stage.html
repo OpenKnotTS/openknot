@@ -2,6 +2,7 @@
   <canvas id="canvas"></canvas>
   <div id="nodes"></div>
   <div id="labels"></div>
+  <div class="group-panel" id="group-panel" role="region" hidden></div>
 </div>
 <div class="hud">
   <div class="hud-left">
@@ -21,6 +22,9 @@
   </div>
   <div class="hud-right">
     <div class="status"><i></i><span id="status">OVERVIEW</span></div>
+    <select id="kind-picker" hidden></select>
+    <button class="btn attachments-badge" id="attachments-badge" type="button" aria-expanded="false" hidden></button>
+    <div class="attachments-list" id="attachments-list" role="region" hidden></div>
     <select id="review-visibility" aria-label="Review visibility" title="Choose how to display unrelated units" hidden>
       <option value="all">Show all</option>
       <option value="blur" selected>Blur others</option>

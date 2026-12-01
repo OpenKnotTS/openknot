@@ -12,8 +12,8 @@ function lensCollapsedOffset(i, n) {
 // Register a second set of scene occurrences, with their own real parent/depth
 // hierarchy. Canonical architecture occurrences and N.children stay untouched.
 export function registerLens(mode, r, parent, root, level, p) {
-  const base = graphKey(mode, r.id);
-  const key = hierarchy.has(base) ? parent + "/" + r.id : base;
+  // A root is where the view puts it; a card below another is that card's occurrence of it, however often it is shown.
+  const key = parent === null ? graphKey(mode, r.id) : parent + "/" + r.id;
   if (hierarchy.has(key)) {
     throw Error("Duplicate lens occurrence: " + key);
   }
@@ -41,6 +41,10 @@ export function registerLens(mode, r, parent, root, level, p) {
     const child = registerLens(mode, c, key, root, level + 1, add(p, lensCollapsedOffset(i, r.children.length)));
     o.children.push(child.key);
   }
+  // The members of a group are not drawn below it: they are listed by the group, and are cards once one is chosen.
+  o.members = (r.members ?? []).map(
+    (m, i) => registerLens(mode, m, key, root, level + 1, add(p, lensCollapsedOffset(i, r.members.length))).key,
+  );
   return o;
 }
 
@@ -105,14 +109,14 @@ export function lensVisibleKeys() {
   }
   const focus = hierarchy.get(S.current.key);
   if (!focus || focus.alternate !== S.graphMode) {
-    return new Set(lens.roots.map((r) => graphKey(S.graphMode, r.id)));
+    return new Set(S.lensRoots[S.graphMode].map((r) => graphKey(S.graphMode, r.id)));
   }
   const active = new Set([focus.key, ...focus.children]);
   return active;
 }
 
-function lensExpandedOffset(o, i) {
-  const n = o.children.length;
+// Where the `i`th of `n` cards lies below the card that they are of, when that card is open.
+export function lensExpandedOffset(i, n) {
   if (n > 3) {
     const cols = 3;
     return V(((i % cols) - 1) * 6.8, -3.5 - Math.floor(i / cols) * 3.2, -9.5);
@@ -122,6 +126,7 @@ function lensExpandedOffset(o, i) {
 
 export function lensWorldLayout() {
   const lens = S.graphLayouts[S.graphMode],
+    roots = S.lensRoots[S.graphMode],
     focus = hierarchy.get(S.current.key),
     active = lensVisibleKeys(),
     expanded = focus ? pathKeys(focus.key) : new Set(),
@@ -131,12 +136,13 @@ export function lensWorldLayout() {
   function place(key, p) {
     const o = hierarchy.get(key);
     positions.set(key, p);
-    o.children.forEach((c, i) => {
-      const offset = expanded.has(key) ? lensExpandedOffset(o, i) : lensCollapsedOffset(i, o.children.length);
+    const placed = [...o.children, ...o.members];
+    placed.forEach((c, i) => {
+      const offset = expanded.has(key) ? lensExpandedOffset(i, placed.length) : lensCollapsedOffset(i, placed.length);
       place(c, add(p, offset));
     });
   }
-  lens.roots.forEach((r) => place(graphKey(S.graphMode, r.id), r.p));
+  roots.forEach((r) => place(graphKey(S.graphMode, r.id), r.p));
   for (const key of active) {
     for (const c of hierarchy.get(key).children) {
       if (!active.has(c)) {
@@ -150,7 +156,10 @@ export function lensWorldLayout() {
       on = active.has(key),
       next = preview.has(key),
       ancestor = expanded.has(key) && !on;
-    const alpha = !own ? 0 : on ? 1 : next ? (focus ? 0.61 : 0.72) : ancestor ? 0.16 : o.level === 0 ? 0.22 : 0.09;
+    // The members of a group are listed by it, and show as cards only when one of them is chosen.
+    const listed = !!o.parent && !!hierarchy.get(o.parent)?.members?.includes(key) && !on;
+    const alpha =
+      !own || listed ? 0 : on ? 1 : next ? (focus ? 0.61 : 0.72) : ancestor ? 0.16 : o.level === 0 ? 0.22 : 0.09;
     desired.set(key, {
       p: own ? positions.get(key) : o.alternate ? o.home : o.end,
       alpha,
@@ -172,10 +181,10 @@ export function lensWorldLayout() {
         : 0;
   }
   if (!focus) {
-    const top = Math.max(...lens.roots.map((r) => r.p.y));
+    const top = Math.max(...roots.map((r) => r.p.y));
     labels.push({
       text: lens.rootLabel,
-      count: String(lens.roots.length).padStart(2, "0"),
+      count: String(roots.length).padStart(2, "0"),
       p: V(0, top + 1.8, lens.z),
     });
   } else if (focus.children.length) {

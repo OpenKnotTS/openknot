@@ -1,6 +1,6 @@
 import { stage } from "./dom.js";
 import { clamp } from "./math.js";
-import { fit, goBack, resetOverview, switchGraph, zoomBy } from "./navigation.js";
+import { fit, goBack, mountCategories, resetOverview, zoomBy } from "./navigation.js";
 import { mountNavigator } from "./navigator.js";
 import { readColors, requestDraw, resize } from "./scene.js";
 import { S } from "./state.js";
@@ -61,9 +61,9 @@ export function mountControls() {
       zoomBy(1.14);
     }
   });
-  document.getElementById("graph-view").addEventListener("change", (e) => switchGraph(e.target.value));
   new ResizeObserver(resize).observe(stage);
   readColors();
   resize();
   mountNavigator();
+  mountCategories();
 }

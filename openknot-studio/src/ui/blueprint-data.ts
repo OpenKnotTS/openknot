@@ -1,10 +1,26 @@
 import type { ArchitectureCard } from "../architecture.ts";
 import { compositionGroups, nodeIdentity, nodeName, nodeRelations } from "../graph.ts";
-import type { CompositionBranch, Graph, GraphNode, GraphRelation } from "../graph.ts";
+import type {
+  CompositionBranch,
+  ErrorRelation,
+  Graph,
+  GraphNode,
+  GraphRelation,
+  ModelRelation,
+  Source,
+} from "../graph.ts";
 import { texts } from "../texts/index.ts";
+import { categories, categoryKinds, categoryOf, hasPicker, modeOf } from "./categories.ts";
+import type { Category } from "./categories.ts";
+import { rootPoint } from "./layout-grid.ts";
 
 type Vector = { x: number; y: number; z: number };
-type LensRef = { id: string; children: LensRef[]; relation?: string; p?: Vector };
+type LensRef = { id: string; children: LensRef[]; relation?: string; members?: LensRef[]; p?: Vector };
+
+/** A line of a section of a card: what it names, where that is, and the card that it leads to. */
+type CardRow = { text: string; detail?: string; id?: string };
+/** What a card says besides what it is, in a title and the rows under it, which are in groups when the title splits. */
+type CardSection = { title: string; groups: { label?: string; rows: CardRow[] }[] };
 
 /** A card of the Blueprint: what the prototype draws of a unit. */
 type BlueprintCard = {
@@ -14,6 +30,8 @@ type BlueprintCard = {
   detail: string;
   summary: string;
   children: string[];
+  /** The sections of the card, which every card has the same way. */
+  sections?: CardSection[];
   source?: { path: string; line: number; text: string; uri: string };
 };
 
@@ -34,7 +52,21 @@ export type BlueprintData = {
     edges: [string, string][];
     labels: { text: string; count: string; p: Vector }[];
   };
-  graphLayouts: Record<string, { z: number; title: string; summary: string; rootLabel: string; roots: LensRef[] }>;
+  /** The views behind the Application, by mode: the category, and the kind of it when only that kind is shown. */
+  graphLayouts: Record<
+    string,
+    {
+      category: Category;
+      kind?: string;
+      z: number;
+      title: string;
+      summary: string;
+      rootLabel: string;
+      roots: LensRef[];
+    }
+  >;
+  /** The kinds that each category has cards of, which its picker lists. Only the Flow, Behavior and Infrastructure pick. */
+  pickers: Record<Category, { kind: string; label: string }[]>;
   /** `parent>child` occurrences that are shown once as a leaf which leads to the unit that is expanded elsewhere. */
   references: Set<string>;
   /** The Unit of Work that a card runs in. */
@@ -58,6 +90,9 @@ const icons: Record<string, string> = {
   writer: "plug",
   "unit-of-work": "layers",
   operation: "cube",
+  event: "flow",
+  group: "layers",
+  composition: "layers",
   model: "cube",
   error: "shield",
   plug: "plug",
@@ -153,13 +188,8 @@ const kindName = (kind: string) => texts.blueprint.kinds[kind] ?? kind.replace(/
 const identify = (id: number) => `n${id}`;
 const vector = (x: number, y: number, z: number): Vector => ({ x, y, z });
 const padded = (count: number) => String(count).padStart(2, "0");
-const lensDepth = { events: -52, plugs: -110, models: -168, errors: -226, composition: -284 } as const;
-const lensKinds = {
-  events: new Set(["publisher", "listener", "topic", "broadcast"]),
-  models: new Set(["model"]),
-  errors: new Set(["error"]),
-};
-const infrastructureKinds = new Set(["resource", "plug", "unit-of-work", "capability", "config", "unit", "hook"]);
+/** How far behind the Application the layer of each category lies. */
+const categoryDepth = { container: -284, flow: -52, behavior: -168, infrastructure: -110 } as const;
 
 export function blueprintData(
   graph: Graph,
@@ -184,6 +214,67 @@ export function blueprintData(
           },
         }
       : {};
+  const placeOf = (source: Source | undefined) => (source ? `${relative(source.file)}:${source.line}` : undefined);
+  // The events, errors and models of the operations are cards of their own, which the operations that share one share.
+  const synthesized = (id: number | undefined) => id === undefined || !definitions.has(id);
+  const eventId = (type: string) => `event:${type}`;
+  const errorId = ({ type, id }: ErrorRelation) => (synthesized(id) ? `error:${type}` : identify(id!));
+  const modelId = ({ name, id }: ModelRelation) => (synthesized(id) ? `model:${name}` : identify(id!));
+  const noModelId = "group:no-model";
+  const noOperationId = "group:no-operation";
+  const operationsOf = graph.definitions.filter((node) => node.kind === "operation");
+  const extraEvents = [
+    ...new Set(operationsOf.flatMap(({ events }) => (events ?? []).map(({ type }) => eventId(type)))),
+  ];
+  const extraErrors = [
+    ...new Set(
+      operationsOf.flatMap(({ raises }) =>
+        (raises ?? []).filter(({ id }) => synthesized(id)).map((error) => errorId(error)),
+      ),
+    ),
+  ];
+  const extraModels = [
+    ...new Set(
+      operationsOf.flatMap(({ models }) =>
+        (models ?? []).filter(({ id }) => synthesized(id)).map((model) => modelId(model)),
+      ),
+    ),
+  ];
+  const row = (text: string, source: Source | undefined, id: string | undefined): CardRow => ({
+    text,
+    ...(placeOf(source) ? { detail: placeOf(source)! } : {}),
+    ...(id ? { id } : {}),
+  });
+  /** What a card says besides what it is: what an operation publishes, raises and uses. */
+  const sectionsOf = (node: GraphNode): CardSection[] => {
+    const { sections: titles } = texts.blueprint;
+    const raised = (expected: boolean | undefined) =>
+      (node.raises ?? [])
+        .filter((error) => error.expected === expected)
+        .map((error) => row(error.type, error.source, errorId(error)));
+    const found: CardSection[] = [
+      {
+        title: titles.publishes,
+        groups: [{ rows: (node.events ?? []).map(({ type, source }) => row(type, source, eventId(type))) }],
+      },
+      {
+        title: titles.raises,
+        groups: [
+          { label: titles.expected, rows: raised(true) },
+          { label: titles.unexpected, rows: raised(false) },
+          { label: titles.unclassified, rows: raised(undefined) },
+        ],
+      },
+      {
+        title: titles.model,
+        groups: [{ rows: (node.models ?? []).map((model) => row(model.name, model.source, modelId(model))) }],
+      },
+    ];
+    return found
+      .map(({ title, groups }) => ({ title, groups: groups.filter(({ rows }) => rows.length) }))
+      .filter(({ groups }) => groups.length);
+  };
+
   // A transport serves the ports that it implements, and the inputs that it requires, with a binding card for each.
   // It sits in the bay of the side where it meets the flow: input transports take the inputs, plugs implement the rest.
   const bound = graph.definitions.flatMap((node) => {
@@ -221,7 +312,10 @@ export function blueprintData(
   const incoming = new Set(graph.definitions.flatMap((node) => relations(node).map((edge) => edge.id)));
   const rootNodes = (graph.inputs ?? graph.definitions.filter(({ id }) => !incoming.has(id)).map(({ id }) => id))
     .map((id) => definitions.get(id))
-    .filter((node): node is GraphNode => !!node && node.kind !== "unit-of-work" && !bays.has(node.id));
+    .filter(
+      (node): node is GraphNode =>
+        !!node && node.kind !== "unit-of-work" && node.kind !== "composition" && !bays.has(node.id),
+    );
 
   const children = new Map<number, number[]>();
   const references = new Set<string>();
@@ -284,6 +378,7 @@ export function blueprintData(
     const type = kindName(node.kind);
     const icon = icons[node.kind] ?? "cube";
     const place = where(node);
+    const sections = sectionsOf(node);
     N[identify(node.id)] = {
       name: nodeName(node),
       type: node.kind === "app" ? texts.studio.targetKind.app : type,
@@ -292,8 +387,77 @@ export function blueprintData(
       summary: [type, ...(node.binding === "unknown" ? [] : [node.binding]), place, descriptions.get(node.id)]
         .filter(Boolean)
         .join(" · "),
-      children: (node.kind === "app" ? order(node).map(({ id }) => id) : (children.get(node.id) ?? [])).map(identify),
+      children: (node.kind === "app"
+        ? order(node).map(({ id }) => id)
+        : node.kind === "composition"
+          ? [...new Set(node.members ?? [])]
+          : (children.get(node.id) ?? [])
+      ).map(identify),
+      ...(sections.length ? { sections } : {}),
       ...sourceOf(node),
+    };
+  }
+  // The card of an event, of an error that no node declares, and of a model that no node declares: one for each.
+  const first = <T extends { source?: Source }>(items: T[], pick: (item: T) => string, id: string) =>
+    items.find((item) => pick(item) === id);
+  const shared = (id: string, name: string, kind: string, source: Source | undefined): void => {
+    const place = placeOf(source);
+    N[id] = {
+      name,
+      type: kindName(kind),
+      icon: icons[kind] ?? "cube",
+      detail: place ?? kindName(kind),
+      summary: [kindName(kind), place].filter(Boolean).join(" · "),
+      children: [],
+    };
+  };
+  for (const id of extraEvents) {
+    const event = first(
+      operationsOf.flatMap(({ events }) => events ?? []),
+      ({ type }) => eventId(type),
+      id,
+    );
+    shared(id, event!.type, "event", event!.source);
+  }
+  for (const id of extraErrors) {
+    const error = first(
+      operationsOf.flatMap(({ raises }) => raises ?? []),
+      errorId,
+      id,
+    );
+    shared(id, error!.type, "error", error!.source);
+  }
+  for (const id of extraModels) {
+    const model = first(
+      operationsOf.flatMap(({ models }) => models ?? []),
+      modelId,
+      id,
+    );
+    shared(id, model!.name, "model", model!.source);
+  }
+  // The errors that a graph declares and no operation raises have the operations that raise them none to be under.
+  const raisedIds = new Set(operationsOf.flatMap(({ raises }) => (raises ?? []).map((error) => errorId(error))));
+  const unraisedErrors = graph.definitions
+    .filter(({ id, kind }) => kind === "error" && !raisedIds.has(identify(id)))
+    .map(({ id }) => identify(id));
+  if (unraisedErrors.length) {
+    N[noOperationId] = {
+      name: texts.blueprint.noOperation,
+      type: kindName("group"),
+      icon: icons.group!,
+      detail: texts.blueprint.noOperationDetail,
+      summary: texts.blueprint.noOperationDetail,
+      children: unraisedErrors,
+    };
+  }
+  if (operationsOf.some(({ models }) => !(models ?? []).length)) {
+    N[noModelId] = {
+      name: texts.blueprint.noModel,
+      type: kindName("group"),
+      icon: icons.group!,
+      detail: texts.blueprint.noModelDetail,
+      summary: texts.blueprint.noModelDetail,
+      children: [],
     };
   }
 
@@ -451,7 +615,7 @@ export function blueprintData(
     ),
   ];
 
-  // The other lenses show the same cards from another side, as layers behind the architecture.
+  // The other categories show the cards from another side, as layers behind the Application.
   const incomingRelations = new Map<number, GraphRelation[]>();
   for (const node of graph.definitions) {
     for (const edge of nodeRelations(node)) {
@@ -465,37 +629,6 @@ export function blueprintData(
       ]);
     }
   }
-  const lensRoots = (mode: keyof typeof lensDepth): LensRef[] => {
-    const outgoing = (node: GraphNode) => nodeRelations(node);
-    const usedBy = (node: GraphNode) => incomingRelations.get(node.id) ?? [];
-    let ids: number[];
-    let edges: (node: GraphNode) => GraphRelation[];
-    if (mode === "composition") {
-      return graph.app ? [{ id: identify(graph.app.id), children: lensChildren(graph.app) }] : [];
-    }
-    if (mode === "plugs") {
-      ids = graph.definitions.filter(({ kind }) => infrastructureKinds.has(kind)).map(({ id }) => id);
-      edges = (node) => [
-        ...outgoing(node),
-        ...usedBy(node).filter(
-          ({ id, implementation }) => implementation || infrastructureKinds.has(definitions.get(id)?.kind ?? ""),
-        ),
-      ];
-    } else {
-      ids = graph.definitions.filter(({ kind }) => lensKinds[mode].has(kind)).map(({ id }) => id);
-      edges =
-        mode === "errors"
-          ? usedBy
-          : mode === "models"
-            ? (node) => [...outgoing(node), ...(node.kind === "model" ? usedBy(node) : [])]
-            : (node) => [...outgoing(node), ...usedBy(node).filter(({ implementation }) => !implementation)];
-    }
-    return topLevel(
-      compositionGroups(graph, { edges, roots: ids }).flatMap((groupOfBranches) =>
-        groupOfBranches.branches.map(lensOf),
-      ),
-    );
-  };
   /** A card that another root already shows below it is not a root of its own. */
   const topLevel = (refs: LensRef[]): LensRef[] => {
     const covered = new Set<string>();
@@ -518,28 +651,170 @@ export function blueprintData(
         relation: entries.find(({ id }) => id === branch.node.id)?.relation ?? "",
       }));
   }
-  const graphLayouts: BlueprintData["graphLayouts"] = {};
-  for (const mode of Object.keys(lensDepth) as (keyof typeof lensDepth)[]) {
-    // The roots of a layer lie in a grid, four across, so that a target with many of them stays in view.
-    const roots = lensRoots(mode).map((ref, i, all) => {
-      const across = Math.min(4, all.length);
-      return {
-        ...ref,
-        p: vector(
-          ((i % across) - (across - 1) / 2) * 7.6,
-          0.25 + ((Math.ceil(all.length / across) - 1) / 2 - Math.floor(i / across)) * 3.6,
-          lensDepth[mode],
-        ),
-      };
+  /** The compositions of a category: those of the API whose members it shows. */
+  const compositionsOf = (category: Category) =>
+    graph.definitions.filter((node) => node.kind === "composition" && categoryOf(node.composition ?? "") === category);
+  /** A composition as a group card, which holds the cards of its members, the compositions among them as groups too. */
+  const groupOf = (node: GraphNode, member: (id: number) => LensRef): LensRef => ({
+    id: identify(node.id),
+    children: [],
+    members: [...new Set(node.members ?? [])].flatMap((id) => {
+      const found = definitions.get(id);
+      return found ? [found.kind === "composition" ? groupOf(found, member) : member(id)] : [];
+    }),
+  });
+  /** The roots, with each composition that is not in another in place of the first of its members, and the others after. */
+  const withCompositions = (refs: LensRef[], category: Category, member: (id: number) => LensRef): LensRef[] => {
+    const all = compositionsOf(category);
+    const nested = new Set(all.flatMap(({ members }) => members ?? []));
+    const outermost = all.filter(({ id }) => !nested.has(id));
+    const inside = (node: GraphNode): string[] =>
+      [...new Set(node.members ?? [])].flatMap((id) => {
+        const found = definitions.get(id);
+        return found?.kind === "composition" ? inside(found) : [identify(id)];
+      });
+    const owner = new Map(outermost.flatMap((node) => inside(node).map((id) => [id, node] as const)));
+    const placed = new Set<number>();
+    const result = refs.flatMap((ref) => {
+      const node = owner.get(ref.id);
+      if (!node) {
+        return [ref];
+      }
+      if (placed.has(node.id)) {
+        return [];
+      }
+      placed.add(node.id);
+      return [groupOf(node, member)];
     });
-    const { title, label, description } = texts.blueprint.layers[mode];
-    graphLayouts[mode] = {
-      z: lensDepth[mode],
-      title,
-      rootLabel: label,
-      summary: roots.length ? description : texts.blueprint.emptyLayer(description),
-      roots,
-    };
+    return [...result, ...outermost.filter(({ id }) => !placed.has(id)).map((node) => groupOf(node, member))];
+  };
+  /** The cards of the nodes of the kinds, each with what it declares: Flow shows what a flow declares of flow, and so on. */
+  const treeRoots = (category: "flow" | "infrastructure", kind?: string): LensRef[] => {
+    const kinds = new Set(kind ? [kind] : categoryKinds(category));
+    const own = (id: number) => categoryOf(definitions.get(id)?.kind ?? "") === category;
+    const edges =
+      category === "flow"
+        ? (node: GraphNode) => nodeRelations(node).filter(({ id }) => own(id))
+        : (node: GraphNode) => [
+            ...nodeRelations(node),
+            ...(incomingRelations.get(node.id) ?? []).filter(({ id, implementation }) => implementation || own(id)),
+          ];
+    const refs = compositionGroups(graph, {
+      edges,
+      roots: graph.definitions.filter((node) => kinds.has(node.kind)).map(({ id }) => id),
+    }).flatMap(({ branches }) => branches.map(lensOf));
+    const member = (id: number) =>
+      compositionGroups(graph, { edges, roots: [id] }).flatMap(({ branches }) => branches.map(lensOf))[0]!;
+    return kind ? refs : withCompositions(topLevel(refs), category, member);
+  };
+  /**
+   * The cards of Behavior: a model, with the operations that use it, and below each operation the events that it
+   * publishes and the errors that it raises, which the operations that share one share the card of. An operation with
+   * several models is under each of them, and one with none is under a group of its own.
+   */
+  const behaviorRoots = (kind?: string): LensRef[] => {
+    const operations = graph.definitions.filter((node) => node.kind === "operation");
+    // A card is below an operation once, however often its declaration names it.
+    const below = (operation: GraphNode): LensRef[] => [
+      ...[...new Set((operation.events ?? []).map(({ type }) => eventId(type)))].map((id) => ({
+        id,
+        relation: texts.blueprint.relations.publishes,
+        children: [],
+      })),
+      ...[...new Set((operation.raises ?? []).map((error) => errorId(error)))].map((id) => ({
+        id,
+        relation: texts.blueprint.relations.raises,
+        children: [],
+      })),
+    ];
+    const under = (models: string[] | undefined) =>
+      operations
+        .filter((operation) => {
+          const used = (operation.models ?? []).map(modelId);
+          return models ? used.some((id) => models.includes(id)) : !used.length;
+        })
+        .map((operation) => ({
+          id: identify(operation.id),
+          relation: texts.blueprint.relations.operation,
+          children: below(operation),
+        }));
+    const models = [
+      ...new Set([
+        ...graph.definitions.filter(({ kind: k }) => k === "model").map(({ id }) => identify(id)),
+        ...extraModels,
+      ]),
+    ].map((id) => ({ id, children: under([id]) }));
+    const orphans = under(undefined);
+    const noModel = orphans.length ? [{ id: noModelId, children: orphans }] : [];
+    const leaves = (ids: string[]): LensRef[] => ids.map((id) => ({ id, children: [] }));
+    const cards = (k: string) => graph.definitions.filter((node) => node.kind === k).map(({ id }) => identify(id));
+    const errors = [...cards("error"), ...extraErrors];
+    // An error that no operation raises is not loose among the models: it is under the group of those that have none.
+    const noOperation = unraisedErrors.length ? [{ id: noOperationId, children: leaves(unraisedErrors) }] : [];
+    const member = (id: number): LensRef =>
+      definitions.get(id)?.kind === "operation"
+        ? { id: identify(id), relation: texts.blueprint.relations.operation, children: below(definitions.get(id)!) }
+        : { id: identify(id), children: [] };
+    switch (kind) {
+      case undefined:
+        return withCompositions(
+          [...models, ...noModel, ...leaves(cards("reader")), ...leaves(cards("capability")), ...noOperation],
+          "behavior",
+          member,
+        );
+      case "model":
+        return models;
+      case "operation":
+        return [...models.filter(({ children }) => children.length), ...noModel];
+      case "event":
+        return leaves(extraEvents);
+      case "error":
+        return leaves(errors);
+      default:
+        return leaves(cards(kind));
+    }
+  };
+  /** What each category has cards of, which its picker lists in the order of its kinds. */
+  const present = (category: Category) => {
+    const found = new Set(graph.definitions.map(({ kind }) => kind));
+    if (extraEvents.length) {
+      found.add("event");
+    }
+    if (extraErrors.length) {
+      found.add("error");
+    }
+    return categoryKinds(category).filter((kind) => found.has(kind));
+  };
+  const pickers = Object.fromEntries(
+    categories.map((category) => [
+      category,
+      hasPicker(category) ? present(category).map((kind) => ({ kind, label: kindName(kind) })) : [],
+    ]),
+  ) as BlueprintData["pickers"];
+  const graphLayouts: BlueprintData["graphLayouts"] = {};
+  for (const category of categories.filter((name): name is keyof typeof categoryDepth => name !== "application")) {
+    const { title, label, description } = texts.blueprint.categories[category];
+    const picks = [undefined, ...pickers[category].map(({ kind }) => kind)];
+    for (const kind of picks) {
+      const refs =
+        category === "container"
+          ? graph.app
+            ? [{ id: identify(graph.app.id), children: lensChildren(graph.app) }]
+            : []
+          : category === "behavior"
+            ? behaviorRoots(kind)
+            : treeRoots(category, kind);
+      const roots = refs.map((ref, i, all) => ({ ...ref, p: rootPoint(i, all.length, categoryDepth[category]) }));
+      graphLayouts[modeOf(category, kind)] = {
+        category,
+        ...(kind ? { kind } : {}),
+        z: categoryDepth[category],
+        title: kind ? texts.blueprint.kindLayer(title, kindName(kind)) : title,
+        rootLabel: kind ? texts.blueprint.kindLayer(label, kindName(kind).toUpperCase()) : label,
+        summary: roots.length ? description : texts.blueprint.emptyLayer(description),
+        roots,
+      };
+    }
   }
 
   return {
@@ -555,6 +830,7 @@ export function blueprintData(
     publications,
     rootLayout,
     graphLayouts,
+    pickers,
     references,
     uowByPath: Object.fromEntries([...uowOf].map(([id, uow]) => [identify(id), identify(uow)])),
     navGroups,

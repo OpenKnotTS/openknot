@@ -37,6 +37,49 @@ const endpoint = expose({ handler });
 runApplication(defineApplication({ modules: composeModule({ providers: { implementation } }).requiredBy(provideFlow([endpoint])) }));
 `;
 
+const behavioral = `import { created, error, failure, model, operation, success, unchanged } from "@openknot-ts/behavior";
+import { command, expose, query } from "@openknot-ts/flow";
+import { defineApplication, runApplication } from "@openknot-ts/wire";
+type RoleCreated = { readonly type: "RoleCreated" };
+export const publishing = operation<string, string, RoleCreated>()({
+  run: (input) => success({ output: created(input), events: [{ type: "RoleCreated" } as const] }),
+});
+export const publishingAgain = operation<string, string, RoleCreated>()({
+  run: (input) => success({ output: created(input), events: [{ type: "RoleCreated" } as const] }),
+});
+const Denied = error("Denied", () => ({ message: "denied" }), { expected: true });
+const Broken = error("Broken");
+export const failing = operation<string, string>()({
+  run: (input) => (input === "denied" ? failure(Denied()) : input === "broken" ? failure(Broken()) : success({ output: unchanged(input) })),
+});
+export const failingAgain = operation<string, string>()({
+  run: (input) => (input === "denied" ? failure(Denied()) : success({ output: unchanged(input) })),
+});
+export const quiet = operation<string, string>()({ run: (input) => success({ output: unchanged(input) }) });
+const Role = model<{ readonly id: string }>()({ mutations: { create: (input: { readonly id: string }) => success(input) } });
+const Audit = model<{ readonly at: number }>()({ mutations: { stamp: (input: { readonly at: number }) => success(input) } });
+export const modelled = operation<{ readonly id: string }, { readonly id: string }>()({
+  run: (input) => {
+    const role = Role.create(input);
+    return role.isError ? role : success({ output: created(role.value) });
+  },
+});
+export const touching = operation<{ readonly id: string }, { readonly id: string }>()({
+  run: (input) => {
+    const role = Role.create(input);
+    Audit.stamp({ at: 1 });
+    return role.isError ? role : success({ output: created(role.value) });
+  },
+});
+export const create = command<string, string>()({ run: (input) => success(input) });
+export const find = query<void, string>()({ run: () => success("found") });
+export const composing = expose({
+  requirements: { create, find },
+  run: async (_input: void, ctx) => success([await ctx.create("x"), await ctx.find()]),
+});
+runApplication(defineApplication({ inputs: [composing, publishing, publishingAgain, failing, failingAgain, quiet, modelled, touching] }));
+`;
+
 describe("Blueprint in a host", { skip }, () => {
   let browser: Browser;
   let html: string;
@@ -154,39 +197,169 @@ describe("Blueprint in a host", { skip }, () => {
     await card(studio, "store").filter({ hasText: "Binding" }).waitFor();
   });
 
-  test("the six views are lenses of the same graph, and a view without data says so", async (t) => {
+  test("the categories replace the lenses: the Application is shown first, and only Flow, Behavior and Infrastructure pick a kind", async (t) => {
     const root = await temporaryWorkspace(t, "studio-views-");
     await writeFile(join(root, "app.ts"), source);
     const { studio } = await open(t, root);
+    const picker = studio.locator("#kind-picker");
     assert.deepEqual(await studio.locator("#graph-view option").allInnerTexts(), [
-      "Architecture",
-      "Events",
+      "Container",
+      "Application",
+      "Flow",
+      "Behavior",
       "Infrastructure",
-      "Models",
-      "Errors",
-      "Composition",
     ]);
-    for (const [view, title] of [
-      ["events", "Events"],
-      ["plugs", "Infrastructure"],
-      ["models", "Models"],
-      ["errors", "Errors"],
-      ["composition", "Composition"],
-    ] as const) {
-      await studio.locator("#graph-view").selectOption(view);
-      await studio.locator("#headline").filter({ hasText: title }).waitFor();
-    }
-    await studio.locator("#graph-view").selectOption("models");
-    await studio.locator("#description").filter({ hasText: "This target has none." }).waitFor();
-    await studio.locator("#graph-view").selectOption("architecture");
+    assert.equal(await studio.locator("#graph-view").inputValue(), "application");
     await card(studio, "endpoint").waitFor();
+    assert.equal(await picker.isHidden(), true);
+
+    await studio.locator("#graph-view").selectOption("container");
+    await studio.locator("#headline").filter({ hasText: "Container" }).waitFor();
+    assert.equal(await picker.isHidden(), true);
+
+    await studio.locator("#graph-view").selectOption("flow");
+    await studio
+      .locator("#headline")
+      .filter({ hasText: /^Flow$/ })
+      .waitFor();
+    assert.equal(await picker.isVisible(), true);
+    assert.deepEqual(await picker.locator("option").allInnerTexts(), [
+      "All",
+      "Exposure",
+      "Command",
+      "Guard",
+      "Unit of Work",
+    ]);
+    assert.equal(await picker.inputValue(), "");
+    await card(studio, "endpoint").waitFor();
+
+    await picker.selectOption("command");
+    await studio.locator("#headline").filter({ hasText: "Flow · Command" }).waitFor();
+    await card(studio, "handler").waitFor();
+    assert.deepEqual(await studio.locator(".node:not(.inactive) .node-name").allInnerTexts(), ["handler"]);
+    await picker.selectOption({ label: "All" });
+    await studio
+      .locator("#headline")
+      .filter({ hasText: /^Flow$/ })
+      .waitFor();
+    await card(studio, "endpoint").waitFor();
+
+    await studio.locator("#graph-view").selectOption("behavior");
+    await studio.locator("#description").filter({ hasText: "This target has none." }).waitFor();
+    assert.deepEqual(await picker.locator("option").allInnerTexts(), ["All"]);
+    await studio.locator("#graph-view").selectOption("application");
+    await card(studio, "endpoint").waitFor();
+    assert.equal(await picker.isHidden(), true);
   });
 
-  test("a card is searched in the navigator and Analyze and Explain send it to the chat with a link to its source", async (t) => {
+  test("the category and the kind stay while the graph is read again", async (t) => {
+    const root = await temporaryWorkspace(t, "studio-category-refresh-");
+    await writeFile(join(root, "app.ts"), source);
+    const { studio } = await open(t, root);
+    await studio.locator("#graph-view").selectOption("flow");
+    await studio.locator("#kind-picker").selectOption("command");
+    await studio.locator("#headline").filter({ hasText: "Flow · Command" }).waitFor();
+    await studio.locator("#refresh").click();
+    await studio.locator("#refresh:enabled").waitFor();
+    assert.equal(await studio.locator("#graph-view").inputValue(), "flow");
+    assert.equal(await studio.locator("#kind-picker").inputValue(), "command");
+    await studio.locator("#headline").filter({ hasText: "Flow · Command" }).waitFor();
+    await card(studio, "handler").waitFor();
+  });
+
+  test("Behavior groups the operations under their models, and its cards say what they publish, raise and use", async (t) => {
+    const root = await temporaryWorkspace(t, "studio-behavior-");
+    await writeFile(join(root, "app.ts"), behavioral);
+    const { studio } = await open(t, root);
+    const names = () => studio.locator(".node:not(.inactive) .node-name").allInnerTexts();
+    const sections = (name: string) => card(studio, name).locator(".card-sections");
+    const openCard = async (name: string) => {
+      await studio.locator("#overview").click();
+      await card(studio, name).click();
+      await studio
+        .locator("#headline")
+        .filter({ hasText: new RegExp(`^${name}$`) })
+        .waitFor();
+    };
+    await studio.locator("#graph-view").selectOption("behavior");
+    await card(studio, "Role").waitFor();
+    assert.deepEqual(await studio.locator("#kind-picker option").allInnerTexts(), [
+      "All",
+      "Model",
+      "Operation",
+      "Event",
+      "Error",
+    ]);
+    assert.deepEqual((await names()).sort(), ["Audit", "No model", "Role"]);
+
+    await openCard("Role");
+    assert.deepEqual((await names()).sort(), ["Role", "modelled", "touching"]);
+    await openCard("Audit");
+    assert.deepEqual((await names()).sort(), ["Audit", "touching"]);
+    await openCard("No model");
+    assert.deepEqual((await names()).sort(), [
+      "No model",
+      "failing",
+      "failingAgain",
+      "publishing",
+      "publishingAgain",
+      "quiet",
+    ]);
+
+    await card(studio, "publishing").click();
+    await studio
+      .locator("#headline")
+      .filter({ hasText: /^publishing$/ })
+      .waitFor();
+    assert.match(await sections("publishing").innerText(), /Publishes\s+RoleCreated/i);
+    await openCard("No model");
+    await card(studio, "failing").click();
+    await studio
+      .locator("#headline")
+      .filter({ hasText: /^failing$/ })
+      .waitFor();
+    assert.match(await sections("failing").innerText(), /Raises\s+Expected\s+Denied[\s\S]*Unexpected\s+Broken/i);
+    await sections("failing").locator("[data-card-link]", { hasText: "Denied" }).click();
+    await studio
+      .locator("#headline")
+      .filter({ hasText: /^Denied$/ })
+      .waitFor();
+
+    await openCard("Role");
+    await card(studio, "touching").click();
+    await studio
+      .locator("#headline")
+      .filter({ hasText: /^touching$/ })
+      .waitFor();
+    assert.match(await sections("touching").innerText(), /Model\s+Role[\s\S]*Audit/i);
+
+    // The events and the errors that operations share are one card each.
+    await studio.locator("#kind-picker").selectOption("event");
+    await card(studio, "RoleCreated").waitFor();
+    assert.deepEqual(await names(), ["RoleCreated"]);
+    await studio.locator("#kind-picker").selectOption("error");
+    await card(studio, "Denied").waitFor();
+    assert.deepEqual((await names()).sort(), ["Broken", "Denied"]);
+  });
+
+  test("a published message opens its publisher in Flow", async (t) => {
+    const root = await temporaryWorkspace(t, "studio-publisher-");
+    await writeFile(join(root, "app.ts"), plugged);
+    const { studio } = await open(t, root);
+    await card(studio, "endpoint").click();
+    await card(studio, "handler").click();
+    await studio.locator(".node:not(.inactive) .publish-annotation strong").click();
+    await studio
+      .locator("#headline")
+      .filter({ hasText: /^store$/ })
+      .waitFor();
+    assert.equal(await studio.locator("#graph-view").inputValue(), "flow");
+  });
+
+  test("a card is searched in the navigator, and the card that is found has the menu of a card", async (t) => {
     const root = await temporaryWorkspace(t, "studio-send-");
-    const file = join(root, "app.ts");
-    await writeFile(file, source);
-    const { studio, messages } = await open(t, root);
+    await writeFile(join(root, "app.ts"), source);
+    const { studio } = await open(t, root);
     await studio.locator("#components-query").fill("hand");
     await studio
       .locator("#components-results")
@@ -194,82 +367,9 @@ describe("Blueprint in a host", { skip }, () => {
       .click();
     await studio.locator("#headline").filter({ hasText: "handler" }).waitFor();
     await card(studio, "handler").click({ button: "right" });
-    await studio.getByRole("menuitem", { name: "Analyze" }).click();
-    const prompt = studio.locator("#context-prompt");
-    assert.match(await prompt.inputValue(), /^Analyze this unit/);
-    await prompt.fill("Analyze this handler for missing guards.");
-    await studio.locator("#context-send").click();
-    await studio.locator("#notice").filter({ hasText: "Continue in the chat" }).waitFor();
-    assert.deepEqual(messages[0]?.content, [
-      { type: "resource_link", uri: `${pathToFileURL(file)}#L4`, name: "handler" },
-      { type: "text", text: "Analyze this handler for missing guards." },
-    ]);
-    await card(studio, "handler").click({ button: "right" });
-    await studio.getByRole("menuitem", { name: "Explain" }).click();
-    assert.match(await prompt.inputValue(), /^Explain what this unit does/);
-  });
-
-  test("Analyze on a binding card sends the plug that binds the port, with a link to its source", async (t) => {
-    const root = await temporaryWorkspace(t, "studio-binding-");
-    const file = join(root, "app.ts");
-    await writeFile(file, plugged);
-    const { studio, messages } = await open(t, root);
-    await card(studio, "endpoint").click();
-    await card(studio, "handler").click();
-    await studio.locator(".node:not(.inactive) .plug-link", { hasText: "implementation" }).click();
-    const binding = card(studio, "store").filter({ hasText: "Binding" });
-    await binding.click({ button: "right" });
-    await studio.getByRole("menuitem", { name: "Analyze" }).click();
-    await studio.locator("#context-send").click();
-    await studio.locator("#notice").filter({ hasText: "Continue in the chat" }).waitFor();
-    assert.deepEqual(messages[0]?.content?.[0], {
-      type: "resource_link",
-      uri: `${pathToFileURL(file)}#L5`,
-      name: "store",
-    });
-  });
-
-  test("nothing is sent, and no link opens, while the page waits for its own graph", async (t) => {
-    const root = await temporaryWorkspace(t, "studio-fresh-");
-    await writeFile(join(root, "app.ts"), source);
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    let calls = 0;
-    const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
-    t.after(() => page.close());
-    await page.exposeFunction("receiveMessage", () => ({}));
-    await page.exposeFunction("receiveLink", () => ({}));
-    const settings = hostSettings();
-    await page.exposeFunction("receiveTool", async (call: { name: string; arguments?: { applicationId?: string } }) => {
-      const kept = settings.answer(call);
-      if (kept) {
-        return kept;
-      }
-      if (++calls === 1) {
-        await held;
-      }
-      return applicationGraph(root, call.arguments?.applicationId);
-    });
-    await page.addScriptTag({ content: host });
-    await page.evaluate((args) => openStudio(...args), [
-      html,
-      (await applicationGraph(root)) as CallToolResult,
-      {},
-      { openLinks: {}, serverTools: {}, message: { text: {}, resourceLink: {} } },
-    ] as const);
-    const studio = page.frameLocator("iframe");
-    // The result that the host replays is not current until the page has asked for itself.
-    await card(studio, "endpoint").waitFor();
-    assert.equal(await studio.locator("#refresh").isDisabled(), true);
-    await card(studio, "endpoint").click({ button: "right" });
-    await studio.getByRole("menuitem", { name: "Analyze" }).click();
-    assert.equal(await studio.locator("#context-send").isDisabled(), true);
-    await page.keyboard.press("Escape");
-    release();
-    await studio.locator("#refresh:enabled").waitFor();
-    await card(studio, "endpoint").click({ button: "right" });
-    await studio.getByRole("menuitem", { name: "Analyze" }).click();
-    assert.equal(await studio.locator("#context-send").isEnabled(), true);
+    assert.deepEqual(await studio.getByRole("menuitem").allInnerTexts(), ["Comment", "Explain", "Analyze"]);
+    // This host takes no context from the page, so what the menu offers is there but not to be used.
+    assert.equal(await studio.getByRole("menuitem", { name: "Explain" }).isDisabled(), true);
   });
 
   test("Refresh keeps the selected card, and a failed Refresh keeps the graph and says why", async (t) => {

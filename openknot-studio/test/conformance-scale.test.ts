@@ -117,25 +117,36 @@ runApplication(defineApplication({ inputs: [endpoint] }));
   assert.ok(large.grew < 300, `8000 changed lines grew the memory by ${large.grew.toFixed(0)} MB`);
 });
 
-test("an unterminated comment before a long table of rows is judged in time", async (t) => {
-  const rows = 3000;
-  const table = `export const table = [\n${Array.from({ length: rows }, (_, at) => `  { id: ${at}, name: "row ${at}", value: ${at} * 2 },`).join("\n")}\n];\n`;
-  const app = base + table;
-  const { root, selection, dryRun } = await checkout(t, {}, app);
-  const patch = await patchOf(
-    root,
-    (text) =>
-      text
-        .replace("return true;", "return Date.now() > 0;")
-        .replace("export const table", "/* note\nexport const table"),
-    app,
+test("an unterminated comment before a long table of rows is judged in time that grows with the rows, not their square", async (t) => {
+  async function judged(rows: number) {
+    const table = `export const table = [\n${Array.from({ length: rows }, (_, at) => `  { id: ${at}, name: "row ${at}", value: ${at} * 2 },`).join("\n")}\n];\n`;
+    const app = base + table;
+    const { root, selection, dryRun } = await checkout(t, {}, app);
+    const patch = await patchOf(
+      root,
+      (text) =>
+        text
+          .replace("return true;", "return Date.now() > 0;")
+          .replace("export const table", "/* note\nexport const table"),
+      app,
+    );
+    const started = Date.now();
+    const report = await judge(dryRun, selection, patch, [policyCard]);
+    const took = Date.now() - started;
+    // What the comment takes in is code that changes meaning: no card has it.
+    assert.ok(report.conformance?.unexpected.length, JSON.stringify(report.conformance));
+    return took;
+  }
+
+  // The time is judged against the time of a quarter of the rows, taken under the same load: four times the rows take about
+  // four times as long, and sixteen times as long is the square. A time in seconds says what the machine does.
+  const small = await judged(750);
+  const large = await judged(3000);
+
+  assert.ok(
+    large < Math.max(small, 500) * 8,
+    `an unterminated comment before 750 rows took ${small} ms, and before 3000 rows ${large} ms`,
   );
-  const started = Date.now();
-  const report = await judge(dryRun, selection, patch, [policyCard]);
-  const took = Date.now() - started;
-  // What the comment takes in is code that changes meaning: no card has it.
-  assert.ok(report.conformance?.unexpected.length, JSON.stringify(report.conformance));
-  assert.ok(took < 10_000, `an unterminated comment before ${rows} rows took ${took} ms`);
 });
 
 test("the way between two sequences is the same whichever way is found, and a short one against a long one is quick", () => {

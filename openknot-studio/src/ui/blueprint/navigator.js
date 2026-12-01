@@ -1,7 +1,7 @@
 import { texts } from "../../texts/index.ts";
 import { esc } from "./html.js";
 import { hierarchy } from "./model.js";
-import { select, switchGraph } from "./navigation.js";
+import { select } from "./navigation.js";
 import { mountChangePanel } from "./review.js";
 import { mountComponentsSearch } from "./search.js";
 import { S } from "./state.js";
@@ -28,11 +28,6 @@ export function mountNavigator() {
   mountChangePanel(nav);
   mountComponentsSearch(nav);
   nav.addEventListener("click", (e) => {
-    const g = e.target.closest("[data-graph]");
-    if (g) {
-      switchGraph(g.dataset.graph);
-      return;
-    }
     const b = e.target.closest("[data-nav]");
     if (!b) {
       return;
@@ -55,10 +50,6 @@ export function mountNavigator() {
 
 export function syncNavigator() {
   document.querySelector(".components-search")?.refreshResults?.();
-  for (const g of document.querySelectorAll("[data-graph]")) {
-    g.classList.toggle("active", g.dataset.graph === S.graphMode);
-    g.disabled = S.reviewMode && g.dataset.graph !== "architecture";
-  }
   const active = S.current.id || null;
   const root =
     S.navGroups.flatMap((g) => g[1]).find((id) => id === active || id === hierarchy.get(S.current.key)?.root) ||

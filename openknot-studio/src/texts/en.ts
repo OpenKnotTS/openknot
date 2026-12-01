@@ -3,7 +3,6 @@ import { productName } from "../product.ts";
 export const en = {
   studio: {
     targetKind: { app: "App", flow: "Flow", behavior: "Behavior" },
-    noLocation: "Source location unavailable",
     previousGraph: " — showing the last successful graph.",
   },
   changes: {
@@ -55,6 +54,15 @@ export const en = {
       flowDetails: "FLOW DETAILS",
       unitDetails: "UNIT DETAILS",
     },
+    /** The one card that stands for the cards of a kind that would not be readable in the view. */
+    group: {
+      name: (plural: string, count: number) => `${plural} (${count})`,
+      summary: (plural: string, count: number) =>
+        `${count} ${plural.toLowerCase()} are too many to read in the view. Open the group to scroll through them.`,
+      members: (count: number) => `${count} members · Click to open`,
+      panel: (name: string) => `Members of ${name}`,
+      close: "Close group",
+    },
     connectedUnitsLabel: "CONNECTED UNITS",
     connectedUnits: (count: number) => `${count} connected ${count === 1 ? "unit" : "units"}`,
     changeReview: "CHANGE REVIEW",
@@ -66,7 +74,7 @@ export const en = {
     clickToExplore: " · Click to explore",
     leaf: "Leaf unit",
     publishes: "Publishes",
-    publishedTitle: "Published through its publishers · Open event graph",
+    publishedTitle: "Published through its publishers · Open in Flow",
     cardLabel: (name: string, type: string, summary: string) => `${name} — ${type}. ${summary}`,
     contains: "contains",
     guards: "GUARDS",
@@ -101,14 +109,6 @@ export const en = {
       "Analyze this unit in the context of the application. Identify its responsibilities, dependencies, potential issues, and any relevant architecture or execution concerns.",
     explainRequest:
       "Explain what this unit does, how its execution works, and how it relates to the surrounding architecture.",
-    unit: (name: string, type: string) => `Unit: ${name} (${type})`,
-    summary: (summary: string) => `Summary: ${summary}`,
-    path: (names: string[]) => `Architecture path: ${names.join(" -> ")}`,
-    detail: (detail: string) => `Implementation / detail: ${detail}`,
-    connected: (names: string[]) => `Connected units: ${names.join(", ")}`,
-    source: (path: string, line: number, text: string) => `Source (${path}:${line}):\n${text}`,
-    sent: "Sent to the chat",
-    notSent: "The chat did not take it",
     reviewReason: (status: "ok" | "change" | "new", reason: string) =>
       `${{ ok: "✓", change: "!", new: "+" }[status]} ${reason}`,
     reviewState: { ok: "✓ OK · unchanged", change: "! Change needed", new: "+ Proposed unit" },
@@ -132,13 +132,14 @@ export const en = {
       operation: "Operation",
       model: "Model",
       error: "Error",
+      event: "Event",
+      group: "Group",
       plug: "Plug",
       resource: "Resource",
       unit: "Unit",
       config: "Config",
       capability: "Capability",
     } as Record<string, string>,
-    architecture: "Architecture",
     binding: "Binding",
     bindingDetail: (kind: string) => `${kind} port`,
     binds: (plug: string, port: string) => `${plug} binds ${port}`,
@@ -161,37 +162,115 @@ export const en = {
       plugs: "Plugs",
       other: "Other",
     },
-    /** The layers behind the architecture: what each is called, what labels its roots, and what it shows. */
-    layers: {
-      events: {
-        title: "Events",
-        label: "EVENTS",
-        description: "Explore publishers, listeners, topics and broadcasts.",
+    /** What a group of cards of a kind is called, by the kind of node. */
+    plural: {
+      expose: "Exposures",
+      listener: "Listeners",
+      scheduler: "Schedulers",
+      topic: "Topics",
+      broadcast: "Broadcasts",
+      command: "Commands",
+      query: "Queries",
+      guard: "Guards",
+      hook: "Hooks",
+      publisher: "Publishers",
+      reader: "Readers",
+      writer: "Writers",
+      "unit-of-work": "Units of Work",
+      operation: "Operations",
+      model: "Models",
+      error: "Errors",
+      event: "Events",
+      plug: "Plugs",
+      resource: "Resources",
+      unit: "Units",
+      config: "Configs",
+      capability: "Capabilities",
+      group: "Groups",
+    } as Record<string, string>,
+    /** The categories of the graph: what each is called, what labels its roots, and what it shows. */
+    categories: {
+      container: {
+        title: "Container",
+        label: "CONTAINER",
+        description: "Inspect the application definition, its modules and inputs.",
       },
-      plugs: {
+      application: {
+        title: "Application",
+        label: "APPLICATION",
+        description: "Explore units, ports, plugs and wiring.",
+      },
+      flow: {
+        title: "Flow",
+        label: "FLOW",
+        description: "Explore exposures, commands, queries, listeners, schedulers, publishers and guards.",
+      },
+      behavior: {
+        title: "Behavior",
+        label: "BEHAVIOR",
+        description: "Inspect models, operations, events and errors.",
+      },
+      infrastructure: {
         title: "Infrastructure",
         label: "INFRASTRUCTURE",
-        description: "Inspect resources, implementations and units of work.",
-      },
-      models: {
-        title: "Models",
-        label: "MODELS",
-        description: "Inspect domain models and the units that use them.",
-      },
-      errors: {
-        title: "Errors",
-        label: "TYPED ERRORS",
-        description: "Trace typed errors to their evidenced source.",
-      },
-      composition: {
-        title: "Composition",
-        label: "COMPOSITION",
-        description: "Inspect the selected providers and lifecycle declarations.",
+        description: "Inspect plugs, resources, configuration and hooks.",
       },
     },
+    /** The picker of the kinds of a category. */
+    picker: {
+      category: "Category",
+      categoryTitle: "Switch the category of the graph",
+      label: "Kind",
+      title: "Show one kind of the category",
+      all: "All",
+    },
+    /** What a category is called when one kind of it is shown. */
+    kindLayer: (category: string, kind: string) => `${category} · ${kind}`,
+    /** The operations that no model is declared for. */
+    noModel: "No model",
+    noModelDetail: "Operations that use no model",
+    noOperation: "No operation",
+    noOperationDetail: "Errors that no operation raises",
+    /** The sections of a card, which every card has the same way: a title, and the rows under it. */
+    sections: {
+      publishes: "Publishes",
+      raises: "Raises",
+      model: "Model",
+      expected: "Expected",
+      unexpected: "Unexpected",
+      unclassified: "Unclassified",
+    },
+    /** What links a card to the one below it in a category. */
+    relations: { operation: "operation", publishes: "publishes", raises: "raises" },
     emptyLayer: (description: string) => `${description} This target has none.`,
     openFailed: "The host could not open this source location.",
     openFailedBecause: (reason: string) => `The link did not open: ${reason}`,
+  },
+  /** What the user attaches to the next message, through the menu of a card or of a piece of code. */
+  attachments: {
+    comment: "Comment",
+    explain: "Explain",
+    analyze: "Analyze",
+    unavailable: "The host does not take context from the page.",
+    menuCard: "Card actions",
+    menuCode: "Code actions",
+    commentLabel: "Comment",
+    commentPlaceholder: "Write a comment",
+    add: "Add",
+    badge: (count: number) => `${count} ${count === 1 ? "attachment" : "attachments"}`,
+    listLabel: "Pending attachments",
+    remove: (summary: string) => `Remove ${summary}`,
+    clear: "Clear all",
+    header: (count: number) => `Attachments pending in Studio (${count}), for the next message:`,
+    card: (type: string, name: string, place?: string) => `${type} ${name}${place ? ` (${place})` : ""}`,
+    code: (path: string, line: number, endLine: number) =>
+      `code in ${path}:${line === endLine ? line : `${line}-${endLine}`}`,
+    commentOn: (subject: string, comment: string) => `Comment on ${subject}: ${comment}`,
+    entry: (action: string, subject: string) => `${action} · ${subject}`,
+    asked: (action: string, subject: string, request: string) => `${action} ${subject}\n${request}`,
+    snippet: (code: string) => `\`\`\`\n${code}\n\`\`\``,
+    explainCode: "Explain what this code does and how it relates to the surrounding architecture.",
+    notTold: (reason: string) => `The host did not take the attachments as context: ${reason}`,
   },
   graph: {
     reference: "reference",

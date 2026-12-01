@@ -1,4 +1,5 @@
 import { texts } from "../../texts/index.ts";
+import { defaultCategory } from "../categories.ts";
 import { S } from "./state.js";
 
 // What a card says that it is is what the adapter writes, from the same tokens.
@@ -43,10 +44,13 @@ export function layerName(id) {
   return texts.engine.layer.unitDetails;
 }
 
-export const graphTitles = {
-  architecture: texts.blueprint.architecture,
-  ...Object.fromEntries(Object.entries(texts.blueprint.layers).map(([mode, { title }]) => [mode, title])),
-};
+// What a view is called: the Application is the architecture itself, any other is the layer of the data.
+export const graphTitle = (mode) =>
+  mode === "architecture" ? texts.blueprint.categories.application.title : S.graphLayouts[mode]?.title;
+
+// The category that a view is of, and the kind of it when only that kind is shown.
+export const categoryOfMode = (mode) => (mode === "architecture" ? defaultCategory : S.graphLayouts[mode].category);
+export const kindOfMode = (mode) => (mode === "architecture" ? null : (S.graphLayouts[mode].kind ?? null));
 
 export const isHandler = (d) => d.type === cardType.command || d.type === cardType.query;
 
@@ -62,3 +66,6 @@ export const templateChildren = (id) => S.N[id].children;
 export const graphKey = (mode, id) => "@" + mode + "/" + id;
 
 export const hierarchy = new Map();
+
+// The kind of node that a card of this type is.
+export const kindOfType = (type) => Object.keys(texts.blueprint.kinds).find((kind) => cardType[kind] === type);

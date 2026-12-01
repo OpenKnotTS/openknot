@@ -1,4 +1,6 @@
 import { texts } from "../../texts/index.ts";
+import { nodeLayer } from "./dom.js";
+import { groupedRoots, groupsOf } from "./groups.js";
 import {
   behaviorView,
   implementationFocus,
@@ -9,7 +11,9 @@ import {
 } from "./lenses.js";
 import { V, add } from "./math.js";
 import { cardType, hierarchy, isUow, pathUow, templateChildren, typedError } from "./model.js";
+import { ancestorsOf, occurrenceIn } from "./navigation.js";
 import { marking, reviewStatus, reviewStatusEnabled } from "./review.js";
+import { applyScene } from "./scene.js";
 import { S } from "./state.js";
 
 function register(id, key, parent, root, level) {
@@ -94,11 +98,14 @@ export function build() {
   for (const r of S.rootLayout.nodes) {
     register(r.id, r.id, null, r.id, 0);
   }
+  S.lensRoots = {};
   for (const [mode, lens] of Object.entries(S.graphLayouts)) {
-    for (const r of lens.roots) {
+    S.lensRoots[mode] = groupedRoots(mode, lens);
+    for (const r of S.lensRoots[mode]) {
       registerLens(mode, r, null, r.id, 0, r.p);
     }
   }
+  S.groupsSignature = groupsOf(S.lensRoots);
   for (const o of hierarchy.values()) {
     if (!o.alternate) {
       for (const [a, b, kind] of childEdges(o)) {
@@ -436,4 +443,52 @@ export function worldLayout() {
     }
   }
   return { desired, labels: focus ? [] : S.rootLayout.labels };
+}
+
+// The size of the view says which cards are groups, so a view that changes size may need other groups than it has: the
+// scene is built again then, and keeps the card that is open when that card is still there.
+export function regroup() {
+  const roots = Object.fromEntries(
+    Object.entries(S.graphLayouts).map(([mode, lens]) => [mode, groupedRoots(mode, lens)]),
+  );
+  if (groupsOf(roots) === S.groupsSignature) {
+    return false;
+  }
+  build();
+  // Each card of the way through the view is found again, by the card that it is of, where the view has it now.
+  const mode = S.graphMode;
+  const again = (entry) => {
+    if (!entry.id) {
+      return entry;
+    }
+    if (mode === "architecture") {
+      return hierarchy.has(entry.key) ? entry : null;
+    }
+    const o = hierarchy.get(entry.key) ?? occurrenceIn(mode, entry.id);
+    return o ? { ...entry, id: o.id, key: o.key, anchor: { ...o.home } } : null;
+  };
+  const path = S.history.flatMap((entry) => again(entry) ?? []);
+  // A card that the view has lost leaves the card before it open.
+  const current = again(S.current) ?? path.pop() ?? { id: null, key: null, anchor: V() };
+  // The cards that hold a card of the way are on the way back from it, whether the view has them as groups or not.
+  const known = new Set();
+  S.history = [];
+  for (const entry of [...path, current]) {
+    const open = hierarchy.get(entry.key);
+    for (const above of open?.alternate ? ancestorsOf(open) : []) {
+      if (!known.has(above.key)) {
+        known.add(above.key);
+        S.history.push(above);
+      }
+    }
+    known.add(entry.key);
+    S.history.push(entry);
+  }
+  S.current = S.history.pop();
+  nodeLayer.replaceChildren();
+  S.drawNodes = [];
+  S.drawEdges = [];
+  S.anim = null;
+  applyScene(true);
+  return true;
 }

@@ -1,4 +1,5 @@
 import type { BlueprintData } from "../blueprint-data.ts";
+import type { Attachment } from "../context.ts";
 
 /** What the Blueprint asks of the page that hosts it. */
 type BlueprintHost = {
@@ -6,10 +7,16 @@ type BlueprintHost = {
   openLink(uri: string): void;
   /** Whether the host opens links, which a source location is when it is one. */
   canOpen(): boolean;
-  /** Whether a request can be sent to the chat now. */
-  canSend(): boolean;
-  /** Send the prompt about a card to the chat. */
-  send(id: string, prompt: string): Promise<boolean>;
+  /** What the user attaches to the next message, and tells the host as its context. */
+  attachments: {
+    /** Whether the host takes the context that the page gives. */
+    available(): boolean;
+    list(): Attachment[];
+    onChange(listener: () => void): void;
+    add(attachment: Attachment): Promise<void>;
+    remove(index: number): Promise<void>;
+    clear(): Promise<void>;
+  };
   /** The Changes panel of the navigator is ready to be filled. */
   mountChanges(panel: HTMLElement): void;
   /** The Changes review was opened or closed. */

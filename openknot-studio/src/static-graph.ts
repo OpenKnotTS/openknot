@@ -19,6 +19,7 @@ import {
   symbolAt,
   unwrapExpression,
 } from "./api-symbols.ts";
+import { declaredExpected, errorDefinitions, operationErrors, operationEvents } from "./behavior-relations.ts";
 import { analysisSnapshot, moduleSource as symbolSource } from "./commonjs-snapshot.ts";
 import { checkoutFiles, gitText, inCheckout } from "./git.ts";
 import { nodeName } from "./graph.ts";
@@ -524,6 +525,16 @@ export async function withStaticTargets<T>(
     },
   };
   const workspaceFiles = new Set(files);
+  let indexedErrors: ReturnType<typeof errorDefinitions> | undefined;
+  /** The `error()` definitions of the workspace files, by type, indexed once when the first operation needs them. */
+  const errorIndex = () =>
+    (indexedErrors ??= errorDefinitions(
+      [...workspaceFiles].flatMap((file) => {
+        const project = projectForFile(file);
+        const source = project?.program.getSourceFile(file);
+        return project && source ? [{ source, project }] : [];
+      }),
+    ));
   const mappedDeclarations = new Map<Node, Node | undefined>();
   /** A generated file, with the declarations that the workspace module named by its source map has. */
   const generatedModules = new Map<string, ReturnType<typeof readGeneratedModule>>();
@@ -1632,6 +1643,21 @@ export async function withStaticTargets<T>(
         };
         const seen = new Map<Node, Map<Environment, number>>();
         const owners = new Map<Environment, { fn: Node; parent: Environment; call: Node }>();
+        /** The factory calls that made what is walked in an environment, as the node that it makes says. */
+        const instanceOf = (env: Environment): { instance?: string } => {
+          const context: Instance = [];
+          for (let current: Environment | undefined = env; current;) {
+            const owner = owners.get(current);
+            if (!owner) {
+              break;
+            }
+            context.push([relative(root, owner.call.getSourceFile().fileName), callSite(owner.call)]);
+            current = owner.parent;
+          }
+          return context.length ? { instance: JSON.stringify(context.reverse()) } : {};
+        };
+        /** The node of each composition call, by the environment that it is walked in. */
+        const composed = new Map<Node, Map<Environment, number>>();
         const calls = new Map<Environment, Map<Node, Environment>>();
         let instanceRoot: Environment | undefined;
         let allowNew = true;
@@ -2794,6 +2820,7 @@ export async function withStaticTargets<T>(
                     selectionObservation = node;
                     const beforeGraph = structuredClone(graph);
                     const beforeSeen = new Map([...seen].map(([key, value]) => [key, new Map(value)]));
+                    const beforeComposed = new Map([...composed].map(([key, value]) => [key, new Map(value)]));
                     const beforeInactive = new Set(inactiveSelectionNodes);
                     const beforeUnavailable = new Set(unavailableProviders);
                     const beforeDefaultUow = defaultUowId;
@@ -2847,6 +2874,10 @@ export async function withStaticTargets<T>(
                       seen.clear();
                       for (const [key, value] of beforeSeen) {
                         seen.set(key, value);
+                      }
+                      composed.clear();
+                      for (const [key, value] of beforeComposed) {
+                        composed.set(key, value);
                       }
                       for (const [current, before] of [
                         [inactiveSelectionNodes, beforeInactive],
@@ -3195,18 +3226,9 @@ export async function withStaticTargets<T>(
                     loc.body = declarationBody(node, node.getSourceFile());
                   }
                 }
-                const context: Instance = [];
-                for (let current: Environment | undefined = env; current;) {
-                  const owner = owners.get(current);
-                  if (!owner) {
-                    break;
-                  }
-                  context.push([relative(root, owner.call.getSourceFile().fileName), callSite(owner.call)]);
-                  current = owner.parent;
-                }
                 const entry: GraphNode = {
                   id,
-                  ...(context.length ? { instance: JSON.stringify(context.reverse()) } : {}),
+                  ...instanceOf(env),
                   kind: match.name === "unitOfWork" ? "unit-of-work" : match.name,
                   names: [...(match.named === undefined ? [] : [match.named]), ...(label ? [label] : [])],
                   binding: "unknown",
@@ -3289,6 +3311,12 @@ export async function withStaticTargets<T>(
                 const typedError = match.package === "@openknot-ts/behavior" && match.name === "error";
                 if (typedError && options && isStringLiteral(options)) {
                   declared.push({ section: "type", name: "type", value: options.text, order: 0, suborder: 0 });
+                }
+                if (typedError && isCallExpression(node)) {
+                  const expected = declaredExpected(projectFor(node), node);
+                  if (expected !== undefined) {
+                    entry.expected = expected;
+                  }
                 }
                 if (options && !typedError && !(match.package === "@openknot-ts/flow" && match.name === "writer")) {
                   const properties = objectProperties(options, env);
@@ -3732,6 +3760,38 @@ export async function withStaticTargets<T>(
                       } else if (run) {
                         unknown(run.node);
                       }
+                      const project = projectFor(node);
+                      entry.events = operationEvents(project, node, run?.node);
+                      entry.raises = (
+                        run ? operationErrors(project, run.node, (type) => errorIndex().get(type)?.length ?? 0) : []
+                      ).map((error) => {
+                        // The definition of the error: the one at the place that its type alias leads to, or the only one
+                        // of this type in the workspace. Two of a type say nothing of which this one is.
+                        const candidates = errorIndex().get(error.type) ?? [];
+                        const definition =
+                          candidates.find((candidate) => {
+                            const place = candidate.getSourceFile();
+                            return (
+                              place.fileName === error.source?.file &&
+                              place.getLineAndCharacterOfPosition(candidate.getStart(place)).line + 1 ===
+                                error.source.line
+                            );
+                          }) ?? (error.source === undefined && candidates.length === 1 ? candidates[0] : undefined);
+                        const id =
+                          definition?.initializer &&
+                          walk(definition.initializer, scope(definition, env), definition.name?.getText());
+                        const defined = graph.definitions.find((candidate) => candidate.id === id);
+                        return defined
+                          ? {
+                              ...error,
+                              ...(defined.expected === undefined ? {} : { expected: defined.expected }),
+                              ...(defined.location
+                                ? { source: { file: defined.location.file, line: defined.location.line } }
+                                : {}),
+                              id: defined.id,
+                            }
+                          : error;
+                      });
                     }
                     {
                       for (const item of effective) {
@@ -3768,6 +3828,24 @@ export async function withStaticTargets<T>(
                   }
                 }
                 declared.sort((a, b) => a.order - b.order || a.suborder - b.suborder);
+                {
+                  // What the operation and the exposure relate to, by the nodes that they refer to.
+                  const related = (section: string) =>
+                    declared.flatMap((item) => {
+                      const target = item.section === section && item.id ? nodeOf(item.id) : undefined;
+                      return target ? [{ item, target }] : [];
+                    });
+                  const nodeOf = (target: number) => graph.definitions.find((candidate) => candidate.id === target);
+                  const sourceOfNode = (target: GraphNode) =>
+                    target.location ? { source: { file: target.location.file, line: target.location.line } } : {};
+                  if (match.package === "@openknot-ts/behavior" && match.name === "operation") {
+                    entry.models = related("models").map(({ item, target }) => ({
+                      name: item.name,
+                      id: target.id,
+                      ...sourceOfNode(target),
+                    }));
+                  }
+                }
                 {
                   const sections: NonNullable<GraphNode["sections"]> = [];
                   entry.sections = sections;
@@ -3809,6 +3887,8 @@ export async function withStaticTargets<T>(
             return [];
           }
           const ids: number[] = [];
+          // What the composition groups: its members, and the compositions that are among them.
+          const grouped: number[] = [];
           const names = new Set<string>();
           for (const item of [...members].reverse()) {
             if (isSpreadAssignment(item.node)) {
@@ -3842,9 +3922,44 @@ export async function withStaticTargets<T>(
               unknown(item.node);
             } else if (id !== undefined) {
               ids.push(id);
+              grouped.push(id);
+            } else {
+              const inner = compositionCall(value.node, value.env);
+              const innerId = inner && composed.get(inner.call)?.get(inner.env);
+              if (innerId !== undefined) {
+                grouped.push(innerId);
+              }
             }
           }
+          compositionNode(call, env, grouped);
           return ids;
+        };
+        /** A composition is a node of its own, which groups the nodes of its members and is not otherwise a part of the graph. */
+        const compositionNode = (call: Node, env: Environment, members: number[]): void => {
+          const api = composedApi(call);
+          if (!api || !allowNew || composed.get(call)?.has(env)) {
+            return;
+          }
+          const id = graph.definitions.length + 1;
+          const instances = composed.get(call) ?? new Map<Environment, number>();
+          instances.set(env, id);
+          composed.set(call, instances);
+          const variable = call.parent && isVariableDeclaration(call.parent) ? call.parent.name : undefined;
+          graph.definitions.push({
+            id,
+            ...instanceOf(env),
+            kind: "composition",
+            composition: api.name,
+            names: variable && isIdentifier(variable) ? [variable.text] : [],
+            binding: "unknown",
+            lifetime: "unknown",
+            dependencies: [],
+            references: [],
+            decorations: [],
+            // In the order of the source, and once each, whatever the names that a member has.
+            members: [...new Set([...members].reverse())],
+            location: location(variable ?? call, true, false, call),
+          });
         };
         const collectListedProviders = (input: Node, env: Environment, visited = new Set<Node>()): void => {
           const value = unwrap(input);
@@ -5112,7 +5227,37 @@ export async function withStaticTargets<T>(
                 }
               }
             }
+            // A composition is as active as its members: it is kept when one of them is, and then so is one that it is in.
+            for (let grew = true; grew;) {
+              grew = false;
+              for (const entry of graph.definitions) {
+                if (
+                  entry.kind === "composition" &&
+                  !reachable.has(entry.id) &&
+                  entry.members?.some((id) => reachable.has(id))
+                ) {
+                  reachable.add(entry.id);
+                  grew = true;
+                }
+              }
+            }
             graph.definitions = graph.definitions.filter((entry) => reachable.has(entry.id));
+          }
+          // A composition holds the members that the graph has, and is none when it has none.
+          for (let changed = true; changed;) {
+            changed = false;
+            const present = new Set(graph.definitions.map(({ id }) => id));
+            for (const entry of graph.definitions) {
+              if (entry.kind === "composition" && entry.members?.some((id) => !present.has(id))) {
+                entry.members = entry.members.filter((id) => present.has(id));
+                changed = true;
+              }
+            }
+            const kept = graph.definitions.filter((entry) => entry.kind !== "composition" || entry.members?.length);
+            if (kept.length !== graph.definitions.length) {
+              graph.definitions = kept;
+              changed = true;
+            }
           }
           const active = new Set(graph.definitions.map(({ id }) => id));
           const inputs = new Set(graph.inputs);

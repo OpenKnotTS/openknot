@@ -1,9 +1,11 @@
+import { mountAttachments } from "./attachments.js";
 import { full, mountControls } from "./controls.js";
 import { labelLayer, nodeLayer } from "./dom.js";
+import { mountGroupPanel } from "./group-panel.js";
 import { build } from "./layout.js";
 import { V } from "./math.js";
 import { mountMenu } from "./menu.js";
-import { architectureKey, select } from "./navigation.js";
+import { architectureKey, occurrenceIn, openOccurrence, select, syncCategory } from "./navigation.js";
 import { renderNavigator } from "./navigator.js";
 import { changeButton, clearReview, mountReview, showReview } from "./review.js";
 import { applyScene, readColors, requestDraw } from "./scene.js";
@@ -16,6 +18,8 @@ export function mountBlueprint(host) {
   S.host = host;
   mountSource();
   mountMenu();
+  mountGroupPanel();
+  mountAttachments();
   mountReview();
   mountControls();
   function load(data, keep) {
@@ -27,6 +31,7 @@ export function mountBlueprint(host) {
       publications: S.publications,
       rootLayout: S.rootLayout,
       graphLayouts: S.graphLayouts,
+      pickers: S.pickers,
       references: S.references,
       uowByPath: S.uowByPath,
       navGroups: S.navGroups,
@@ -34,10 +39,11 @@ export function mountBlueprint(host) {
     } = data);
     S.current = { id: null, key: null, anchor: V() };
     S.history = [];
-    S.graphMode = "architecture";
+    // The category that is shown, and its kind, stay while the graph is read again, unless the new graph has no such view.
+    S.graphMode = S.graphLayouts[S.graphMode] ? S.graphMode : "architecture";
     S.savedArchitecture = null;
-    document.body.classList.remove("alternate-graph");
-    document.getElementById("graph-view").value = "architecture";
+    document.body.classList.toggle("alternate-graph", S.graphMode !== "architecture");
+    syncCategory();
     nodeLayer.replaceChildren();
     labelLayer.replaceChildren();
     S.drawNodes = [];
@@ -46,8 +52,14 @@ export function mountBlueprint(host) {
     clearReview();
     build();
     renderNavigator();
+    // The card that was open is open again in the view that is shown, when the view still has it: another view is not
+    // where the user was.
+    const kept = keep && (S.graphMode === "architecture" ? null : occurrenceIn(S.graphMode, keep));
+    if (kept) {
+      openOccurrence(kept);
+    }
     applyScene(true);
-    const key = keep && architectureKey(keep);
+    const key = keep && S.graphMode === "architecture" && architectureKey(keep);
     if (key) {
       select(key);
     }

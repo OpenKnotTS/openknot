@@ -11,6 +11,43 @@ export const sourcePanel = document.getElementById("source-preview");
 
 const sourceCode = document.getElementById("source-code");
 
+export const sourceCodeView = sourceCode;
+
+// The lines of the declaration that the user has selected in the preview, and what they say; nothing when the selection
+// is not in the lines of the declaration.
+export function selectedCode() {
+  const selection = getSelection();
+  if (!selection || selection.isCollapsed || !selection.rangeCount) {
+    return null;
+  }
+  const range = selection.getRangeAt(0);
+  if (!sourceCode.contains(range.commonAncestorContainer)) {
+    return null;
+  }
+  const rowOf = (node) => (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest(".source-line");
+  const first = rowOf(range.startContainer);
+  let last = rowOf(range.endContainer);
+  // A selection that ends at the start of a line does not take that line.
+  if (last && last !== first) {
+    const taken = document.createRange();
+    taken.selectNodeContents(last);
+    taken.setEnd(range.endContainer, range.endOffset);
+    if (taken.toString() === "") {
+      last = last.previousElementSibling;
+    }
+  }
+  if (!first?.dataset.line || !last?.dataset.line) {
+    return null;
+  }
+  return {
+    kind: "code",
+    path: sourceCode.dataset.path,
+    line: Number(first.dataset.line),
+    endLine: Number(last.dataset.line),
+    text: selection.toString(),
+  };
+}
+
 const sourceFilename = document.getElementById("source-filename");
 
 const sourceDiffFiles = document.getElementById("source-diff-files");
@@ -95,10 +132,12 @@ const fileLines = (text) => text.replace(/\n$/, "").split("\n");
 function paintSource(file) {
   sourceCode.replaceChildren();
   sourceCode.style.counterReset = "source-line " + (file.line - 1);
+  sourceCode.dataset.path = file.path;
   const frag = document.createDocumentFragment();
-  for (const line of fileLines(file.text)) {
+  for (const [index, line] of fileLines(file.text).entries()) {
     const row = document.createElement("span");
     row.className = "source-line";
+    row.dataset.line = String(file.line + index);
     const body = document.createElement("span");
     body.className = "source-line-text";
     paintSyntax(body, line);
@@ -111,6 +150,7 @@ function paintSource(file) {
 function paintSourceDiff(file) {
   sourceCode.replaceChildren();
   sourceCode.style.counterReset = "";
+  delete sourceCode.dataset.path;
   const frag = document.createDocumentFragment();
   for (const r of file.rows) {
     const row = document.createElement("span");

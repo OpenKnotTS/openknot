@@ -165,3 +165,102 @@
   color: var(--faint);
   margin-left: 5px;
 }
+
+/*
+ * The members of a group that is open: cards of the normal size, each with its own height, on a panel that has no box of
+ * its own, and that scroll. The card of the group is not drawn while it is open: its panel is where it is.
+ */
+.group-panel {
+  position: absolute;
+  left: 50%;
+  bottom: 84px;
+  transform: translateX(-50%);
+  width: min(960px, calc(100% - 50px));
+  max-height: 40%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+  z-index: 40;
+}
+.group-panel[hidden] {
+  display: none;
+}
+body.group-open .node.selected {
+  visibility: hidden;
+  pointer-events: none;
+}
+.group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  pointer-events: auto;
+}
+.group-members {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 224px);
+  grid-auto-rows: max-content;
+  align-content: start;
+  justify-content: center;
+  gap: 10px;
+  overflow-y: auto;
+  min-height: 0;
+  scrollbar-width: thin;
+  pointer-events: auto;
+}
+/* A card fades in as it comes into the scroll area, at either edge, and out as it leaves it: by where it is in the area. */
+@keyframes member-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes member-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+.group-members .member {
+  width: 224px;
+  min-height: 91px;
+  box-sizing: border-box;
+  padding: 11px 12px 10px;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: color-mix(in srgb, var(--card-panel, var(--panel)) 94%, transparent);
+  border: 1px solid var(--node-line);
+  border-radius: 7px;
+  box-shadow: 0 6px 23px var(--shadow);
+  cursor: pointer;
+  animation:
+    member-in linear backwards,
+    member-out linear forwards;
+  animation-timeline: view(), view();
+  animation-range:
+    entry 0% entry 100%,
+    exit 0% exit 100%;
+}
+.group-members .member:hover,
+.group-members .member:focus-visible {
+  background: var(--card-hover, var(--hover));
+  border-color: var(--accent);
+  outline: none;
+}
+.group-members .member .node-type {
+  display: flex;
+}
+.group-members .member .node-body {
+  display: flex;
+}
+.group-members .member .node-name,
+.group-members .member .node-detail {
+  display: block;
+}

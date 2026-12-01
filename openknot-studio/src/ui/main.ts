@@ -8,6 +8,7 @@ import { blueprintData, proposedGraph } from "./blueprint-data.ts";
 import type { BlueprintData } from "./blueprint-data.ts";
 import { mountBlueprint } from "./blueprint/index.js";
 import { changesView } from "./changes.ts";
+import { contextView } from "./context.ts";
 import { settingsView } from "./settings.ts";
 import { App } from "@modelcontextprotocol/ext-apps";
 import type { CallToolResult, ContentBlock } from "@modelcontextprotocol/sdk/types.js";
@@ -134,15 +135,8 @@ function otherMode() {
   return context?.availableDisplayModes?.includes(other) ? other : undefined;
 }
 
-/** The prompt about a card goes to the conversation with a link to the declaration it is about. */
-async function send(id: string, prompt: string) {
-  const card = cards[id];
-  if (!fresh || !card?.source) {
-    report(texts.studio.noLocation, true);
-    return false;
-  }
-  return post(compose({ name: card.name, uri: card.source.uri }, prompt));
-}
+/** What the user attaches to the next message is the context that the host has of the page. */
+const context = contextView(app, report);
 
 /** The card that a declaration is in the shown graph. */
 const cardOf = (identity: string) => {
@@ -176,6 +170,7 @@ const changes = changesView(app, {
   canPost: () => takes(compose(selectedSource(), "")),
   compose: (note) => compose(selectedSource(), note),
   post,
+  tell: (selection) => context.select(selection),
   refreshGraph: update,
 });
 const blueprint = mountBlueprint({
@@ -187,8 +182,7 @@ const blueprint = mountBlueprint({
   },
   openLink: (uri) => void open(uri),
   canOpen: () => !!app.getHostCapabilities()?.openLinks,
-  canSend: () => fresh && !sending && takes(compose(selectedSource(), "")),
-  send,
+  attachments: context,
   mountChanges: changes.mount,
   reviewing: changes.open,
 });

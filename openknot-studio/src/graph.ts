@@ -1,6 +1,18 @@
 import { texts } from "./texts/index.ts";
 
 type Dependency = { name: string; id?: number; optional: boolean };
+/** Where a declaration is: its file and line, and its column. */
+export type Source = { file: string; line: number; column?: number };
+/** An event that an operation declares that it publishes: the `type` that it has, where its type is declared. */
+export type EventRelation = { type: string; source?: Source };
+/**
+ * An error that an operation can fail with, as the type of its `run` says: the `type` of the error, whether the
+ * `error()` call that defines it declares it `expected` (absent when the definition is not found), the node of it when
+ * the graph has one, and where it is defined.
+ */
+export type ErrorRelation = { type: string; expected?: boolean; id?: number; source?: Source };
+/** A model that an operation uses, by the model declaration that its `run` refers to. */
+export type ModelRelation = { name: string; id?: number; source?: Source };
 export type GraphNode = {
   id: number;
   kind: string;
@@ -13,6 +25,18 @@ export type GraphNode = {
   dependencies: Dependency[];
   references: number[];
   decorations: { dependencies: Dependency[] }[];
+  /** Whether the `error()` call that defines an error node declares it expected, as `{ expected: true }`. */
+  expected?: boolean;
+  /** What an operation publishes: the events of its declared contract, none when it declares none. */
+  events?: EventRelation[];
+  /** A composition, which groups the nodes of its `members`: the API that it is of (`expose`, `writer`, `reader`, `operation`). */
+  composition?: string;
+  /** The nodes that a composition groups, which are what they are without it. */
+  members?: number[];
+  /** What an operation can fail with: the errors of the return type of its `run`, none when it cannot. */
+  raises?: ErrorRelation[];
+  /** The models that an operation refers to in its `run`, none when it refers to none. */
+  models?: ModelRelation[];
   /** An entry that is declared in source (a guard of an exposure) also says where. */
   sections?: {
     name: string;

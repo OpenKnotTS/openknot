@@ -6,12 +6,7 @@ import { productName } from "./product.ts";
 import { readSettings, writeSettings } from "./settings-file.ts";
 import { settingsChangeSchema, settingsSchema } from "./settings.ts";
 import { texts } from "./texts/index.ts";
-import {
-  getUiCapability,
-  registerAppResource,
-  registerAppTool,
-  RESOURCE_MIME_TYPE,
-} from "@modelcontextprotocol/ext-apps/server";
+import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { readFile } from "node:fs/promises";
@@ -55,7 +50,12 @@ registerAppResource(server, productName, resourceUri, {}, () => ({
 }));
 
 const dryRun = new DryRun(process.cwd());
-/** What the conversation of the host may call as well, and what only the page may: the user's approvals are the page's. */
+/**
+ * What the conversation of the host may call as well, and what only the page may: the user's approvals are the page's.
+ * Every client is told of both, each with the visibility that says who may call it, as MCP Apps say. A host takes from the
+ * model the tools that are for the app only and calls them for the page, so no client has to declare an extension for the
+ * page to be able to: a host that lists no tool of the page cannot call one for it.
+ */
 const shared = { ui: { visibility: ["model", "app"] } };
 const pageOnly = { ui: { visibility: ["app"] } };
 
@@ -84,7 +84,7 @@ server.registerTool(
   },
 );
 
-const approveTool = server.registerTool(
+server.registerTool(
   "blueprint_approve_architecture",
   {
     title: texts.server.approveTitle,
@@ -150,7 +150,7 @@ server.registerTool(
   },
 );
 
-const applyTool = server.registerTool(
+server.registerTool(
   "blueprint_apply",
   {
     title: texts.server.applyTitle,
@@ -169,7 +169,7 @@ const applyTool = server.registerTool(
 );
 
 const settingsText = (settings: unknown) => ({ type: "text" as const, text: JSON.stringify(settings, null, 2) });
-const settingsGet = server.registerTool(
+server.registerTool(
   "studio_settings_get",
   {
     title: texts.server.settingsGetTitle,
@@ -184,7 +184,7 @@ const settingsGet = server.registerTool(
     return { content: [settingsText(settings)], structuredContent: settings };
   },
 );
-const settingsSet = server.registerTool(
+server.registerTool(
   "studio_settings_set",
   {
     title: texts.server.settingsSetTitle,
@@ -198,20 +198,5 @@ const settingsSet = server.registerTool(
     return { content: [settingsText(settings)], structuredContent: settings };
   },
 );
-
-// The approvals and the settings are the page's: the tools for them are not listed, and cannot be called, until the client that
-// connected has said that it shows pages (MCP Apps), which it does when it initializes.
-const pageTools = [approveTool, applyTool, settingsGet, settingsSet];
-for (const tool of pageTools) {
-  tool.disable();
-}
-server.server.oninitialized = () => {
-  const extensions = server.server.getClientCapabilities()?.extensions;
-  if (getUiCapability(extensions ? { extensions } : {})?.mimeTypes?.includes(RESOURCE_MIME_TYPE)) {
-    for (const tool of pageTools) {
-      tool.enable();
-    }
-  }
-};
 
 await server.connect(new StdioServerTransport());

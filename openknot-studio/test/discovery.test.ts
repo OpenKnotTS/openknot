@@ -375,7 +375,15 @@ export const run = standalone(operation({}));`,
     ["one", "two"],
   );
   const behavior = await pick(root, "static:behavior:", "operations.ts");
-  assert.deepEqual(behavior.graph.definitions.flatMap((node) => node.names).sort(), ["first", "second"]);
+  // The composition is a node of its own, next to the operations that it groups.
+  assert.deepEqual(behavior.graph.definitions.flatMap((node) => node.names).sort(), ["actions", "first", "second"]);
+  assert.deepEqual(
+    behavior.graph.definitions
+      .filter((node) => node.kind === "operation")
+      .flatMap((node) => node.names)
+      .sort(),
+    ["first", "second"],
+  );
   const direct = await pick(root, "static:behavior:", "script.ts");
   assert.equal(direct.graph.definitions.filter((node) => node.kind === "operation").length, 1);
 });

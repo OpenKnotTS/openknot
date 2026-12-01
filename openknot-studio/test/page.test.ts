@@ -10,13 +10,14 @@ test("the page template is the Blueprint, with the picker and Refresh of the hos
     ),
   );
   const template = [shell, ...partials].join("\n");
-  const views = [...template.matchAll(/<option value="([a-z]+)">([A-Za-z]+)<\/option>/g)].map(([, , name]) => name);
 
-  assert.deepEqual(views.slice(0, 6), ["Architecture", "Events", "Infrastructure", "Models", "Errors", "Composition"]);
+  // The categories and the kinds of a category are filled in by the page, from its texts, so the template has no option of them.
+  assert.doesNotMatch(template, /<select id="(graph-view|kind-picker)"[^>]*>\s*<option/);
   for (const id of [
     "application",
     "refresh",
     "graph-view",
+    "kind-picker",
     "change-toggle",
     "back",
     "overview",

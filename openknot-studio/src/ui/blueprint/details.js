@@ -1,10 +1,11 @@
 import { texts } from "../../texts/index.ts";
 import { ctx, stage } from "./dom.js";
+import { syncGroupPanel } from "./group-panel.js";
 import { arrow } from "./html.js";
 import { roleExposure, scopeOffset } from "./layout.js";
 import { behaviorView, implementationFocus, lensVisibleKeys, pairedExposure, sideBindings } from "./lenses.js";
 import { V, add, clamp } from "./math.js";
-import { cardType, directUnits, graphTitles, hierarchy, isUow, layerName, pathUow } from "./model.js";
+import { cardType, directUnits, graphTitle, hierarchy, isUow, layerName, pathUow } from "./model.js";
 import { architectureKey, goHistory, openInArchitecture, resetOverview } from "./navigation.js";
 import { colors } from "./scene.js";
 import { sourcePanel, sourcePreviewPayload } from "./source.js";
@@ -201,23 +202,18 @@ function sourceReservation() {
   return previewOpen() ? previewCameraFit().reserve : 0;
 }
 
-function lensFit() {
-  const lens = S.graphLayouts[S.graphMode],
-    keys = lensVisibleKeys(),
-    active = [...keys].map((k) => S.sceneNodes.get(k)).filter(Boolean);
-  const pts = active.map((o) => ({ p: o.end, w: isUow(o.id) ? 2.85 : 2.6, h: isUow(o.id) ? 1.72 : 1.12 }));
-  if (!pts.length) {
-    return { target: V(0, 0.25, lens.z), distance: S.baseDist };
-  }
+// What the camera frames more than the cards that it frames: the distance that it keeps from them, at the least.
+export const FRAME_MARGIN = 1.3;
+
+// The target and the distance that frame boxes of cards, which lie on the plane at depth z or behind it, in the room
+// that the HUD leaves, less `reserve` of its width.
+export function frameBoxes(pts, z, reserve) {
   const minX = Math.min(...pts.map((q) => q.p.x - q.w)),
     maxX = Math.max(...pts.map((q) => q.p.x + q.w));
   const minY = Math.min(...pts.map((q) => q.p.y - q.h)),
     maxY = Math.max(...pts.map((q) => q.p.y + q.h + 1.45));
-  const focus = hierarchy.get(S.current.key),
-    z = focus?.alternate ? S.sceneNodes.get(focus.key).end.z : lens.z;
   const target = V((minX + maxX) / 2, (minY + maxY) / 2 + 0.4, z);
-  const code = sourceReservation();
-  const halfW = Math.max(65, (S.W - 76 - code) / 2),
+  const halfW = Math.max(65, (S.W - 76 - reserve) / 2),
     halfH = Math.max(65, (S.H - 200) / 2);
   let d = 16.5;
   for (const q of pts) {
@@ -228,10 +224,31 @@ function lensFit() {
       p.z - z + (S.focal * (Math.abs(p.y - target.y) + q.h + 0.9)) / halfH,
     );
   }
+  return { target, distance: d };
+}
+
+// The box that a card takes in the view of a layer.
+export const lensBox = (p, id) => ({ p, w: isUow(id) ? 2.85 : 2.6, h: isUow(id) ? 1.72 : 1.12 });
+
+function lensFit() {
+  const lens = S.graphLayouts[S.graphMode],
+    keys = lensVisibleKeys(),
+    active = [...keys].map((k) => S.sceneNodes.get(k)).filter(Boolean);
+  if (!active.length) {
+    return { target: V(0, 0.25, lens.z), distance: S.baseDist };
+  }
+  const focus = hierarchy.get(S.current.key),
+    z = focus?.alternate ? S.sceneNodes.get(focus.key).end.z : lens.z;
+  const framed = frameBoxes(
+    active.map((o) => lensBox(o.end, o.id)),
+    z,
+    sourceReservation(),
+  );
+  let d = framed.distance;
   if (!S.current.id) {
     d = Math.max(d, S.baseDist * 0.85);
   }
-  return { target, distance: d + 1.3 };
+  return { target: framed.target, distance: d + FRAME_MARGIN };
 }
 
 function overviewBox() {
@@ -413,18 +430,22 @@ export function updateHUD() {
     .getElementById("leaf-info")
     .classList.toggle(
       "visible",
-      !!d && !hierarchy.get(S.current.key)?.children.length && !S.bindingByUnit[S.current.id],
+      !!d &&
+        !hierarchy.get(S.current.key)?.children.length &&
+        !hierarchy.get(S.current.key)?.members?.length &&
+        !S.bindingByUnit[S.current.id],
     );
   document.getElementById("announce").textContent = d
     ? `${d.name}, ${texts.engine.connectedUnits(d.children.length + (S.bindingByUnit[S.current.id] ? 1 : 0))}`
     : texts.engine.overview;
+  syncGroupPanel();
   const jump = document.getElementById("open-architecture");
   jump.hidden = true;
   if (S.graphMode !== "architecture") {
     const lens = S.graphLayouts[S.graphMode],
       focus = hierarchy.get(S.current.key);
     cr.replaceChildren();
-    crumb(graphTitles[S.graphMode], S.current.id ? resetOverview : null);
+    crumb(graphTitle(S.graphMode), S.current.id ? resetOverview : null);
     if (d) {
       S.history
         .filter((x) => x.id)

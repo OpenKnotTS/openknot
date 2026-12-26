@@ -36,5 +36,9 @@ plans/
 plan/
 workflow.md
 
+# Keep the project roadmap
+!/ROADMAP.md
+
 # Keep the library's root CI and publishing workflows
 !/.github/workflows/
+.prompts

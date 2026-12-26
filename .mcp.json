@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "openknot-studio": {
+      "command": "node",
+      "args": ["openknot-studio/src/server.ts"]
+    }
+  }
+}

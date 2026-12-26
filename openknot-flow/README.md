@@ -115,7 +115,6 @@ const onRoleChanged = listener<RoleEvent>()({
 
 const expireInvitations = scheduler({
   schedule: { every: { minutes: 5 } },
-  overlap: "skip",
   requirements: { expireInvitationsCommand },
   run: (_input, ctx) => ctx.expireInvitationsCommand({ asOf: ctx.trigger.scheduledAt }),
 });
@@ -141,7 +140,7 @@ const invitationsTimer = plug({
 
 - Listener triggers carry optional `messageId` and one-based `attempt`; scheduler triggers carry `scheduledAt` (`Timestamp`, epoch milliseconds). Listeners and schedulers take no guards.
 - A schedule is an interval (`{ every: { milliseconds?, seconds?, minutes?, hours?, days? } }`) or `{ cron, timeZone }`; the driver implements it. No timer, cron engine or broker is bundled.
-- `overlap: "skip"` (default) answers a tick that arrives while the previous one runs in this instance with `{ status: "skipped", reason: "overlap" }`; `"allow"` admits concurrent ticks. It is not a distributed lock.
+- Flow does not limit concurrent ticks; the driver decides whether a tick may start while another runs.
 - `bind()` receives `port`, `invoke`, its requirements and a source-lifetime `signal`, and returns `{ release() }`. Sources start after shared resources and before startup tasks, and stop after hosts during shutdown, draining what they admitted.
 
 ### Invokers

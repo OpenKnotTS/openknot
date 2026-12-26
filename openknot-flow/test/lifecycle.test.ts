@@ -255,13 +255,12 @@ test("native work an execution starts keeps none of its receipts once its Unit o
   }
 });
 
-test("stopping during a scheduler tick drains it, skips an overlapping tick and keeps nothing of either", async () => {
+test("stopping during a scheduler tick drains it and keeps nothing of it", async () => {
   const started = Promise.withResolvers<void>();
   const gate = Promise.withResolvers<void>();
   const kept: WeakRef<object>[] = [];
   const tick = scheduler({
     schedule: { every: { minutes: 1 } },
-    overlap: "skip",
     async run(_input, ctx) {
       kept.push(new WeakRef(ctx));
       started.resolve();
@@ -282,7 +281,6 @@ test("stopping during a scheduler tick drains it, skips an overlapping tick and 
   });
   const running = fire!({ trigger: { scheduledAt: Date.now() } });
   await started.promise;
-  assert.deepEqual(await fire!({ trigger: { scheduledAt: Date.now() } }), { status: "skipped", reason: "overlap" });
   let stopped = false;
   const stopping = app.stop().then(() => {
     stopped = true;

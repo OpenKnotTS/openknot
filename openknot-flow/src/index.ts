@@ -22,7 +22,6 @@ export type {
   ListenerFactory,
   ListenerRequest,
   ListenerTrigger,
-  Overlap,
   RequirementResults,
   Requirements,
   ResolvedRequirement,
@@ -31,7 +30,6 @@ export type {
   Scheduler,
   SchedulerRequest,
   SchedulerTrigger,
-  SkippedInvocation,
   Timestamp,
 } from "./definitions.ts";
 export {

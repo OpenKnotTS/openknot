@@ -25,7 +25,6 @@ test("definitions snapshot schedules and requirements and validate their boundar
   const port = scheduler({ schedule: { every }, requirements: {}, run: () => success() });
   every.minutes = 10;
   assert.deepEqual(port.schedule, { every: { minutes: 5 } });
-  assert.equal(port.overlap, "skip");
   assert.equal(intervalMilliseconds({ hours: 1, minutes: 30 }), 5_400_000);
   assert.ok(Object.isFrozen(port));
   assert.throws(() => intervalMilliseconds({ seconds: 0 }), /Invalid interval/);
@@ -104,82 +103,6 @@ test("listeners resolve fresh scoped dependencies, preserve metadata and release
   assert.equal(sourceSignal?.aborted, true);
   await assert.rejects(invoke({ input: "late" }), InputUnavailableError.is);
   assert.equal(nextId, 2);
-});
-
-test("scheduler skip is shared across adapters for the same port and does not acquire another scope", async () => {
-  const entered = deferred();
-  const finish = deferred();
-  let resolutions = 0;
-  const dependency = unit({ factory: () => ++resolutions, lifetime: "scoped" });
-  const scheduledAt = Date.parse("2026-01-01T00:00:00Z");
-  const port = scheduler({
-    schedule: { every: { seconds: 5 } },
-    requirements: { dependency },
-    run: async (_input, ctx) => {
-      assert.equal(ctx.trigger.scheduledAt, scheduledAt);
-      entered.resolve();
-      await finish.promise;
-      return success(ctx.dependency);
-    },
-  });
-  const calls: InputInvoker<typeof port>[] = [];
-  const first = plug({
-    port,
-    requirements: {},
-    bind: ({ invoke }) => {
-      calls.push(invoke);
-      return { release() {} };
-    },
-  });
-  const second = plug({
-    port,
-    requirements: {},
-    bind: ({ invoke }) => {
-      calls.push(invoke);
-      return { release() {} };
-    },
-  });
-  const app = await runApplication(defineApplication({ modules: [composeModule({ providers: { first, second } })] }));
-  const call = calls[0];
-  const other = calls[1];
-  assert.ok(call && other);
-  const running = call({ trigger: { scheduledAt } });
-  await entered.promise;
-  assert.deepEqual(await other({ trigger: { scheduledAt } }), { status: "skipped", reason: "overlap" });
-  assert.equal(resolutions, 1);
-  finish.resolve();
-  assert.equal(await running, 1);
-  await app.stop();
-});
-
-test("overlap allow admits concurrent scheduler invocations", async () => {
-  const entered = deferred();
-  const finish = deferred();
-  let running = 0;
-  const port = scheduler({
-    schedule: { cron: "0 8 * * *", timeZone: "Europe/Athens" },
-    overlap: "allow",
-    requirements: {},
-    run: async () => {
-      running++;
-      if (running === 2) {
-        entered.resolve();
-      }
-      await finish.promise;
-      return success();
-    },
-  });
-  const configuration = defineApplication({ modules: [composeModule({ providers: { port } })] });
-  const app = await runApplication(configuration);
-  const other = await runApplication(configuration);
-  const request = { trigger: { scheduledAt: Date.now() } };
-  const first = app.resolve(port)(request);
-  const second = app.resolve(port)(request);
-  await entered.promise;
-  finish.resolve();
-  await Promise.all([first, second, other.resolve(port)(request)]);
-  await Promise.all([app.stop(), other.stop()]);
-  assert.equal(running, 3);
 });
 
 test("expected failures retain identity; throws, invalid outcomes and invalid metadata become technical failures", async () => {
@@ -556,35 +479,6 @@ test("invalid scheduler timestamps do not execute business behavior and malforme
 // Retain a public request annotation as a regression check for declaration output.
 const typedRequest: ListenerRequest<number> = { input: 1 };
 void typedRequest;
-
-test("default overlap gates are isolated between application instances", async () => {
-  const entered = deferred();
-  const finish = deferred();
-  let executions = 0;
-  const port = scheduler({
-    schedule: { every: { seconds: 1 } },
-    requirements: {},
-    run: async () => {
-      executions++;
-      if (executions === 2) {
-        entered.resolve();
-      }
-      await finish.promise;
-      return success();
-    },
-  });
-  const configuration = defineApplication({ modules: [composeModule({ providers: { port } })] });
-  const first = await runApplication(configuration);
-  const second = await runApplication(configuration);
-  const request = { trigger: { scheduledAt: Date.now() } };
-  const work = [first.resolve(port)(request), second.resolve(port)(request)];
-  await entered.promise;
-  assert.equal(executions, 2);
-  assert.deepEqual(await first.resolve(port)(request), { status: "skipped", reason: "overlap" });
-  finish.resolve();
-  await Promise.all(work);
-  await Promise.all([first.stop(), second.stop()]);
-});
 
 test("behavior operations and readers resolve through the same execution scope", async () => {
   const findRole = reader<(id: string) => Promise<string>>();

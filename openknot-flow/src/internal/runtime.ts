@@ -4,7 +4,6 @@ import type {
   ListenerTrigger,
   ListenerRequest,
   SchedulerRequest,
-  SkippedInvocation,
 } from "../definitions.ts";
 import { InputRun } from "../definitions.ts";
 import { InputCancelledError, InputUnavailableError } from "../errors.ts";
@@ -55,7 +54,7 @@ export interface InputHost {
 
 type InputRequest = ListenerRequest<unknown> | SchedulerRequest | ExposureRequest<unknown>;
 
-/** Resolves with the execution's value, or a skipped scheduler tick, and rejects with its classified failure. */
+/** Resolves with the execution's value and rejects with its classified failure. */
 export type RuntimeInvoke = ((request: InputRequest) => Promise<unknown>) & {
   readonly tracing?: Tracing | undefined;
 };
@@ -100,15 +99,11 @@ export function createInputInvoker(port: InputPortDefinition, host: InputHost): 
   // Startup validation has checked these references; their entries and the port's guards are fixed per port.
   const requirements = Object.entries(port.requirements);
   const admit = isExposure(port) ? guardAdmission(port.guards) : undefined;
-  const skipsOverlap = port.kind === "scheduler" && "overlap" in port && port.overlap === "skip";
   const ports = portKeys(port.requirements);
   const operation = { kind: port.kind, reference: port };
 
-  let active = 0;
-
-  const execute = async (request: InputRequest): Promise<Outcome<unknown, Error> | SkippedInvocation> => {
+  const execute = async (request: InputRequest): Promise<Outcome<unknown, Error>> => {
     let lifetime: ExecutionLifetime | undefined;
-    let admitted = false;
     let observed = false;
     let signal: AbortSignal | undefined;
     try {
@@ -129,13 +124,6 @@ export function createInputInvoker(port: InputPortDefinition, host: InputHost): 
           if (signal.aborted) {
             return failure(InputCancelledError(signal.reason));
           }
-
-          if (skipsOverlap && active > 0) {
-            return Object.freeze({ status: "skipped" as const, reason: "overlap" as const });
-          }
-
-          active++;
-          admitted = true;
 
           // What the port's kind reads from a request: a scheduler's tick, a listener's delivery, and the input.
 
@@ -242,15 +230,11 @@ export function createInputInvoker(port: InputPortDefinition, host: InputHost): 
         (error) => executionError(error, signal),
       );
       // A request refused before its execution ran has no record or span of its own.
-      if (!observed && "isError" in result && result.isError) {
+      if (!observed && result.isError) {
         refuseInput(host, operation, result.error);
       }
       return result;
     } finally {
-      if (admitted) {
-        active--;
-      }
-
       lifetime?.end();
     }
   };
@@ -267,8 +251,7 @@ export function createInputInvoker(port: InputPortDefinition, host: InputHost): 
   };
 
   // The execution stays an Outcome inside Flow; the plug that invokes it receives a value or an exception.
-  const invoke = (request: InputRequest): Promise<unknown> =>
-    handled(execute(request).then((result) => ("isError" in result ? requireSuccess(result) : result)));
+  const invoke = (request: InputRequest): Promise<unknown> => handled(execute(request).then(requireSuccess));
 
   return Object.freeze(Object.assign(invoke, { tracing: host.tracing, refuse }));
 }

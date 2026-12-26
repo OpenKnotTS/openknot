@@ -46,8 +46,6 @@ export type Schedule =
   | { readonly every: Duration; readonly cron?: never; readonly timeZone?: never }
   | { readonly cron: string; readonly timeZone: string; readonly every?: never };
 
-export type Overlap = "skip" | "allow";
-
 /** Epoch milliseconds, as `Date.now()` returns. The `& {}` keeps this name in editor hovers. */
 export type Timestamp = number & {};
 
@@ -80,7 +78,6 @@ export interface InputPortDefinition extends TagOptions {
 export interface Scheduler<R extends Requirements, O extends InputResult> extends InputPortDefinition {
   readonly kind: "scheduler";
   readonly schedule: Schedule;
-  readonly overlap: Overlap;
   readonly requirements: R;
   readonly [InputRun]: (input: void, ctx: ExecutionContext<R, SchedulerTrigger>) => O;
 }
@@ -97,15 +94,10 @@ export interface SchedulerRequest extends ExecutionOptions {
 
 export type ListenerRequest<I> = InputField<I> & ExecutionOptions & { readonly trigger?: ListenerTrigger };
 
-export interface SkippedInvocation {
-  readonly status: "skipped";
-  readonly reason: "overlap";
-}
-
 export type InputInvoker<P> = P extends ExposureDefinition
   ? ExposureInvoker<P>
   : P extends Scheduler<infer _R, infer O>
-    ? ExecutionInvoker<SchedulerRequest, SuccessOf<Awaited<O>> | SkippedInvocation>
+    ? ExecutionInvoker<SchedulerRequest, SuccessOf<Awaited<O>>>
     : P extends Listener<infer I, infer _R, infer O>
       ? ExecutionInvoker<ListenerRequest<I>, SuccessOf<Awaited<O>>>
       : never;
@@ -190,7 +182,6 @@ function snapshotSchedule(schedule: Schedule): Schedule {
 
 interface ScheduleOptions extends TagOptions {
   readonly schedule: Schedule;
-  readonly overlap?: Overlap;
 }
 
 /** Forward each tick to one handler that takes no input. */
@@ -220,15 +211,10 @@ export function scheduler(options: ScheduleOptions): InputPortDefinition {
     invalidRunMessage: "A scheduler requires run() or handler",
     integration,
     define: () => {
-      const overlap = options.overlap ?? "skip";
-      if (overlap !== "skip" && overlap !== "allow") {
-        throw new TypeError("Unknown overlap policy");
-      }
       const requirements = snapshotRequirements(port.requirements);
       return {
         requirements,
         schedule: snapshotSchedule(options.schedule),
-        overlap,
         ...snapshotTag(options),
         [InputMarker]: true as const,
       };

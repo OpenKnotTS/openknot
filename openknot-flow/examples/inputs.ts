@@ -20,20 +20,32 @@ const timerEngine = unit({
       const period = intervalMilliseconds(options.schedule.every);
       let next = Date.now() + period;
 
-      const timer = setInterval(() => {
+      let timer: NodeJS.Timeout;
+
+      // The driver decides that ticks never run concurrently: the next one is scheduled once this one has settled,
+      // so a tick slower than the period delays the next one. Nothing is scheduled once the signal has aborted.
+      const arm = () => {
         if (options.signal.aborted) {
           return;
         }
 
-        const scheduledAt = next;
-        next += period;
-        // Flow logs every failure of the scheduler, so a tick is not awaited here.
-        void options.onTick(scheduledAt);
-      }, period);
+        timer = setTimeout(
+          async () => {
+            const scheduledAt = next;
+            next += period;
+            // Flow logs every failure of the scheduler; the driver only keeps its timer going.
+            await options.onTick(scheduledAt).catch(() => undefined);
+            arm();
+          },
+          Math.max(0, next - Date.now()),
+        );
+      };
+
+      arm();
 
       return {
         stop() {
-          clearInterval(timer);
+          clearTimeout(timer);
         },
       };
     },

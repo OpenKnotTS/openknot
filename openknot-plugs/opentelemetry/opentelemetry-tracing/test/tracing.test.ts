@@ -149,7 +149,6 @@ test("scheduler ticks start independent traces even when the timer invokes them 
   const otel = telemetry();
   const tick = scheduler({
     schedule: { every: { seconds: 1 } },
-    overlap: "allow",
     run: (_, ctx) => success(ctx.actor),
   });
   const app = await runApplication(defineApplication({ modules: [provideFlow([tick])] }), {

@@ -1,8 +1,13 @@
-import type { RabbitResource, RabbitTopologyResource } from "../setup/topology.ts";
+import type {
+  RabbitDeclarations,
+  RabbitResource,
+  RabbitTopologyResource,
+  RegisteredRabbitTopology,
+} from "../setup/topology.ts";
 import { rabbitmqListener } from "./listener.ts";
 import type { InputPortDefinition, InputResult, Listener } from "@openknot-ts/flow";
 import { plug } from "@openknot-ts/wire";
-import type { Plug, Requirements } from "@openknot-ts/wire";
+import type { Plug, Requirements, ResolvedReferences } from "@openknot-ts/wire";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { ConsumerProps } from "rabbitmq-client";
 
@@ -19,32 +24,49 @@ export type RabbitListenerBinding<
   R extends Requirements,
   O extends InputResult,
   C extends RabbitResource = RabbitResource,
-> = Plug<Listener<I, R, O>, { readonly topology: RabbitTopologyResource<C> }>;
+  D extends Requirements = {},
+> = Plug<Listener<I, R, O>, { readonly topology: RabbitTopologyResource<C, D> }>;
+
+/** The declared queue the config names, or the only one when it names none. */
+export function selectRabbitQueue(declarations: RabbitDeclarations, config: { readonly queue: string } | undefined) {
+  const queue =
+    config === undefined && declarations.queues.length === 1
+      ? declarations.queues[0]
+      : declarations.queues.find((entry) => entry.queue === config?.queue);
+
+  if (queue === undefined) {
+    throw new TypeError("Select a declared Rabbit queue when the topology has multiple queues");
+  }
+
+  return queue;
+}
 
 /** Internal binding constructor used by the topology-bound public API. */
-export function bindRabbitListener<I, R extends Requirements, O extends InputResult, C extends RabbitResource>(
-  topology: RabbitTopologyResource<C>,
-  options: RabbitListenerConfig<NoInfer<I>>,
+export function bindRabbitListener<
+  I,
+  R extends Requirements,
+  O extends InputResult,
+  C extends RabbitResource,
+  D extends Requirements,
+>(
+  topology: RabbitTopologyResource<C, D>,
+  configure: (dependencies: ResolvedReferences<D>) => RabbitListenerConfig<NoInfer<I>> | undefined,
   port: Listener<I, R, O>,
-): RabbitListenerBinding<I, R, O, C>;
+): RabbitListenerBinding<I, R, O, C, D>;
 
 export function bindRabbitListener(
   topology: RabbitTopologyResource,
-  options: RabbitListenerConfig<unknown>,
+  configure: (dependencies: RegisteredRabbitTopology["dependencies"]) => RabbitListenerConfig<unknown> | undefined,
   port: InputPortDefinition,
 ): Plug<InputPortDefinition, { readonly topology: RabbitTopologyResource }> {
-  const { schema, ...consumerOptions } = options;
-
   return plug({
     port,
     requirements: { topology },
     bind: (context) => {
-      const { declarations, connection, report } = context.topology;
-      const queue = declarations.queues.find((entry) => entry.queue === options.queue);
-
-      if (queue === undefined) {
-        throw new TypeError(`Queue is not declared in this Rabbit topology: ${options.queue}`);
-      }
+      const { declarations, dependencies, connection, report } = context.topology;
+      const config = configure(dependencies);
+      const queue = selectRabbitQueue(declarations, config);
+      const { schema, ...consumerOptions }: RabbitListenerConfig<unknown> = config ?? { queue: queue.queue };
 
       return rabbitmqListener(
         {
@@ -53,7 +75,7 @@ export function bindRabbitListener(
             ...consumerOptions,
             queueOptions: { ...queue },
             exchanges: [...declarations.exchanges],
-            queueBindings: (declarations.queueBindings ?? []).filter((binding) => binding.queue === options.queue),
+            queueBindings: (declarations.queueBindings ?? []).filter((binding) => binding.queue === queue.queue),
             exchangeBindings: [...(declarations.exchangeBindings ?? [])],
             qos: { prefetchCount: 8, ...consumerOptions.qos },
           },
@@ -76,7 +98,7 @@ export function bindRabbitListener(
             // Flow logs every failure of an execution it ran; only a message it never received is reported here.
             if (failure.kind === "decode") {
               report(failure.error, {
-                "messaging.destination.name": options.queue,
+                "messaging.destination.name": queue.queue,
                 ...(failure.delivery.messageId === undefined
                   ? {}
                   : { "messaging.message.id": failure.delivery.messageId }),

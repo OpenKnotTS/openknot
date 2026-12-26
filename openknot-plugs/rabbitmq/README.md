@@ -26,9 +26,27 @@ export const application = defineApplication({
 
 `roleCreated` is an ordinary Flow listener and `roleEvents` an ordinary publisher. Only selected bindings start: a publisher-only application starts no consumer, and both share one connection when selected together.
 
+When each deployment names its own queues, declare the topology from [`config`](../../openknot-wire/README.md) and select by the same settings:
+
+```ts
+const queues = config({ ROLES_QUEUE: z.string().min(1), ROLES_TTL_MS: z.coerce.number().default(600_000) });
+
+const { rabbitListener, rabbitPublisher } = rabbitTopology({
+  requirements: { queues },
+  declare: ({ queues }) => ({
+    exchanges: [],
+    queues: [{ queue: queues.ROLES_QUEUE, arguments: { "x-message-ttl": queues.ROLES_TTL_MS } }],
+    routes: [{ exchange: "", routingKey: queues.ROLES_QUEUE }],
+  }),
+});
+
+const consuming = rabbitListener(({ queues }) => ({ queue: queues.ROLES_QUEUE, concurrency: 1 }), roleCreated);
+const publishing = rabbitPublisher(roleEvents);
+```
+
 ## API
 
-`rabbitTopology({ exchanges, queues, routes, queueBindings?, exchangeBindings?, connection? })` returns:
+`rabbitTopology({ exchanges, queues, routes, queueBindings?, exchangeBindings?, connection? })`, or `rabbitTopology({ requirements, declare, connection? })` with `declare` returning the same declaration, returns:
 
 | Member | Description |
 | --- | --- |
@@ -41,6 +59,8 @@ export const application = defineApplication({
 Package exports: `rabbitTopology`, `rabbit` (the default connection), `rabbitClient({ requirements?, create, startupTimeoutMs? })`, `rabbitErrors`, `rabbitConnectionOf(connection)`.
 
 Queue names, exchanges and routes are inferred as literals: unknown names and a routing key of another exchange fail compilation. `routes` is the publish contract; binding keys such as `role.*` are subscription patterns. The default exchange `""` needs no declaration and routes to a declared queue.
+
+With `declare`, the `config` of each binding is a function of the same requirements. The names are known only at startup, so an invalid declaration or selection fails startup instead of the definition; a missing variable stops the application before it connects.
 
 ## Configuration
 

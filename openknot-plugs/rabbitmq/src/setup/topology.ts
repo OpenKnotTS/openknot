@@ -2,7 +2,7 @@ import type { RabbitErrors } from "./connection.ts";
 import { rabbitErrors } from "./connection.ts";
 import type { RabbitExchange, RabbitExchangeBinding, RabbitQueue, RabbitQueueBinding } from "./native.ts";
 import { resource } from "@openknot-ts/wire";
-import type { ManagedResource, Provider, ResolvedReferences } from "@openknot-ts/wire";
+import type { ManagedResource, Provider, Requirements, ResolvedReferences } from "@openknot-ts/wire";
 import type { Connection } from "rabbitmq-client";
 
 export interface RabbitRoute {
@@ -18,36 +18,86 @@ export interface RabbitDeclarations {
   readonly exchangeBindings?: readonly RabbitExchangeBinding[];
 }
 
-export interface RegisteredRabbitTopology {
+/** Applies the durable default and rejects duplicate names and references to undeclared exchanges or queues. */
+export function rabbitDeclarations(options: RabbitDeclarations): RabbitDeclarations {
+  const declarations = {
+    exchanges: options.exchanges.map((entry) => ({ durable: true, ...entry })),
+    queues: options.queues.map((entry) => ({ durable: true, ...entry })),
+    routes: options.routes.map((entry) => ({ ...entry })),
+    queueBindings: (options.queueBindings ?? []).map((entry) => ({ ...entry })),
+    exchangeBindings: (options.exchangeBindings ?? []).map((entry) => ({ ...entry })),
+  };
+
+  const exchanges = new Set(declarations.exchanges.map((entry) => entry.exchange));
+  const queues = new Set(declarations.queues.map((entry) => entry.queue));
+
+  if (
+    exchanges.size !== declarations.exchanges.length ||
+    queues.size !== declarations.queues.length ||
+    [...exchanges, ...queues].some((name) => name.length === 0)
+  ) {
+    throw new TypeError("Rabbit topology requires distinct nonempty exchange and queue names");
+  }
+
+  for (const route of declarations.routes) {
+    if (route.exchange === "" ? !queues.has(route.routingKey) : !exchanges.has(route.exchange)) {
+      throw new TypeError("Rabbit route references an undeclared exchange or default-exchange queue");
+    }
+  }
+
+  for (const binding of declarations.queueBindings) {
+    if (!exchanges.has(binding.exchange) || binding.queue === undefined || !queues.has(binding.queue)) {
+      throw new TypeError("Rabbit queue binding references an undeclared exchange or queue");
+    }
+  }
+
+  for (const binding of declarations.exchangeBindings) {
+    if (!exchanges.has(binding.source) || !exchanges.has(binding.destination)) {
+      throw new TypeError("Rabbit exchange binding references an undeclared exchange");
+    }
+  }
+
+  return declarations;
+}
+
+export interface RegisteredRabbitTopology<R extends Requirements = {}> {
   readonly connection: Connection;
+  /** What the topology was declared from, for bindings that select by the same settings. */
+  readonly dependencies: ResolvedReferences<R>;
   readonly declarations: RabbitDeclarations;
   /** Hands a failure no caller receives to `rabbitErrors`. */
   readonly report: RabbitErrors;
 }
 
 export type RabbitResource = Provider<ManagedResource<Connection>, never, "resource">;
-type TopologyRequirements<C extends RabbitResource> = {
-  readonly rabbit: C;
-  readonly report: typeof rabbitErrors;
+type TopologyRequirements<C extends RabbitResource, R extends Requirements> = R & {
+  readonly __rabbit: C;
+  readonly __report: typeof rabbitErrors;
 };
 
-export type RabbitTopologyResource<C extends RabbitResource = RabbitResource> = Provider<
-  ManagedResource<RegisteredRabbitTopology>,
-  ResolvedReferences<TopologyRequirements<C>>,
+export type RabbitTopologyResource<C extends RabbitResource = RabbitResource, R extends Requirements = {}> = Provider<
+  ManagedResource<RegisteredRabbitTopology<R>>,
+  ResolvedReferences<TopologyRequirements<C, R>>,
   "resource",
-  TopologyRequirements<C>
+  TopologyRequirements<C, R>
 >;
 
 /** Resource identity binds registration and cleanup to the topology's consumers. */
-export function registerRabbitTopology<C extends RabbitResource>(
-  declarations: RabbitDeclarations,
-  connection: C,
-): RabbitTopologyResource<C> {
+export function registerRabbitTopology<C extends RabbitResource, R extends Requirements>(options: {
+  readonly connection: C;
+  readonly requirements: R;
+  readonly declarations: (dependencies: ResolvedReferences<R>) => RabbitDeclarations;
+}): RabbitTopologyResource<C, R> {
   return resource({
-    requirements: { rabbit: connection, report: rabbitErrors },
+    requirements: {
+      ...options.requirements,
+      __rabbit: options.connection,
+      __report: rabbitErrors,
+    } as TopologyRequirements<C, R>,
     async initialize(dependencies, { signal }) {
-      const rabbit = dependencies.rabbit as Connection;
-      const fail = dependencies.report;
+      const rabbit = dependencies.__rabbit as Connection;
+      const fail = dependencies.__report as RabbitErrors;
+      const declarations = options.declarations(dependencies);
       let closing = false;
       async function declare() {
         const channel = await rabbit.acquire();
@@ -104,7 +154,7 @@ export function registerRabbitTopology<C extends RabbitResource>(
       }
 
       return {
-        value: { connection: rabbit, declarations, report: dependencies.report },
+        value: { connection: rabbit, dependencies, declarations, report: fail },
         async release() {
           closing = true;
           rabbit.off("connection", recover);

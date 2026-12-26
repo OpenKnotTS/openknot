@@ -241,6 +241,58 @@ test(
 );
 
 test(
+  "a topology declared from config publishes and consumes through the queue the environment names",
+  { timeout: 15_000 },
+  async (t) => {
+    const { connection, queue, cleanup, env } = await observer(t);
+    const settings = config({ NUMBERS_QUEUE: z.string().min(1), NUMBERS_TTL_MS: z.coerce.number().int() });
+    const { rabbitListener, rabbitPublisher } = rabbitTopology({
+      requirements: { settings },
+      declare: ({ settings }) => ({
+        exchanges: [],
+        queues: [{ queue: settings.NUMBERS_QUEUE, arguments: { "x-message-ttl": settings.NUMBERS_TTL_MS } }],
+        routes: [{ exchange: "", routingKey: settings.NUMBERS_QUEUE }],
+      }),
+    });
+    const seen = Promise.withResolvers<number>();
+    const received = listener<number>()({
+      run: (input) => {
+        seen.resolve(input);
+        return success();
+      },
+    });
+    const events = publisher<number>();
+    const send = expose({
+      handler: command({
+        requirements: { events },
+        async run(_, ctx) {
+          await ctx.events.publish(7);
+          return success();
+        },
+      }),
+    });
+    const app = await runApplication(
+      defineApplication({
+        modules: [
+          provideFlow([received, send, events]),
+          providePlugs([
+            rabbitListener(({ settings }) => ({ queue: settings.NUMBERS_QUEUE, qos: { prefetchCount: 1 } }), received),
+            rabbitPublisher(events),
+          ]),
+        ],
+      }),
+      { env: { ...env, NUMBERS_QUEUE: queue, NUMBERS_TTL_MS: "60000" }, stopOn: [] },
+    );
+    cleanup(() => connection.queueDelete({ queue }));
+    cleanup(() => app.stop());
+    await app.withScope((scope) => scope.resolve(send)({}));
+    assert.equal(await seen.promise, 7);
+    // The broker accepts a second declaration only when its arguments equal the first ones.
+    await connection.queueDeclare({ queue, durable: true, arguments: { "x-message-ttl": 60_000 } });
+  },
+);
+
+test(
   "publisher-only selection registers its topology without a listener or setup module",
   { timeout: 15_000 },
   async (t) => {

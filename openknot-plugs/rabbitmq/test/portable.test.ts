@@ -54,6 +54,7 @@ test("the built topology infers routes and queues and emits portable bindings wi
         skipLibCheck: false,
         types: ["node"],
         outDir: "out",
+        declaration: true,
       },
       include: ["consumer.ts"],
     }),
@@ -63,10 +64,57 @@ test("the built topology infers routes and queues and emits portable bindings wi
     `
 import { success } from "@openknot-ts/behavior";
 import { listener, publisher } from "@openknot-ts/flow";
-import { defineApplication, providePlugs, runApplication } from "@openknot-ts/wire";
+import { config, defineApplication, providePlugs, runApplication } from "@openknot-ts/wire";
 import { provideFlow } from "@openknot-ts/flow/wire";
 import { rabbitTopology } from "@openknot-ts/rabbitmq";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+import { z } from "zod";
+const settings = config({ ROLES_QUEUE: z.string(), ROLES_PREFETCH: z.coerce.number() });
+export const configured = rabbitTopology({
+  requirements: { settings },
+  declare: ({ settings }) => ({
+    exchanges: [],
+    queues: [{ queue: settings.ROLES_QUEUE }],
+    routes: [{ exchange: "", routingKey: settings.ROLES_QUEUE }],
+  }),
+});
+export const healthChecks = providePlugs([configured.rabbitHealthCheck()]);
+export function configuredBindings() {
+  const received = listener<number>()({ run: (input) => success(input) });
+  const events = publisher<number>();
+  const text: StandardSchemaV1<unknown, string> = {
+    "~standard": { version: 1, vendor: "test", validate: () => ({ value: "text" }) },
+  };
+  // @ts-expect-error A string schema cannot supply a number listener.
+  configured.rabbitListener(({ settings }) => ({ queue: settings.ROLES_QUEUE, schema: text }), received);
+  // @ts-expect-error Only declared settings can be read.
+  configured.rabbitListener(({ settings }) => ({ queue: settings.MISSING }), received);
+  // @ts-expect-error The names are known only at startup.
+  configured.rabbitListener({ queue: "roles.audit" }, received);
+  // @ts-expect-error A publication needs its routing key.
+  configured.rabbitPublisher(() => ({ exchange: "" }), events);
+  const application = defineApplication({
+    modules: [
+      provideFlow([received]),
+      providePlugs([
+        configured.rabbitListener(
+          ({ settings }) => ({ queue: settings.ROLES_QUEUE, qos: { prefetchCount: settings.ROLES_PREFETCH } }),
+          received,
+        ),
+        configured.rabbitPublisher(
+          ({ settings }) => ({
+            exchange: "",
+            routingKey: settings.ROLES_QUEUE,
+            properties: (message) => ({ priority: message.valueOf() }),
+          }),
+          events,
+        ),
+        configured.rabbitHealthCheck(),
+      ]),
+    ],
+  });
+  return { application, start: () => runApplication(application) };
+}
 export const { rabbitListener, rabbitPublisher } = rabbitTopology({
   exchanges: [{ exchange: "roles", type: "topic" }, { exchange: "logs", type: "direct" }],
   queues: [{ queue: "roles.audit" }, { queue: "logs.audit" }],

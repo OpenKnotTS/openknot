@@ -134,13 +134,13 @@ export function createInputInvoker(port: InputPortDefinition, host: InputHost): 
             const tick = triggerOf(fields);
             const scheduledAt = tick === undefined ? undefined : ownField(tick, "scheduledAt");
 
-            // A number a Date cannot represent is no point in time.
-            if (typeof scheduledAt !== "number" || Number.isNaN(new Date(scheduledAt).getTime())) {
+            const date = typeof scheduledAt === "number" ? new Date(scheduledAt) : undefined;
+            if (!date || Number.isNaN(date.getTime())) {
               throw new TypeError("Invalid scheduledAt");
             }
 
             metadata = { scheduledAt };
-            attributes = { "openknot.scheduler.scheduled_at": new Date(scheduledAt).toISOString() };
+            attributes = { "openknot.scheduler.scheduled_at": date.toISOString() };
           } else if (port.kind === "listener") {
             const delivery = deliveryTrigger(triggerOf(fields));
             metadata = delivery;
@@ -201,6 +201,7 @@ export function createInputInvoker(port: InputPortDefinition, host: InputHost): 
                     });
                     // The execution adopted the invocation's signal; it ends with the execution, before the scope closes.
                     lifetime?.end();
+                    lifetime = undefined;
 
                     return completed;
                   },

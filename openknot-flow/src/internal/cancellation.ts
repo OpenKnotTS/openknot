@@ -1,18 +1,7 @@
-/**
- * The one reason every completed execution aborts with, so completion creates no error of its own. It belongs to no
- * call site, so it captures none: captured call sites would name, and keep alive, whatever first loaded this module.
- */
-export const completed: DOMException = Object.freeze(
-  (() => {
-    const limit = Error.stackTraceLimit;
-    Error.stackTraceLimit = 0;
-    try {
-      return new DOMException("The execution completed.", "AbortError");
-    } finally {
-      Error.stackTraceLimit = limit;
-    }
-  })(),
-);
+/** Completion belongs to no call site. Share one reason without changing the process-wide stack settings. */
+const completed = new DOMException("The execution completed.", "AbortError");
+completed.stack = completed.toString();
+Object.freeze(completed);
 
 export interface ExecutionLifetime {
   readonly signal: AbortSignal;
@@ -26,18 +15,19 @@ export interface ExecutionLifetime {
  */
 export function executionLifetime(...sources: readonly (AbortSignal | undefined)[]): ExecutionLifetime {
   const controller = new AbortController();
-  const attached: AbortSignal[] = [];
+  let attached = 0;
 
   const forward = (event: Event): void => controller.abort((event.target as AbortSignal).reason);
 
   const detach = (): void => {
-    for (const source of attached) {
-      source.removeEventListener("abort", forward);
+    while (attached > 0) {
+      sources[--attached]?.removeEventListener("abort", forward);
     }
   };
 
   try {
-    for (const source of sources) {
+    for (; attached < sources.length; attached++) {
+      const source = sources[attached];
       if (source === undefined) {
         continue;
       }
@@ -48,7 +38,6 @@ export function executionLifetime(...sources: readonly (AbortSignal | undefined)
       }
 
       source.addEventListener("abort", forward, { once: true });
-      attached.push(source);
     }
   } catch (error) {
     // A source that is no signal leaves the valid ones no listener behind.

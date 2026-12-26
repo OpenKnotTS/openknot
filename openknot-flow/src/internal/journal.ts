@@ -97,10 +97,8 @@ export function createJournal(record?: (identity: EntityIdentity) => void) {
     if (finished.size === 0) {
       return;
     }
-    let oldest = Infinity;
-    for (const other of running) {
-      oldest = Math.min(oldest, other.start);
-    }
+    // Tokens are inserted in start order and never reinserted.
+    const oldest = running.values().next().value?.start ?? Infinity;
     for (const [other, entry] of finished) {
       if (entry.end >= oldest) {
         break;
@@ -121,9 +119,9 @@ export function createJournal(record?: (identity: EntityIdentity) => void) {
   }
 
   /** Whether a write of another chain, which ended after this one began, recorded one of these keys. */
-  function conflicts(token: WriteToken, keys: readonly string[]): boolean {
+  function conflicts(token: WriteToken, keys: ReadonlySet<string>): boolean {
     for (const [other, entry] of finished) {
-      if (entry.end > token.start && entry.keys.some((key) => keys.includes(key)) && !related(other, token)) {
+      if (entry.end > token.start && entry.keys.some((key) => keys.has(key)) && !related(other, token)) {
         return true;
       }
     }
@@ -134,13 +132,14 @@ export function createJournal(record?: (identity: EntityIdentity) => void) {
   function finish(token: WriteToken, result: unknown, args: readonly unknown[], writer?: object): boolean {
     const recorded: JournalEntry[] = [];
     // Keys matter to a write that others can conflict with, or that could conflict with others.
-    const overlaps = finished.size > 0 || unrelatedRunning(token);
+    const concurrent = unrelatedRunning(token);
+    const overlaps = finished.size > 0 || concurrent;
     const managed = readReceipts(result, args, writer, receipts, recorded);
     const keys = overlaps ? unversionedKeys(recorded) : none;
-    const conflict = keys.length > 0 && conflicts(token, keys);
+    const conflict = keys.length > 0 && finished.size > 0 && conflicts(token, new Set(keys));
 
     // A later write can only conflict with one that ended while it ran, and a write without keys conflicts with none.
-    if (keys.length > 0 && unrelatedRunning(token)) {
+    if (keys.length > 0 && concurrent) {
       finished.set(token, { end: ++sequence, keys });
     }
 

@@ -334,14 +334,15 @@ export async function composeApplication(
     );
 
     if (references.length > 0) {
-      const declared = requirementEdges(declaredRequirements(declaringDefinition(identity)));
-
+      const declared = new Map<Definition, Edge>();
+      for (const edge of requirementEdges(declaredRequirements(declaringDefinition(identity)))) {
+        if (!edge.optional && !declared.has(edge.reference)) {
+          declared.set(edge.reference, edge);
+        }
+      }
       deferred.set(
         identity,
-        references.map(
-          (reference) =>
-            declared.find((edge) => edge.reference === reference && !edge.optional) ?? unnamedEdge(reference),
-        ),
+        references.map((reference) => declared.get(reference) ?? unnamedEdge(reference)),
       );
     }
   }

@@ -22,30 +22,31 @@ export function planAcquisitions(
   // Resources need no list: every one the application reaches is acquired, singletons once at startup and
   // scoped ones for each scope. Each waits only for what it must: the resources it depends on, even through
   // other definitions, and the resources resourceOrder puts before it. Everything else is acquired in parallel.
-  /** The resources a definition reaches, stopping at each one, whose own dependencies come with it. */
-  function nearestResources(identity: object, visited = new Set<object>()): object[] {
+  const dependencies = (key: object) => [...(edges.get(key) ?? []), ...wrapperEdges(key)];
+  // The graph is fixed. A resource participates in the application plan and again in each scope that selects it.
+  const resourceDependencies = new Map<object, readonly object[]>();
+  function nearestResources(identity: object): readonly object[] {
+    const known = resourceDependencies.get(identity);
+    if (known) {
+      return known;
+    }
     const found: object[] = [];
-
-    for (const edge of [...(edges.get(identity) ?? []), ...wrapperEdges(identity)]) {
-      const dependency = edge.identity;
-
-      if (dependency === undefined || visited.has(dependency)) {
-        continue;
-      }
-
-      visited.add(dependency);
-
-      // An override supplies the value: nothing is acquired for it or on its behalf.
-      if (overrides.has(dependency)) {
-        continue;
-      }
-
-      if (providers.get(dependency)?.kind === "resource") {
-        found.push(dependency);
-      } else {
-        found.push(...nearestResources(dependency, visited));
+    const visited = new Set<object>();
+    function visit(key: object) {
+      for (const { identity: dependency } of dependencies(key)) {
+        if (dependency === undefined || visited.has(dependency) || overrides.has(dependency)) {
+          continue;
+        }
+        visited.add(dependency);
+        if (providers.get(dependency)?.kind === "resource") {
+          found.push(dependency);
+        } else {
+          visit(dependency);
+        }
       }
     }
+    visit(identity);
+    resourceDependencies.set(identity, found);
     return found;
   }
   /** For each resource of a set, the resources of the same set it must wait for. */
@@ -97,16 +98,23 @@ export function planAcquisitions(
 
   const firstKeys = input.resourceOrder.map((reference) => keyFor(reference));
 
-  /** Whether a definition leads, through what it is built with, to something that opens execution scopes. */
-  function reachesExecution(identity: object, visited = new Set<object>()): boolean {
-    return [...(edges.get(identity) ?? []), ...wrapperEdges(identity)].some(({ identity: dependency }) => {
-      if (dependency === undefined || visited.has(dependency) || overrides.has(dependency)) {
-        return false;
+  /** Classify each shared dependency once. A decision stops the walk, otherwise follow its construction edges. */
+  function dependsOn(decide: (dependency: object) => boolean | undefined) {
+    const results = new Map<object, boolean>();
+    function reaches(key: object): boolean {
+      const known = results.get(key);
+      if (known !== undefined) {
+        return known;
       }
-
-      visited.add(dependency);
-      return definitions.get(dependency)?.opensScope === true || reachesExecution(dependency, visited);
-    });
+      // Validation reports cyclic construction dependencies. Do not follow a back edge while planning that graph.
+      results.set(key, false);
+      const result = dependencies(key).some(
+        ({ identity }) => identity !== undefined && !overrides.has(identity) && (decide(identity) ?? reaches(identity)),
+      );
+      results.set(key, result);
+      return result;
+    }
+    return reaches;
   }
 
   // Intake brings work into the application: it opens after singletons and closes before scopes drain, so work
@@ -114,6 +122,7 @@ export function planAcquisitions(
   // close after it, so a request still running can reach them, unless resourceOrder lists them otherwise. Each opens
   // alone, in that order and then in module order, and closes in reverse. A resource that depends on intake leads to
   // an execution itself, so ordinary resources never wait for it.
+  const reachesExecution = dependsOn((key) => (definitions.get(key)?.opensScope ? true : undefined));
   const singletonResources = acquired("singleton");
   const isSource = (key: object): boolean => definitions.get(key)?.source === true;
   const intakeKeys = [
@@ -209,9 +218,15 @@ export function planAcquisitions(
     );
   });
   // A singleton built from an intake resource's value waits for it; all the others are ready before intake opens.
-  const needsIntake = (identity: object): boolean => nearestResources(identity).some((key) => intakeSet.has(key));
-  const startupSingletons = reachableSingletons.filter((identity) => !needsIntake(identity));
-  const intakeSingletons = reachableSingletons.filter(needsIntake);
+  const dependsOnIntake = dependsOn((key) =>
+    providers.get(key)?.kind === "resource" ? intakeSet.has(key) : undefined,
+  );
+  const startupSingletons: object[] = [];
+  const intakeSingletons: object[] = [];
+  for (const identity of reachableSingletons) {
+    const needsIntake = intakeSet.size > 0 && dependsOnIntake(identity);
+    (needsIntake ? intakeSingletons : startupSingletons).push(identity);
+  }
 
   return {
     resources,

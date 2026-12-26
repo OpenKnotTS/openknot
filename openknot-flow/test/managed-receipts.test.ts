@@ -11,6 +11,7 @@ import {
   upserted,
   writer,
 } from "../src/index.ts";
+import { readReceipts } from "../src/internal/receipts.ts";
 import { provideFlow, unitOfWorkChanges } from "../src/wire.ts";
 import { rejection } from "./fixtures/rejection.ts";
 import { application, recording } from "./fixtures/unit-of-work.ts";
@@ -410,6 +411,22 @@ test("nested handlers share one journal", async () => {
   } finally {
     await app.stop();
   }
+});
+
+test("a mixed batch matches receipts out of order by entity and typed key, using the first versioned input", () => {
+  const account = { entity: "account", id: 1, version: 0 };
+  const named = { ...account, id: "1", version: 3 };
+  const large = { ...account, id: 1n, version: 7 };
+  const other = { ...account, entity: "team", version: 10 };
+  const args = [[{ entity: "account", id: 1 }, account, named], large, [other, { ...account, version: 9 }]];
+  const receipts = [
+    deleted(other),
+    upserted({ ...large, version: 8 }),
+    upserted({ ...named, version: 4 }),
+    upserted({ ...account, version: 1 }),
+  ];
+  assert.equal(readReceipts(receipts, args, undefined), true);
+  assert.throws(() => readReceipts([...receipts, upserted(named)], args, undefined), /returned version 3; expected 4/);
 });
 
 test("versioned receipts must advance the input version by one", async () => {

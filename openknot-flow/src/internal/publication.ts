@@ -61,7 +61,8 @@ function publication<T extends Publishing>(
         ? (args[messageIndex] as (context: CommitContext) => unknown)
         : undefined;
 
-    if (factory !== undefined && (immediate || uow.commitContext === undefined)) {
+    const originating = factory && !immediate ? uow.commitContext : undefined;
+    if (factory && !originating) {
       throw UnitOfWorkError("Publication factories require an active Unit of Work and publish()");
     }
 
@@ -74,9 +75,6 @@ function publication<T extends Publishing>(
       uow.propagation ?? inherited?.propagation,
     );
 
-    const forwarded = [...args];
-    const originating = uow.commitContext;
-
     const send = bindTrace(uow.tracing, async () => {
       if (factory !== undefined) {
         const message = await factory(originating!);
@@ -85,7 +83,7 @@ function publication<T extends Publishing>(
           return;
         }
 
-        forwarded[messageIndex] = message;
+        args[messageIndex] = message;
       }
 
       // What the send records follows the execution that sends it. A send with none, as a publication outside any
@@ -102,13 +100,13 @@ function publication<T extends Publishing>(
           { kind: "publish", reference, propagation: supplied.propagation, attributes: supplied.traceAttributes },
           async () => {
             const propagation = capturePropagation(uow.tracing) ?? options.propagation;
-            forwarded[index] = Object.freeze({
+            args[index] = Object.freeze({
               ...options,
               ...(uow.tracing === undefined ? {} : { tracing: uow.tracing }),
               ...(propagation === undefined ? {} : { propagation }),
             });
             try {
-              await source.publish(...(forwarded as never[]));
+              await source.publish(...(args as never[]));
             } catch (error) {
               throw plugFailure(error, key);
             }

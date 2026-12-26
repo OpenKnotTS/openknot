@@ -253,14 +253,18 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
             }
 
             // Transactional publications are stored with the change: sent last, after the hooks that may add to them.
-            while (work.failed === undefined && work.transactional.length > 0) {
-              const send = work.transactional.shift()!;
+            for (const send of work.transactional) {
+              if (work.failed !== undefined) {
+                break;
+              }
               try {
                 await send(committedOf(work));
               } catch (error) {
                 work.failed ??= executionError(error, signal);
               }
             }
+
+            work.transactional.length = 0;
 
             // The hooks and transactional sends may have started writes of their own.
             await settleWrites();

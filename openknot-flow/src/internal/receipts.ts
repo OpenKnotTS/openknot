@@ -30,36 +30,30 @@ function receiptState(descriptor: unknown): unknown {
   return undefined;
 }
 
-function versioned(state: unknown): boolean {
-  return versionOf(state) !== undefined;
-}
-
-function requireNextVersion(
-  descriptor: unknown,
-  state: unknown,
-  identity: { readonly entity: string; readonly id: EntityKey },
-  args: readonly unknown[],
-): void {
-  const input = args
-    .flatMap((arg) => (Array.isArray(arg) ? arg : [arg]))
-    .find((candidate) => {
-      const other = managedIdentity(candidate);
-      return other?.entity === identity.entity && other.id === identity.id && versioned(candidate);
-    }) as { readonly version: number } | undefined;
-
-  if (input === undefined) {
-    return;
+/** The first versioned input for each entity and typed key, shared by every receipt of the write. */
+function inputVersions(args: readonly unknown[]) {
+  const versions = new Map<string, Map<EntityKey, number>>();
+  for (const arg of args) {
+    for (const value of Array.isArray(arg) ? arg : [arg]) {
+      const identity = managedIdentity(value);
+      if (!identity) {
+        continue;
+      }
+      const version = versionOf(value);
+      if (version === undefined) {
+        continue;
+      }
+      let byId = versions.get(identity.entity);
+      if (!byId) {
+        byId = new Map();
+        versions.set(identity.entity, byId);
+      }
+      if (!byId.has(identity.id)) {
+        byId.set(identity.id, version);
+      }
+    }
   }
-
-  const deletion = (descriptor as { readonly changeType: unknown }).changeType === "deleted";
-  const expected = deletion ? input.version : input.version + 1;
-  const actual = (state as { readonly version: number }).version;
-
-  if (actual !== expected) {
-    throw new TypeError(
-      `Versioned ${identity.entity} ${String(identity.id)} returned version ${actual}; expected ${expected}`,
-    );
-  }
+  return versions;
 }
 
 function isOlder(entry: JournalEntry, current: JournalEntry): boolean {
@@ -72,7 +66,7 @@ export type EntryMap = Map<string, Map<EntityKey, JournalEntry>>;
 
 /** Whether the Unit of Work's receipt of this entity carries a version. */
 export function versionedEntry(entry: JournalEntry): boolean {
-  return versioned(receiptState(entry.descriptor));
+  return versionOf(receiptState(entry.descriptor)) !== undefined;
 }
 
 /**
@@ -87,6 +81,7 @@ export function readReceipts(
   seen?: { has(receipt: object): boolean },
   sink?: JournalEntry[],
 ): boolean {
+  let versions: ReturnType<typeof inputVersions> | undefined;
   let managed = false;
   for (const descriptor of Array.isArray(result) ? result : [result]) {
     const state = receiptState(descriptor);
@@ -95,8 +90,18 @@ export function readReceipts(
     if (identity === undefined || seen?.has(descriptor as object) === true) {
       continue;
     }
-    if (versioned(state)) {
-      requireNextVersion(descriptor, state, identity, args);
+    const actual = versionOf(state);
+    if (actual !== undefined) {
+      versions ??= inputVersions(args);
+      const input = versions.get(identity.entity)?.get(identity.id);
+      if (input !== undefined) {
+        const expected = descriptor.changeType === "deleted" ? input : input + 1;
+        if (actual !== expected) {
+          throw new TypeError(
+            `Versioned ${identity.entity} ${String(identity.id)} returned version ${actual}; expected ${expected}`,
+          );
+        }
+      }
     }
     sink?.push({ entity: identity.entity, id: identity.id, descriptor: descriptor as object, writer });
   }

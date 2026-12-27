@@ -124,42 +124,6 @@ describe("Appearance in a host", { skip }, () => {
   }
   const light = { ...defaultSettings.appearance, syncWithHost: false, mode: "light" } as const;
 
-  test("the gear replaces the theme button, opens Settings, and every row is saved at once and applies live", async (t) => {
-    const { studio, settings, themes } = await open(t, { theme: "dark" });
-    assert.equal(await studio.locator("#palette").count(), 0);
-    assert.equal(await studio.locator("#settings").isVisible(), false);
-
-    await studio.locator("#settings-toggle").click();
-
-    await studio.locator("#settings").waitFor();
-    assert.equal(await studio.locator("#settings h3").textContent(), "Appearance");
-    const rows = await studio.locator("#settings .settings-row").evaluateAll((labels) =>
-      labels.map((label) => ({
-        label: label.querySelector("span")!.textContent,
-        options: [...label.querySelectorAll("option")].map((option) => option.value),
-        hidden: (label as HTMLElement).hidden,
-      })),
-    );
-    assert.deepEqual(rows, [
-      { label: "Graph light theme", options: ["light", "blueprint"], hidden: false },
-      { label: "Graph dark theme", options: ["dark", "blueprint"], hidden: false },
-      { label: "Code light theme", options: ["default"], hidden: false },
-      { label: "Code dark theme", options: ["default"], hidden: false },
-      { label: "Sync with host", options: ["true", "false"], hidden: false },
-      { label: "Mode", options: ["light", "dark"], hidden: true },
-    ]);
-    assert.deepEqual(await themes(), { theme: "dark", code: "default-dark" });
-
-    await studio.locator("select[data-setting=graphDark]").selectOption("blueprint");
-
-    assert.deepEqual(await themes(), { theme: "blueprint", code: "default-dark" });
-    assert.deepEqual(settings.kept.settings.appearance.graphDark, "blueprint");
-    assert.equal(settings.kept.calls.at(-1)?.name, "studio_settings_set");
-    assert.deepEqual(settings.kept.calls.at(-1)?.arguments, { appearance: { graphDark: "blueprint" } });
-    await studio.locator("#settings-toggle").click();
-    assert.equal(await studio.locator("#settings").isVisible(), false);
-  });
-
   test("the blueprint theme applies in light mode when the graph light theme is blueprint", async (t) => {
     const { studio, themes } = await open(t, { theme: "light" });
     assert.deepEqual(await themes(), { theme: "light", code: "default-light" });

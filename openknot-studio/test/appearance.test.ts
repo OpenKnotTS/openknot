@@ -411,6 +411,10 @@ describe("Appearance in a host", { skip }, () => {
 
   /** The contrast of the text of every element that shows some, against what is behind it. */
   async function contrasts(frame: Frame) {
+    // The theme changes by a transition: what is measured is what it ends at, and not a color on the way.
+    await frame.evaluate(async () => {
+      await Promise.allSettled(document.getAnimations().map(({ finished }) => finished));
+    });
     return frame.evaluate(() => {
       const parse = (css: string) => {
         // The computed colors are rgb(), or color(srgb) for a mix, whose channels are fractions.

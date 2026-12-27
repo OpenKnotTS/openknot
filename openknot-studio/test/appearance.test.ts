@@ -1,6 +1,7 @@
 import { applicationGraph } from "../src/application-graph.ts";
 import { defaultSettings } from "../src/settings.ts";
 import type { Settings } from "../src/settings.ts";
+import { hostPage } from "./fixtures/host-page.ts";
 import { hostSettings } from "./fixtures/settings.ts";
 import { connectStudio } from "./fixtures/studio.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
@@ -71,7 +72,7 @@ describe("Appearance in a host", { skip }, () => {
   ) {
     const root = await temporaryWorkspace(t, "studio-appearance-");
     await writeFile(join(root, "app.ts"), source);
-    const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
+    const page = await hostPage(browser);
     t.after(() => page.close());
     page.setDefaultTimeout(8000);
     const settings = hostSettings(options.settings);

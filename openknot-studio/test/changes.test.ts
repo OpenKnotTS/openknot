@@ -1,4 +1,5 @@
 import { nodeIdentity } from "../src/graph.ts";
+import { hostPage } from "./fixtures/host-page.ts";
 import { hostSettings } from "./fixtures/settings.ts";
 import { connectStudio } from "./fixtures/studio.ts";
 import type {
@@ -121,7 +122,7 @@ describe("Changes in a host", { skip }, () => {
       replay?: CallToolResult;
     } = {},
   ) {
-    const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
+    const page = await hostPage(browser);
     t.after(() => page.close());
     page.setDefaultTimeout(8000);
     const state = {

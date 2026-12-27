@@ -1,3 +1,4 @@
+import { hostPage } from "./host-page.ts";
 import { hostSettings } from "./settings.ts";
 import { connectStudio } from "./studio.ts";
 import type {
@@ -84,7 +85,7 @@ export async function openPage(
     contextError?: string;
   },
 ) {
-  const page = await started.browser.newPage({ viewport: { width: 1500, height: options.height ?? 900 } });
+  const page = await hostPage(started.browser, options.height);
   t.after(() => page.close());
   page.setDefaultTimeout(8000);
   const state = {

@@ -1,4 +1,5 @@
 import { applicationGraph } from "../src/application-graph.ts";
+import { hostPage } from "./fixtures/host-page.ts";
 import { hostSettings } from "./fixtures/settings.ts";
 import { connectStudio } from "./fixtures/studio.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
@@ -122,7 +123,7 @@ describe("Blueprint in a host", { skip }, () => {
       result,
     ) => result,
   ): Promise<Opened> {
-    const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
+    const page = await hostPage(browser);
     t.after(() => page.close());
     const opened = { page, messages: [], links: [], calls: [] } as unknown as Opened;
     await page.exposeFunction("receiveMessage", (params: McpUiMessageRequest["params"]) => {

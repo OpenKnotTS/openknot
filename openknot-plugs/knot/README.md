@@ -10,6 +10,7 @@ This folder groups independent workspace packages. It has no package manifest, e
 | [`@openknot-ts/knot-health-bun`](knot-health-bun/README.md) | Health probes as Bun HTTP middleware                            |
 | [`@openknot-ts/knot-pubsub`](knot-pubsub/README.md)       | Local topic/broadcast delivery over a provided EventEmitter         |
 | [`@openknot-ts/knot-lock`](knot-lock/README.md)           | In-process lock for single instances and tests                      |
+| [`@openknot-ts/log-trace`](log-trace/README.md)           | `traceId` and `spanId` in every log record, without a tracing SDK    |
 | [`@openknot-ts/knot-rest`](knot-rest/README.md)           | REST routes over exposures, independent of the HTTP host            |
 | [`@openknot-ts/knot-rest-http-node`](knot-rest-http-node/README.md) | REST routes on the native Node host                       |
 | [`@openknot-ts/knot-rest-http-bun`](knot-rest-http-bun/README.md)   | REST routes on the native Bun host                        |

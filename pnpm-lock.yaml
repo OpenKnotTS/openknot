@@ -1211,6 +1211,33 @@ importers:
         specifier: 'catalog:'
         version: 4.6.7
 
+  openknot-plugs/knot/log-trace:
+    devDependencies:
+      '@openknot-ts/behavior':
+        specifier: workspace:*
+        version: link:../../../openknot-behavior
+      '@openknot-ts/error-reporting':
+        specifier: workspace:*
+        version: link:../../../openknot-capabilities/error-reporting
+      '@openknot-ts/flow':
+        specifier: workspace:*
+        version: link:../../../openknot-flow
+      '@openknot-ts/logging':
+        specifier: workspace:*
+        version: link:../../../openknot-capabilities/logging
+      '@openknot-ts/tracing':
+        specifier: workspace:*
+        version: link:../../../openknot-capabilities/tracing
+      '@openknot-ts/wire':
+        specifier: workspace:*
+        version: link:../../../openknot-wire
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
   openknot-plugs/opentelemetry/opentelemetry-tracing:
     devDependencies:
       '@openknot-ts/behavior':

@@ -310,7 +310,7 @@ Each plug keeps its SDK's options and types, and adds dependency injection, mana
 | Redis | [`redis-client`](openknot-plugs/redis/redis-client/README.md), [`redis-lock`](openknot-plugs/redis/redis-lock/README.md), [`redis-pubsub`](openknot-plugs/redis/redis-pubsub/README.md), [`redis-replication`](openknot-plugs/redis/redis-replication/README.md) |
 | Health | [`knot-health`](openknot-plugs/knot/knot-health/README.md), [`knot-health-bun`](openknot-plugs/knot/knot-health-bun/README.md) |
 | Identity | [`auth0-actor`](openknot-plugs/auth0/auth0-actor/README.md), [`auth0-authentication`](openknot-plugs/trpc/middleware/auth0-authentication/README.md) |
-| Observability | [`opentelemetry-tracing`](openknot-plugs/opentelemetry/opentelemetry-tracing/README.md), [`pino-logging`](openknot-plugs/pino/pino-logging/README.md), [`sentry-node`](openknot-plugs/sentry/sentry-node/README.md), [`sentry-bun`](openknot-plugs/sentry/sentry-bun/README.md) |
+| Observability | [`log-trace`](openknot-plugs/knot/log-trace/README.md), [`opentelemetry-tracing`](openknot-plugs/opentelemetry/opentelemetry-tracing/README.md), [`pino-logging`](openknot-plugs/pino/pino-logging/README.md), [`sentry-node`](openknot-plugs/sentry/sentry-node/README.md), [`sentry-bun`](openknot-plugs/sentry/sentry-bun/README.md) |
 | Locks | [`knot-lock`](openknot-plugs/knot/knot-lock/README.md) |
 
 ## Development

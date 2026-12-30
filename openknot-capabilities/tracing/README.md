@@ -53,4 +53,4 @@ const timing = unit({
 });
 ```
 
-[`@openknot-ts/opentelemetry-tracing`](../../openknot-plugs/opentelemetry/opentelemetry-tracing/README.md) implements the contract over the standard OpenTelemetry API. The [console timing example](../../openknot-flow/examples/trace.ts) binds the local implementation above (`pnpm --filter @openknot-ts/flow example:trace`).
+[`@openknot-ts/opentelemetry-tracing`](../../openknot-plugs/opentelemetry/opentelemetry-tracing/README.md) implements the contract over the standard OpenTelemetry API. [`@openknot-ts/log-trace`](../../openknot-plugs/knot/log-trace/README.md) only gives log records their IDs. The [console timing example](../../openknot-flow/examples/trace.ts) binds the local implementation above (`pnpm --filter @openknot-ts/flow example:trace`).

@@ -5,6 +5,7 @@
 - A command runs in a Unit of Work; so does a query, read-only. Guards and the inline `run` of an `expose`, `listener` or `scheduler` run outside one: their writes are not atomic and their `publish()` sends at once.
 - Without a bound driver, the default Unit of Work has **no storage transaction**: a rollback discards staged publications but undoes no write. Look for `plug({ port: defaultUnitOfWork, ... })`.
 - A rollback covers only writes through the bound transaction. Files, other databases, HTTP calls and `publishNow()` stay.
+- Work a handler left running, such as the other calls of a failed `Promise.all`, changes nothing after the rollback: its writes, commands and publications are refused.
 - A `failure()` or a throw that leaves the handler rolls everything back. A failed write, or a failed nested handler, does so even when the caller catches or ignores it.
 - "Read-only" refuses a nested command and the receipts of managed entities. It does not refuse every write or publication: do not write or publish in a query.
 

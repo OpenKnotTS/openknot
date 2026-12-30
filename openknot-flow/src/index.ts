@@ -53,6 +53,7 @@ export type {
   HandlerInput,
   HandlerOutput,
   HandlerResult,
+  NestedHandler,
   ResolvedHandler,
 } from "./handlers.ts";
 export { hook, isHook } from "./hook.ts";

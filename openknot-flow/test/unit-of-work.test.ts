@@ -17,6 +17,7 @@ import {
 } from "../src/index.ts";
 import type {} from "../src/wire.ts";
 import { application, recording } from "./fixtures/unit-of-work.ts";
+import type { Outcome } from "@openknot-ts/behavior";
 import { failure, success } from "@openknot-ts/behavior";
 import { plug, composeModule, defineApplication, resource, runApplication, unit } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
@@ -328,6 +329,7 @@ test("a read-only root cannot upgrade into a command", async () => {
       return success();
     },
   });
+  // @ts-expect-error A query that persists does not compile; the runtime refuses it too.
   const read = query({ requirements: { change }, run: (_, ctx) => ctx.change() });
   const app = await application([read]);
   try {
@@ -1139,6 +1141,145 @@ test("a driver cancelled before it enters the work reports the cancellation", as
     const result = await app.withScope((scope) => scope.resolve(root)(undefined, { signal: controller.signal }));
     assert.ok(result.isError && InputCancelledError.is(result.error));
     assert.equal(entered, false);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("work still running after a rollback writes nothing, through its own writes or the commands it calls", async () => {
+  const outcomes: string[] = [],
+    written: string[] = [];
+  const refused: unknown[] = [];
+  const rolledBack = Promise.withResolvers<void>(),
+    returned = Promise.withResolvers<void>();
+  const settled = Promise.withResolvers<void>();
+  const save = writer<(value: string) => Promise<void>>();
+  const nested = command<string>()({
+    requirements: { save },
+    run: async (value, ctx) => {
+      await ctx.save(value);
+      return success();
+    },
+  });
+  /** Writes and calls a command once it is released, which the command that failed does not wait for. */
+  const late = async (
+    release: Promise<void>,
+    stage: string,
+    ctx: { save(value: string): Promise<void>; nested(value: string): Promise<Outcome<void, Error>> },
+  ) => {
+    await release;
+    try {
+      await ctx.save(`${stage} write`);
+    } catch (error) {
+      refused.push(error);
+    }
+    const result = await ctx.nested(`${stage} command`);
+    refused.push(result.isError ? result.error : undefined);
+  };
+  const change = command({
+    requirements: { save, nested },
+    run: async (_, ctx) => {
+      await ctx.save("before");
+      void Promise.all([late(rolledBack.promise, "rolling back", ctx), late(returned.promise, "completed", ctx)]).then(
+        () => settled.resolve(),
+        settled.reject,
+      );
+      return failure(new Error("business failure"));
+    },
+  });
+  // The execution that calls the command lives on, so its signal cancels nothing the command left running.
+  const received = listener<void>()({
+    requirements: { change },
+    run: async (_input, ctx) => {
+      const result = await ctx.change();
+      assert.ok(result.isError);
+      returned.resolve();
+      await settled.promise;
+      return success();
+    },
+  });
+  const database = unitOfWork();
+  const driver = recording(outcomes);
+  const app = await application(
+    [
+      received,
+      plug({
+        port: save,
+        bind: () => async (value) => {
+          written.push(value);
+        },
+      }),
+      plug({
+        port: database,
+        bind: () => ({
+          transaction: (work, options) =>
+            driver.transaction(work, options).catch(async (error: unknown) => {
+              rolledBack.resolve();
+              // The native rollback takes a while, and the late work runs meanwhile.
+              await new Promise((resolve) => setTimeout(resolve, 10));
+              throw error;
+            }),
+        }),
+      }),
+    ],
+    database,
+  );
+  try {
+    await app.resolve(received)({ input: undefined });
+    assert.deepEqual(outcomes, ["rollback"]);
+    assert.deepEqual(written, ["before"]);
+    assert.equal(refused.length, 4);
+    for (const error of refused) {
+      assert.ok(UnitOfWorkError.is(error) && error.message === "The Unit of Work did not commit");
+    }
+  } finally {
+    await app.stop();
+  }
+});
+
+test("rollback and completion hooks write and call commands of their own after a rollback", async () => {
+  const outcomes: string[] = [],
+    written: string[] = [];
+  const save = writer<(value: string) => Promise<void>>();
+  const audit = command<string>()({
+    requirements: { save },
+    run: async (value, ctx) => {
+      await ctx.save(value);
+      return success();
+    },
+  });
+  const record = <E extends UowRolledBack | UowCompleted>(stage: string) =>
+    hook<E>()({
+      requirements: { save, audit },
+      run: async (_event, ctx) => {
+        await ctx.save(`${stage} write`);
+        return ctx.audit(`${stage} command`);
+      },
+    });
+  // The command a hook calls commits its own Unit of Work of the default driver, which has no hooks.
+  const database = unitOfWork({
+    hooks: {
+      afterRollback: [record<UowRolledBack>("rollback")],
+      afterCompletion: [record<UowCompleted>("completion")],
+    },
+  });
+  const change = command({ unitOfWork: database, run: () => failure(new Error("business failure")) });
+  const app = await application([
+    change,
+    plug({
+      port: save,
+      bind: () => async (value) => {
+        written.push(value);
+      },
+    }),
+    plug({ port: database, bind: () => recording(outcomes) }),
+    plug({ port: defaultUnitOfWork, bind: () => recording(outcomes) }),
+  ]);
+  try {
+    const result = await app.withScope((scope) => scope.resolve(change)());
+    assert.ok(result.isError && result.error.message === "business failure");
+    assert.deepEqual(outcomes, ["rollback", "commit", "commit"]);
+    assert.deepEqual(written, ["rollback write", "rollback command", "completion write", "completion command"]);
   } finally {
     await app.stop();
   }

@@ -1,5 +1,6 @@
 import { deleted } from "@openknot-ts/behavior";
 import type { CapabilityDefinition, CapabilityFields, Deleted } from "@openknot-ts/behavior";
+import { managedIdentity } from "@openknot-ts/behavior/internal/managed";
 import { upserted } from "@openknot-ts/flow";
 import type { CapabilityBinding, CapabilityWitness, UnitOfWorkImplementation, Upserted } from "@openknot-ts/flow";
 import { unit } from "@openknot-ts/wire";
@@ -8,7 +9,6 @@ import type { Column, InferSelectModel, SQL } from "drizzle-orm";
 import { getTableConfig as pgConfig, PgAsyncDatabase, PgTable } from "drizzle-orm/pg-core";
 import type { PgColumn, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { getTableConfig as sqliteConfig, SQLiteAsyncDatabase, SQLiteTable } from "drizzle-orm/sqlite-core";
-import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 
 type SQLiteSession = SQLiteAsyncDatabase<"async", unknown>;
 type PgSession = PgAsyncDatabase<PgQueryResultHKT>;
@@ -57,50 +57,35 @@ interface Engine {
 const resultRows = (query: PromiseLike<unknown>) => query as Promise<object[]>;
 function engineOf(session: SQLiteSession | PgSession, table: RowTable): Engine {
   if (is(session, SQLiteAsyncDatabase) && is(table, SQLiteTable)) {
-    return {
-      config: () => sqliteConfig(table),
-      insert: (values, target, update, where) => {
-        const insert = session.insert(table).values(values);
-        const query =
-          target === undefined
-            ? insert
-            : update === undefined
-              ? insert.onConflictDoNothing({ target: target as SQLiteColumn[] })
-              : insert.onConflictDoUpdate({
-                  target: target as SQLiteColumn[],
-                  set: update,
-                  ...(where === undefined ? {} : { setWhere: where }),
-                });
-        return resultRows(query.returning());
-      },
-      update: (set, where) => resultRows(session.update(table).set(set).where(where).returning()),
-      remove: (where) => resultRows(session.delete(table).where(where).returning()),
-      find: (where) => resultRows(session.select().from(table).where(where)),
-    };
+    // Both dialects build these queries through the same calls, which their types do not share.
+    return queriesOf(session as unknown as PgSession, table as unknown as PgTable, () => sqliteConfig(table));
   }
   if (is(session, PgAsyncDatabase) && is(table, PgTable)) {
-    return {
-      config: () => pgConfig(table),
-      insert: (values, target, update, where) => {
-        const insert = session.insert(table).values(values);
-        const query =
-          target === undefined
-            ? insert
-            : update === undefined
-              ? insert.onConflictDoNothing({ target: target as PgColumn[] })
-              : insert.onConflictDoUpdate({
-                  target: target as PgColumn[],
-                  set: update,
-                  ...(where === undefined ? {} : { setWhere: where }),
-                });
-        return resultRows(query.returning());
-      },
-      update: (set, where) => resultRows(session.update(table).set(set).where(where).returning()),
-      remove: (where) => resultRows(session.delete(table).where(where).returning()),
-      find: (where) => resultRows(session.select().from(table).where(where)),
-    };
+    return queriesOf(session, table, () => pgConfig(table));
   }
   throw new TypeError("The Drizzle session and table must use the same supported dialect");
+}
+function queriesOf(session: PgSession, table: PgTable, config: Engine["config"]): Engine {
+  return {
+    config,
+    insert: (values, target, update, where) => {
+      const insert = session.insert(table).values(values);
+      const query =
+        target === undefined
+          ? insert
+          : update === undefined
+            ? insert.onConflictDoNothing({ target: target as PgColumn[] })
+            : insert.onConflictDoUpdate({
+                target: target as PgColumn[],
+                set: update,
+                ...(where === undefined ? {} : { setWhere: where }),
+              });
+      return resultRows(query.returning());
+    },
+    update: (set, where) => resultRows(session.update(table).set(set).where(where).returning()),
+    remove: (where) => resultRows(session.delete(table).where(where).returning()),
+    find: (where) => resultRows(session.select().from(table).where(where)),
+  };
 }
 interface Plan {
   readonly key: readonly Property[];
@@ -157,6 +142,32 @@ function select(state: object, properties: readonly Property[], excluded: Readon
       .map(([key]) => [key, Reflect.get(state, key)]),
   );
 }
+/** Refuses a state with a value that no column stores: its receipt would say that it was. */
+function requireColumns(state: object, plan: Plan, capabilities: readonly CapabilityBinding[]) {
+  for (const [name, value] of Object.entries(state)) {
+    if (
+      value !== undefined &&
+      !Object.hasOwn(plan.columns, name) &&
+      !capabilities.some(({ capability }) => capability.fields.includes(name)) &&
+      !(name === "entity" && managedIdentity(state) !== undefined)
+    ) {
+      throw new TypeError(`The ${plan.name} table has no column for the state's ${name}`);
+    }
+  }
+}
+const isEmptied = (state: object, name: string) => Object.hasOwn(state, name) && Reflect.get(state, name) === undefined;
+/** What an update writes: a field that the state holds as undefined has no value, so its nullable column is emptied. */
+function selectUpdate(state: object, plan: Plan, excluded: ReadonlySet<string>) {
+  const emptied = plan.updatable
+    .filter(([name, column]) => !column.notNull && !excluded.has(name) && isEmptied(state, name))
+    .map(([name]) => [name, null]);
+  return { ...select(state, plan.updatable, excluded), ...Object.fromEntries(emptied) };
+}
+/** The state as the database stored it. A field that the state holds as undefined stays so over a NULL. */
+function receiptOf<S extends object, R>(state: S, row: object) {
+  const values = Object.entries(row).filter(([name, value]) => value !== null || !isEmptied(state, name));
+  return { ...state, ...Object.fromEntries(values) } as S & R;
+}
 function prepare(state: object, capabilities: readonly CapabilityBinding[], operation: WriteOperation) {
   return capabilities.map(({ capability, implementation }) => {
     if (
@@ -177,11 +188,13 @@ type BoundFields<C extends readonly CapabilityBinding[]> =
 /** A table must store every field of the capabilities it is bound to, with the column types the state carries. */
 type StoresFields<T extends RowTable, C extends readonly CapabilityBinding[]> =
   Row<T> extends BoundFields<C> ? [] : [tableDoesNotStoreTheFieldsOfItsCapabilities: never];
+/** A state's fields that the table has no column for, which nothing can satisfy; `entity` names a managed state. */
+type StoresState<S, T extends RowTable> = { readonly [K in Exclude<keyof S, keyof Row<T> | "entity">]?: never };
 /** What the writer applied: the exact bindings it was given, which Flow compares with the model's. */
 export interface DrizzleWriter<T extends RowTable, C extends readonly CapabilityBinding[]> {
   readonly [CapabilityWitness]?: C;
-  upsert<S extends RowInput<T>>(state: S): Promise<Upserted<S & Row<T>>>;
-  upsertAll<S extends RowInput<T>>(states: readonly S[]): Promise<Upserted<S & Row<T>>[]>;
+  upsert<S extends RowInput<T>>(state: S & StoresState<S, T>): Promise<Upserted<S & Row<T>>>;
+  upsertAll<S extends RowInput<T>>(states: readonly (S & StoresState<S, T>)[]): Promise<Upserted<S & Row<T>>[]>;
   delete<S extends RowInput<T>>(state: S): Promise<Deleted<S & Row<T>>>;
   deleteAll<S extends RowInput<T>>(states: readonly S[]): Promise<Deleted<S & Row<T>>[]>;
 }
@@ -196,13 +209,18 @@ export function createDrizzleWriter({ transaction }: { readonly transaction: Wri
       const session = await transaction.current();
       const engine = engineOf(session, table);
       const plan = planOf(table, engine);
+      if (operation === "upsert") {
+        for (const state of states) {
+          requireColumns(state, plan, capabilities);
+        }
+      }
       const results = [];
       for (let i = 0; i < states.length; i++) {
         const state = states[i]!;
         const effects = prepared[i]!;
         const excluded = new Set(effects.flatMap((effect) => [...effect.fields]));
         const insert = select(state, plan.insertable, excluded);
-        const update = select(state, plan.updatable, excluded);
+        const update: Record<string, unknown> = selectUpdate(state, plan, excluded);
         const extra: Record<string, unknown> = {};
         let stored: boolean | undefined;
         let conflict: CapabilityWrite["conflict"];
@@ -303,7 +321,7 @@ export function createDrizzleWriter({ transaction }: { readonly transaction: Wri
           }
           throw new Error(`No row affected in ${plan.name}`);
         }
-        const merged = { ...state, ...row } as S & Row<T>;
+        const merged = receiptOf<S, Row<T>>(state, row);
         results.push(operation === "delete" ? deleted(merged) : upserted(merged));
       }
       return results;

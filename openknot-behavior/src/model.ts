@@ -176,6 +176,8 @@ function createModel(options: {
     }
     return success(state);
   };
+  // The states a schema produced for a mutation. Its output need not be its input, so it cannot check them again.
+  const parsed = new WeakSet<object>();
   const methods: Record<string, ModelQuery> = Object.create(null) as Record<string, ModelQuery>;
   for (const [kind, definitions] of [
     ["mutation", options.mutations],
@@ -217,12 +219,20 @@ function createModel(options: {
           if (changed.isError) {
             return changed;
           }
-          return validate(changed.value);
+          const validated = validate(changed.value);
+          if (schema !== undefined && !validated.isError) {
+            const state = validated.value;
+            if (typeof state === "object" && state !== null) {
+              parsed.add(state);
+            }
+          }
+          return validated;
         });
     }
   }
   return Object.freeze({
-    [ValidateModel]: validate,
+    [ValidateModel]: (state: unknown) =>
+      typeof state === "object" && state !== null && parsed.has(state) ? success(state) : validate(state),
     capabilities,
     ...(modelName === undefined ? {} : { name: modelName }),
     ...methods,

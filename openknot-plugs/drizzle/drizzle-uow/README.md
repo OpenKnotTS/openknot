@@ -60,6 +60,7 @@ handler → first transaction.current(): BEGIN → beforeCommit hooks → COMMIT
 
 - Work that never calls `current()` opens no transaction and holds no connection.
 - Commit and rollback are `database.transaction()`'s. Rollback discards effects and publications; a failure after commit keeps the writes and is reported as `PostCommitError`.
+- On PostgreSQL a failed statement aborts the whole transaction, also when the handler catches the failure, and PostgreSQL answers its `COMMIT` with a silent rollback. Before the commit of a command one `select 1` finds this out, and the command fails with a `UnitOfWorkError` instead of reporting a success that saved nothing. To go on after an expected failure, run that statement in a nested `session.transaction()`, a savepoint.
 - Cancellation is checked before the work and before opening the transaction; in-flight SQL is not interrupted.
 - Synchronous drivers are rejected; the driver must await the callback and resolve after commit.
 - Flow's read-only mode prevents nested commands; database-level read-only needs driver support.

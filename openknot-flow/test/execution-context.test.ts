@@ -73,7 +73,7 @@ test("withExecution hands the caller's own state back unless frame, signal, acto
   });
 });
 
-test("withWork and withState each change one thing and keep the rest of the context", () => {
+test("withWork and withSettling change what they name and keep the rest of the context", () => {
   const carrier = createExecutionContext<Work>();
   const frame = frameOf();
   const state: ExecutionState = { signal: signal(), actor: undefined, propagation: { traceparent: "state" } };
@@ -82,7 +82,9 @@ test("withWork and withState each change one thing and keep the rest of the cont
   carrier.enter(frame, state, () =>
     carrier.withWork(work, () => {
       assert.deepEqual([carrier.work(), carrier.frame(), carrier.execution()], [work, frame, state]);
-      carrier.withState(after, () => {
+      assert.equal(carrier.snapshot()!.settles, undefined);
+      carrier.withSettling(after, () => {
+        assert.equal(carrier.snapshot()!.settles, work);
         assert.deepEqual([carrier.work(), carrier.frame(), carrier.execution()], [work, frame, after]);
         assert.equal(carrier.executionSignal(), after.signal);
       });

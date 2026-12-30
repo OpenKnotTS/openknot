@@ -11,14 +11,14 @@ import { test } from "node:test";
 
 const items = sqliteTable("items", { id: text().primaryKey(), name: text().notNull(), version: integer().notNull() });
 const itemsDdl = "CREATE TABLE items (id TEXT PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL)";
-const Item = model<{ id: string; name: string; note?: string }>()({ capabilities: [versioned()] });
+const Item = model<{ id: string; name: string }>()({ capabilities: [versioned()] });
 const itemWriter = writer(Item);
 const storage = plug({
   port: itemWriter,
   requirements: { drizzleWriter },
   bind: ({ drizzleWriter, capabilities }) => drizzleWriter(items, capabilities),
 });
-const save = command<{ id: string; name: string; note?: string; version?: number }>()({
+const save = command<{ id: string; name: string; version?: number }>()({
   requirements: { itemWriter },
   run: async (state, ctx) => success(await ctx.itemWriter.upsert(state)),
 });
@@ -144,13 +144,13 @@ test("versions that are not positive integers are defects", async () => {
   }
 });
 
-test("receipts carry the stored version, in input order, and keep fields that are not columns", async () => {
+test("receipts carry the stored version, in input order", async () => {
   const { app, database, stop } = await start();
   try {
-    const inserted = await app.withScope((scope) => scope.resolve(save)({ id: "a", name: "first", note: "kept" }));
+    const inserted = await app.withScope((scope) => scope.resolve(save)({ id: "a", name: "first" }));
     assert.ok(!inserted.isError);
     assert.equal(inserted.value.changeType, "upserted");
-    assert.deepEqual(inserted.value.next, { ...stored("a", "first", 1), note: "kept" });
+    assert.deepEqual(inserted.value.next, stored("a", "first", 1));
     const batch = await app.withScope((scope) =>
       scope.resolve(saveAll)([
         { id: "c", name: "third" },

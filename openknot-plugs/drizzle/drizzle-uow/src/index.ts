@@ -1,6 +1,8 @@
 import type { UnitOfWorkImplementation, UnitOfWorkOptions } from "@openknot-ts/flow";
+import { is, sql } from "drizzle-orm";
 import type { MySqlAsyncDatabase, MySqlQueryResultHKT } from "drizzle-orm/mysql-core";
-import type { PgAsyncDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
+import type { PgQueryResultHKT } from "drizzle-orm/pg-core";
+import { PgAsyncDatabase } from "drizzle-orm/pg-core";
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core";
 import { AsyncLocalStorage } from "node:async_hooks";
 
@@ -33,6 +35,16 @@ export interface DrizzleUnitOfWorkOptions<Session, Config> {
   readonly transactionConfig?: (options: UnitOfWorkOptions) => NoInfer<Config>;
 }
 
+/**
+ * PostgreSQL answers the COMMIT of a transaction that a failed statement aborted with a rollback and no error, although
+ * the work may have caught that failure. Such a transaction refuses any statement, so this one fails it instead.
+ */
+async function refuseAborted(session: unknown): Promise<void> {
+  if (is(session, PgAsyncDatabase)) {
+    await session.execute(sql`select 1`);
+  }
+}
+
 interface Work<Session> {
   readonly execution: UnitOfWorkOptions;
   session: Session | undefined;
@@ -63,6 +75,10 @@ export function drizzleUnitOfWork<Session, Config, Database extends DrizzleDatab
         work.session = session;
         opened.resolve(session);
         await work.ended.promise;
+        // Read-only work has nothing to lose to a rollback.
+        if (work.execution.mode === "read-write") {
+          await refuseAborted(session);
+        }
       }, config),
     );
     // A transaction that fails to open fails the access that opened it; its outcome is awaited when the work ends.

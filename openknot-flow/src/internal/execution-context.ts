@@ -15,6 +15,8 @@ interface Context<Work extends { readonly context: ExecutionState }, Write exten
   readonly frame?: ExecutionFrame | undefined;
   readonly work?: Work | undefined;
   readonly execution?: ExecutionState | undefined;
+  /** The Unit of Work whose own work after its transaction the code runs in, as its hooks and effects do. */
+  readonly settles?: Work | undefined;
   /** The write the code runs directly inside; an execution or a Unit of Work it starts runs inside none. */
   readonly write?: Write | undefined;
 }
@@ -69,14 +71,21 @@ export function createExecutionContext<
     withWork<T>(current: Work, run: () => T): T {
       return contexts.run({ ...contexts.getStore(), work: current, write: undefined }, run);
     },
-    /** Runs work as another execution of the same frame and Unit of Work, as work after the transaction does. */
-    withState<T>(state: ExecutionState, run: () => T): T {
-      return contexts.run({ ...contexts.getStore(), execution: state }, run);
+    /** Runs a Unit of Work's own work after its transaction, as another execution of the same frame. */
+    withSettling<T>(state: ExecutionState, run: () => T): T {
+      const context = contexts.getStore();
+      return contexts.run({ ...context, execution: state, settles: context?.work }, run);
     },
     /** Runs a write's own code, which only the writes directly inside it can see it from. */
     withWrite<T>(current: Write, run: () => T, snapshot = contexts.getStore()): T {
       return contexts.run(
-        { frame: snapshot?.frame, work: snapshot?.work, execution: snapshot?.execution, write: current },
+        {
+          frame: snapshot?.frame,
+          work: snapshot?.work,
+          execution: snapshot?.execution,
+          settles: snapshot?.settles,
+          write: current,
+        },
         run,
       );
     },

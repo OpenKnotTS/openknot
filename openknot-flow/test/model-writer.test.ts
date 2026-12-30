@@ -351,3 +351,58 @@ test("persist accepts a resolved model writer and operation output", async () =>
     await app.stop();
   }
 });
+
+test("a state that a mutation returned is stored although its schema takes another input", async () => {
+  const parse = (value: unknown) => {
+    const { id, at } = value as { id: string; at: unknown };
+    return typeof at === "string" && !Number.isNaN(Date.parse(at))
+      ? { value: { id, at: new Date(at) } }
+      : { issues: [{ message: "at is not a date text" }] };
+  };
+  const Visit = model({
+    invariants: {
+      "~standard": {
+        version: 1 as const,
+        vendor: "test",
+        types: undefined as unknown as { input: { id: string; at: string }; output: { id: string; at: Date } },
+        validate: parse,
+      },
+    },
+    mutations: { plan: (id: string, at: string) => success({ id, at }) },
+  });
+  const visits = writer(Visit);
+  const written: unknown[] = [];
+  const storage = plug({
+    port: visits,
+    bind: () => ({
+      upsert: async (s) => {
+        written.push(s);
+        return upserted(s);
+      },
+      upsertAll: async (ss) => ss.map(upserted),
+      delete: async (s) => deleted(s),
+      deleteAll: async (ss) => ss.map(deleted),
+    }),
+  });
+  const change = command<boolean>()({
+    requirements: { visits },
+    run: async (made, ctx) => {
+      const planned = Visit.plan("a", "2026-01-02");
+      if (planned.isError) {
+        return planned;
+      }
+      return success(await ctx.visits.upsert(made ? planned.value : { ...planned.value, at: new Date(Number.NaN) }));
+    },
+  });
+  const app = await application([storage, change]);
+  try {
+    const stored = await app.withScope((scope) => scope.resolve(change)(true));
+    assert.ok(!stored.isError);
+    assert.deepEqual(written, [{ id: "a", at: new Date("2026-01-02") }]);
+    const invalid = await app.withScope((scope) => scope.resolve(change)(false));
+    assert.ok(invalid.isError && InternalFlowError.is(invalid.error) && ModelValidationError.is(invalid.error.cause));
+    assert.equal(written.length, 1);
+  } finally {
+    await app.stop();
+  }
+});

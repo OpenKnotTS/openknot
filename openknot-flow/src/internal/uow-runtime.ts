@@ -69,6 +69,13 @@ function committedOf(work: Work): CommitContext {
   return work.journal?.committed ?? withoutReceipts;
 }
 
+/** Whether the Unit of Work ended, or is rolling back, without a commit. */
+function uncommitted(work: Work): boolean {
+  return !work.committed && (work.phase === "cleanup" || work.phase === "complete");
+}
+
+const notCommitted = (): Error => UnitOfWorkError("The Unit of Work did not commit");
+
 /** A beforeCommit hook's internal failure and this execution's own cancellation keep their classification. */
 function ownFailure(error: Error, signal: AbortSignal): boolean {
   return (
@@ -90,7 +97,17 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
     return current?.phase === "run" || current?.phase === "beforeCommit" ? current : undefined;
   }
 
-  const write = createWrites(current, commits, activeWork, journalOf);
+  /**
+   * The refusal of a change from work that a Unit of Work which did not commit left running: outside the transaction it
+   * would persist alone. The Unit of Work's own hooks after the rollback change what they need.
+   */
+  function abandoned(): Error | undefined {
+    const context = current.snapshot();
+    const work = context?.work;
+    return work !== undefined && context?.settles !== work && uncommitted(work) ? notCommitted() : undefined;
+  }
+
+  const write = createWrites(current, commits, activeWork, abandoned, journalOf);
 
   function active(): Work | undefined {
     return activeWork(currentWork());
@@ -204,13 +221,15 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
     const afterTransaction = <R>(run: (state: ExecutionState) => Promise<R>): Promise<R> => {
       settled ??= executionLifetime();
       const state: ExecutionState = Object.freeze({ ...work.context, signal: settled.signal });
-      return current.withState(state, () => run(state));
+      return current.withSettling(state, () => run(state));
     };
 
     const hasHooks = (phase: keyof UowHooks): boolean => (work.driver.hooks[phase]?.length ?? 0) > 0;
 
     try {
       try {
+        commits.begin(work.token);
+
         const returned = await work.driver.implementation.transaction(
           async () => {
             if (entered) {
@@ -274,6 +293,8 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
             }
 
             if (work.failed !== undefined) {
+              // Nothing joins work that is rolling back: the driver has left its transaction before Flow learns of it.
+              work.phase = "cleanup";
               rollback = new Error("Unit of Work rollback");
               throw rollback;
             }
@@ -533,6 +554,11 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
         return result;
       }
 
+      const refusal = mode === "read-write" ? abandoned() : undefined;
+      if (refusal !== undefined) {
+        return failure(refusal);
+      }
+
       const work: Work = {
         driver,
         mode,
@@ -566,8 +592,8 @@ export function createUnitOfWorkExecutor(tracing?: Tracing, logs?: ExecutionLogs
       }
 
       // Work that did not commit publishes nothing, from its cleanup or from anything of it still running.
-      if (work?.phase === "cleanup" && !work.committed) {
-        throw UnitOfWorkError("The Unit of Work did not commit");
+      if (work !== undefined && uncommitted(work)) {
+        throw notCommitted();
       }
 
       const committed = work === undefined ? undefined : committedOf(work);

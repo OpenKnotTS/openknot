@@ -132,7 +132,7 @@ type Managed<T> = T extends { readonly entity: infer E extends string; readonly 
     : T
   : never;
 
-type Element<T> = T extends readonly (infer Item)[] ? Item : T;
+export type Element<T> = T extends readonly (infer Item)[] ? Item : T;
 
 type UpsertedState<T> = T extends Upserted<infer State> ? State : never;
 

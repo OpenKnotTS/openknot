@@ -72,6 +72,20 @@ plug({
     unversioned: drizzleWriter(roleTable, capabilities.unversioned),
   }),
 });
+const managed = writer(model<{ entity: "role"; id: string; name: string }>()({}));
+plug({
+  port: managed,
+  requirements: { drizzleWriter },
+  // The entity name is the model's constant: a table need not repeat it.
+  bind: ({ drizzleWriter, capabilities }) => drizzleWriter(roleTable, capabilities),
+});
+const noted = writer(model<{ id: string; name: string; note?: string }>()({}));
+plug({
+  port: noted,
+  requirements: { drizzleWriter },
+  // @ts-expect-error a table without a column for a field of the state would lose it
+  bind: ({ drizzleWriter, capabilities }) => drizzleWriter(roleTable, capabilities),
+});
 const draft: DraftOf<typeof Role> = { id: "a", name: "name" };
 const stored: StateOf<typeof Role> = { ...draft, version: 1 };
 // @ts-expect-error stored states require version

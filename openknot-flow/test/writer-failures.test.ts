@@ -92,6 +92,7 @@ async function call(caller: Caller, kind: Kind, cancelled: boolean, decorated: b
       requirements: { save },
       run: async (_, ctx) => (await body(ctx.save), success()),
     }),
+    // @ts-expect-error A query that persists does not compile; the runtime refuses it too.
     query: query({
       unitOfWork: database,
       requirements: { save },

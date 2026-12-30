@@ -28,6 +28,15 @@ The [quick-start](../../../example/quick-start/src/plugs/io/index.ts) example wi
 
 `drizzleWriter(table, capabilities)` takes the `capabilities` that `bind` receives, a tuple typed from the model (`CapabilityBindings<M>`). Omitting them, passing `[]` or another model's bindings does not compile, and neither does a table whose columns do not hold the capabilities' fields with the same types: a nullable `version` column.
 
+**What an upsert stores.** Every value of the state must have a column. A model with a field that the table lacks does not compile, and a state that still carries such a value is a `TypeError` before anything is written, for the whole batch. Only the `entity` name of a managed state needs no column: it is the model's constant and stays in the receipt. For a value the state does not hold:
+
+| The state | On an update |
+| --- | --- |
+| holds the field as `undefined` | A nullable column becomes `NULL`, and the receipt keeps `undefined`. A `NOT NULL` column keeps its value. |
+| does not have the field | The column keeps its value: it may be one that the model does not know, such as `created_at`. |
+
+To remove an optional field, a mutation therefore returns it as `undefined` (`{ ...role, note: undefined }`) instead of leaving it out. An inserted row takes the column's default in both cases.
+
 A capability implementation created by `writerCapability({ write })` receives the state and the operation (`"upsert"` or `"delete"`) and returns a `CapabilityWrite`:
 
 | Field | Meaning |

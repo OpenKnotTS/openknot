@@ -61,13 +61,14 @@ export interface Write {
 type WriteContext = Pick<ReturnType<typeof createExecutionContext<Work, Write>>, "snapshot" | "withWrite">;
 
 /**
- * The executor's `write`, from its async context, its commit listeners, how it finds the work that is active and
- * that work's journal.
+ * The executor's `write`, from its async context, its commit listeners, how it finds the work that is active, the
+ * refusal of a write from work that did not commit, and the active work's journal.
  */
 export function createWrites(
   current: WriteContext,
   commits: Pick<ReturnType<typeof createCommitListeners>, "size" | "announce">,
   activeWork: (work: Work | undefined) => Work | undefined,
+  abandoned: () => Error | undefined,
   journalOf: (work: Work) => Journal,
 ) {
   /** Records each write in its Unit of Work or delivers its own standalone changes. */
@@ -85,6 +86,10 @@ export function createWrites(
       }
       return failure;
     };
+    const refusal = abandoned();
+    if (refusal !== undefined) {
+      throw raise(refusal);
+    }
     // Whatever a check throws, returned by an invariant or thrown, is an internal failure of the execution that made the
     // state: the write never starts and nothing of it is recorded. A caller that catches it sees it, unless cancelled.
     let checked: ReadonlySet<unknown> | undefined;

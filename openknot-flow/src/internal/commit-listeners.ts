@@ -8,6 +8,12 @@ import type { CommitListener, CommittedChange, EntityIdentity } from "./wire/cha
 export function createCommitListeners() {
   const listeners = new Set<CommitListener>();
 
+  function begin(transaction: object): void {
+    for (const listener of listeners) {
+      listener.began?.(transaction);
+    }
+  }
+
   function record(identity: EntityIdentity): void {
     for (const listener of listeners) {
       listener.recorded(identity);
@@ -96,6 +102,7 @@ export function createCommitListeners() {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    begin,
     record,
     announce,
     settle,

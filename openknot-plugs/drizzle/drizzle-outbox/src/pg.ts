@@ -24,10 +24,20 @@ export const outboxTable = pgTable(
 
 interface PostgresDatabase {
   execute(query: SQL, mode: "objects"): PromiseLike<readonly Readonly<Record<string, unknown>>[]>;
+  transaction<T>(work: (session: PostgresDatabase) => Promise<T>): Promise<T>;
 }
 
 /** The outbox store over PostgreSQL, saving records in the Drizzle Unit of Work's transaction. */
 export const drizzleOutbox = drizzleOutboxOf<PostgresDatabase>({
   now: sql`(extract(epoch from statement_timestamp()) * 1000)::bigint`,
   rows: async (database, query) => database.execute(query, "objects"),
+  // The lock is a statement of its own: the claim after it then reads what the claim that held the lock committed.
+  claim: (database, name, query) =>
+    database.transaction(async (session) => {
+      await session.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`openknot_outbox:${name}`}, 0))`,
+        "objects",
+      );
+      return session.execute(query, "objects");
+    }),
 });

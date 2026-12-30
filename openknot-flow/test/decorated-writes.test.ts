@@ -78,7 +78,8 @@ async function execute(options: Run) {
     where === "command"
       ? command({ unitOfWork: database, requirements: { save }, run: (_, ctx) => body(ctx) })
       : where === "query"
-        ? query({ unitOfWork: database, requirements: { save }, run: (_, ctx) => body(ctx) })
+        ? // @ts-expect-error A query that persists does not compile; the runtime refuses it too.
+          query({ unitOfWork: database, requirements: { save }, run: (_, ctx) => body(ctx) })
         : hook()({ requirements: { save }, run: (_, ctx) => body(ctx) });
   const implementation: Save = options.implementation ?? (async (value) => upserted(value));
   const definitions: Definition[] = [
@@ -1694,14 +1695,15 @@ test("an inner writer called from afterCommit delivers as a standalone write", a
   assert.ok(events.includes("committed:set:late:after"), events.join());
 });
 
-test("a write continued after transaction failure starts its own join and delivery", async () => {
+test("a write continued after transaction failure is refused and delivers nothing", async () => {
   const { createUnitOfWorkExecutor } = await import("../src/internal/uow-runtime.ts");
   const { start } = await import("./fixtures/uow-executor.ts");
   const uow = createUnitOfWorkExecutor();
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const done = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<unknown>();
   const binding = {};
+  const written: string[] = [];
   const delivered: string[] = [];
   uow.subscribe({
     recorded: () => {},
@@ -1718,21 +1720,19 @@ test("a write continued after transaction failure starts its own join and delive
           async () => {
             started.resolve();
             await release.promise;
-            const state = role("late", "state");
-            await uow.write(
-              async () => {
-                await uow.write(() => upserted(state), [], binding);
-                return upserted(state);
+            return uow.write(
+              () => {
+                written.push("late");
+                return upserted(role("late", "state"));
               },
               [],
               binding,
             );
-            done.resolve();
           },
           [],
           binding,
         ),
-      ).catch(done.reject);
+      ).then(done.resolve, done.resolve);
       return success();
     },
     {
@@ -1747,8 +1747,11 @@ test("a write continued after transaction failure starts its own join and delive
   );
   assert.equal(outcome.isError, true);
   release.resolve();
-  await done.promise;
-  assert.deepEqual(delivered, ["late"]);
+  const error = await done.promise;
+  assert.ok(InternalFlowError.is(error));
+  assert.ok(UnitOfWorkError.is(error.cause) && error.cause.message === "The Unit of Work did not commit");
+  assert.deepEqual(written, []);
+  assert.deepEqual(delivered, []);
 });
 
 test("a standalone writer outside an execution classifies a foreign Flow error", async () => {
@@ -1891,6 +1894,7 @@ test("a write that starts the next call of its writer before it ends is the only
     current,
     createCommitListeners(),
     (work) => work,
+    () => undefined,
     () => assert.fail("no Unit of Work here"),
   );
   const binding = {};
@@ -2010,6 +2014,7 @@ test("an aborted query catches cancellation for a read-only override writer", as
   const save = writer<Save>();
   const database = unitOfWork();
   let caught: unknown;
+  // @ts-expect-error A query that persists does not compile; the runtime refuses it too.
   const action = query({
     unitOfWork: database,
     requirements: { save },
@@ -2308,53 +2313,28 @@ test("a failure from a different writer is classified at its own boundary", asyn
   assert.equal(caught.cause.cause, foreign);
 });
 
-test("a late write after its transaction ended classifies its failure in its own chain", async () => {
+test("a late write after its Unit of Work committed classifies its failure in its own chain", async () => {
   const { createUnitOfWorkExecutor } = await import("../src/internal/uow-runtime.ts");
   const { start } = await import("./fixtures/uow-executor.ts");
   const uow = createUnitOfWorkExecutor();
   const binding = {};
-  const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const done = Promise.withResolvers<unknown>();
   const foreign = PostCommitError("changes", new Error("foreign"));
-  const outcome = await start(
-    uow,
-    async () => {
-      void Promise.resolve(
-        uow.write(
-          async () => {
-            started.resolve();
-            await release.promise;
-            return uow.write(
-              () => {
-                throw foreign;
-              },
-              [],
-              binding,
-            );
-          },
-          [],
-          binding,
-        ),
-      ).then(done.resolve, done.resolve);
-      return success();
-    },
-    {
-      implementation: {
-        async transaction(work) {
-          void work().catch(() => {});
-          await started.promise;
-          throw new Error("transaction failed");
-        },
-      },
-    },
-  );
-  assert.equal(outcome.isError, true);
+  const fail = () => {
+    throw foreign;
+  };
+  const outcome = await start(uow, async () => {
+    void release.promise
+      .then(() => uow.write(async () => uow.write(fail, [], binding), [], binding))
+      .then(done.resolve, done.resolve);
+    return success();
+  });
+  assert.equal(outcome.isError, false);
   release.resolve();
   const error = await done.promise;
   assert.ok(InternalFlowError.is(error));
-  assert.ok(InternalFlowError.is(error.cause));
-  assert.equal(error.cause.cause, foreign);
+  assert.equal(error.cause, foreign);
 });
 
 test("a callback from an ended child is independent of the still running ancestor", async () => {

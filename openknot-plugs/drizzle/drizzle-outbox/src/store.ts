@@ -20,6 +20,8 @@ export interface Transaction<D> {
 export interface Dialect<D> {
   readonly now: SQL;
   rows(database: D, query: SQL): Promise<readonly Row[]>;
+  /** Runs a statement as `rows` does, while no other claim of `name` runs: each sees what the one before it claimed. */
+  claim(database: D, name: string, query: SQL): Promise<readonly Row[]>;
 }
 
 type ResolvesTransaction<T extends Requirement, D> =
@@ -76,7 +78,7 @@ function outboxOf<D>(transaction: Transaction<D>, dialect: Dialect<D>, leaseMs: 
       );
     },
     async claim(name, owner, limit) {
-      const rows = await run(sql`
+      const claim = sql`
         update ${table} set claimed_by = ${owner}, claimed_until = ${now} + ${leaseMs}
         where sequence in (
           select sequence from ${table}
@@ -87,7 +89,8 @@ function outboxOf<D>(transaction: Transaction<D>, dialect: Dialect<D>, leaseMs: 
           select 1 from ${table} other
           where other.name = ${name} and ${held(owner)}
         )
-        returning sequence, id, name, message, propagation`);
+        returning sequence, id, name, message, propagation`;
+      const rows = await dialect.claim(await transaction.current(), name, claim);
       return rows
         .map((row) => ({ row, sequence: Number(row.sequence) }))
         .sort((a, b) => a.sequence - b.sequence)

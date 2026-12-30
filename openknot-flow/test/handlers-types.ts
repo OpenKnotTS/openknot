@@ -1,6 +1,7 @@
 import type { HandlerInput, HandlerOutput, HandlerErrors } from "../src/index.ts";
-import { command, expose, guard, hook, listener, query } from "../src/index.ts";
-import { error, failure, reader, success } from "@openknot-ts/behavior";
+import { command, expose, guard, hook, listener, query, writer } from "../src/index.ts";
+import type { Deleted, Upserted } from "../src/index.ts";
+import { error, failure, model, reader, success } from "@openknot-ts/behavior";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 type Assert<T extends true> = T;
@@ -60,3 +61,32 @@ listener({ run: (id: string) => success(id) });
 expose({ run: (id: string) => success(id) });
 // @ts-expect-error The empty call carries the declared types, so leaving it out does not compile.
 command<string, number>({ run: (id: string) => success(id.length) });
+
+// A query's Unit of Work is read-only, so what persists cannot be required by one.
+interface Note {
+  readonly id: string;
+}
+const save = writer<(note: Note) => Promise<Upserted<Note>>>();
+const saveAll = writer<(notes: readonly Note[]) => Promise<readonly Upserted<Note>[]>>();
+const change = writer<(note: Note) => Promise<Upserted<Note> | Deleted<Note>>>();
+const notes = writer(model<Note>()({}));
+const count = writer<(name: string) => Promise<void>>();
+// @ts-expect-error A query cannot require a command.
+query({ requirements: { declared }, run: () => success() });
+// @ts-expect-error A query cannot require a writer that returns a receipt.
+query({ requirements: { read, save }, run: () => success() });
+// @ts-expect-error A query cannot require a writer that returns receipts.
+query({ requirements: { saveAll }, run: () => success() });
+// @ts-expect-error A query cannot require a writer that may return a receipt.
+query<string>()({ requirements: { change }, run: () => success() });
+// @ts-expect-error A query cannot require a model writer.
+query({ requirements: { notes }, run: () => success() });
+// Reads, other queries and writers that persist nothing, such as a metric, stay available.
+query<string>()({
+  requirements: { read, lookup, count },
+  run: async (id, ctx) => {
+    await ctx.count("lookup");
+    return ctx.lookup(id);
+  },
+});
+command({ requirements: { declared, save, saveAll, change, notes, count }, run: () => success() });

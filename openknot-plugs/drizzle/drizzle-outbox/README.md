@@ -25,7 +25,7 @@ A PostgreSQL pool comes from [`@openknot-ts/postgres-client`](../../postgres/pos
 ## Behavior
 
 - A publication outside the Unit of Work's transaction fails. Delivery runs outside any transaction.
-- A claim is one `UPDATE … RETURNING`: the oldest records of a name for one owner, unless another owner holds an unexpired claim. Leases follow the database clock.
+- A claim is one `UPDATE … RETURNING`: the oldest records of a name for one owner, unless another owner holds an unexpired claim. On PostgreSQL it runs in a short transaction behind an advisory lock of the name, so that instances claim a name one after the other. Leases follow the database clock.
 - `heldFor` is one `SELECT` with one reading of the database clock and the claim's own definition of a held name, so its answer is consistent with the claim that follows it: `undefined` when the name has no pending record, `0` when it has some that no other owner holds, otherwise the milliseconds until the last claim of another owner ends (at least 1).
 - Before each send the dispatcher renews its claim, which also tells it whether another owner took over.
 - Delivered records are deleted; undelivered ones keep their attempt count and last error.
@@ -34,7 +34,7 @@ A PostgreSQL pool comes from [`@openknot-ts/postgres-client`](../../postgres/pos
 
 `pnpm --filter @openknot-ts/drizzle-outbox example` runs [examples/outbox.ts](examples/outbox.ts): a role and its event committed to SQLite, delivered with its `messageId`.
 
-[test/sqlite.test.ts](test/sqlite.test.ts) covers atomic commits, rollbacks, publications outside the transaction, claims, leases and order. [test/postgres.integration.ts](test/postgres.integration.ts) covers PostgreSQL with four concurrent owners:
+[test/sqlite.test.ts](test/sqlite.test.ts) covers atomic commits, rollbacks, publications outside the transaction, claims, leases and order. [test/postgres.integration.ts](test/postgres.integration.ts) covers PostgreSQL: four owners racing for the same records, and a caught statement failure that aborts the transaction:
 
 ```sh
 DATABASE_URL=postgres://user:password@localhost:5432/db pnpm --filter @openknot-ts/drizzle-outbox test:postgres

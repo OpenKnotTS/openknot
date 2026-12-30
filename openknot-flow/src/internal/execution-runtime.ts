@@ -108,6 +108,9 @@ export function createExecutionEnvironment(uow: UnitOfWorkExecutor) {
                 options.propagation === undefined ? undefined : Object.freeze({ ...options.propagation });
             }
             const metadata = (frame.execution ??= executionIdentity(options.actor));
+            if (options.actor !== undefined && options.actor !== metadata.actor) {
+              throw new TypeError("Nested work keeps the actor of the input it runs for and cannot be given another");
+            }
             const propagation = frame.propagation;
             // Work outside a scope's frame, as a handler called directly, enters the frame it owns.
             const execute = async () =>

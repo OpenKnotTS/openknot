@@ -30,4 +30,6 @@ interface SQLiteDatabase {
 export const drizzleOutbox = drizzleOutboxOf<SQLiteDatabase>({
   now: sql`cast(unixepoch('subsec') * 1000 as integer)`,
   rows: (database, query) => database.all(query),
+  // SQLite runs one write at a time.
+  claim: (database, _name, query) => database.all(query),
 });

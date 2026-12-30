@@ -276,6 +276,7 @@ test("the highest version stands when overlapping versioned writes finish out of
 
 test("a read-only Unit of Work rejects managed receipts", async () => {
   const state = storage();
+  // @ts-expect-error A query that persists does not compile; the runtime refuses it too.
   const read = query({
     requirements: { saveRole },
     run: async (_, ctx) => success(await ctx.saveRole(role("r1", "admin"))),
@@ -292,6 +293,7 @@ test("a read-only Unit of Work rejects managed receipts", async () => {
 test("what the Unit of Work raises around a writer call reaches a handler that catches it as itself", async () => {
   const caught: unknown[] = [];
   const state = storage();
+  // @ts-expect-error A query that persists does not compile; the runtime refuses it too.
   const read = query({
     requirements: { saveRole },
     run: async (_, ctx) => {

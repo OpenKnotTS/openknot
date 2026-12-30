@@ -43,7 +43,7 @@ export const Role = model({
 
 Without a schema, declare the state on the head: `model<State>()({ mutations, queries?, invariants? })`.
 
-- **Mutations** return `Outcome<State, E>`. Every successful result is validated through the schema's `~standard.validate()`; the parsed value (normalized, transformed) becomes the state. Failures return `ModelValidationError` with standard `issues`. Declared mutation failures skip validation.
+- **Mutations** return `Outcome<State, E>`. Every successful result is validated through the schema's `~standard.validate()`; the parsed value (normalized, transformed) becomes the state. Failures return `ModelValidationError` with standard `issues`. A schema may take another type than it gives, such as a date's text for a `Date`: a writer takes the state a mutation returned as it is and does not run it through the schema again. Declared mutation failures skip validation.
 - Behavior depends only on the `StandardSchemaV1` type from `@standard-schema/spec`; the schema library is the application's.
 - **`invariants`** is a schema or a synchronous `(state) => Outcome<void, E>` whose errors join every mutation's result.
 - **Queries** are synchronous pure functions with their own arguments and return types; they do not run invariants.

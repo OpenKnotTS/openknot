@@ -18,6 +18,8 @@ export interface EntityIdentity {
 
 /** Follows managed writes from the moment they are recorded until their Unit of Work ends. */
 export interface CommitListener {
+  /** A Unit of Work begins, before its transaction does; `transaction` is what `transaction()` answers inside it. */
+  readonly began?: (transaction: object) => void;
   /** A Unit of Work recorded its first write of this entity; `settled` follows once that Unit of Work ends. */
   readonly recorded: (identity: EntityIdentity) => void;
   /** Committed changes, after commit hooks and before effects and publications. */

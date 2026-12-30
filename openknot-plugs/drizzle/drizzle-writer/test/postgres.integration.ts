@@ -258,3 +258,27 @@ test(
     }
   },
 );
+
+test(
+  "PostgreSQL empties the column of an undefined field and refuses a value without a column",
+  { skip: url ? false : "set DATABASE_URL to run against Postgres" },
+  async () => {
+    const name = `notes_${randomUUID().slice(0, 8)}`;
+    const pool = new pg.Pool({ connectionString: url });
+    await pool.query(`CREATE TABLE ${name} (id TEXT PRIMARY KEY, note TEXT, origin TEXT DEFAULT 'web')`);
+    try {
+      const table = pgTable(name, { id: text().primaryKey(), note: text(), origin: text().default("web") });
+      const database = drizzle({ client: pool });
+      const writer = createDrizzleWriter({ transaction: drizzleUnitOfWork({ database }) })(table, []);
+      const save = (state: object) => writer.upsert(state as { id: string });
+      await save({ id: "a", note: "first" });
+      assert.deepEqual((await save({ id: "a", note: undefined })).next, { id: "a", note: undefined, origin: "web" });
+      assert.deepEqual(await database.select().from(table), [{ id: "a", note: null, origin: "web" }]);
+      await assert.rejects(save({ id: "b", color: "red" }), /has no column for the state's color/);
+      assert.equal((await database.select().from(table)).length, 1);
+    } finally {
+      await pool.query(`DROP TABLE ${name}`);
+      await pool.end();
+    }
+  },
+);

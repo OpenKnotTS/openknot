@@ -1,12 +1,13 @@
 import type { InputResult, Requirements, ResolvedRequirements } from "./definitions.ts";
 import { snapshotRequirements } from "./definitions.ts";
 import type { FlowExecutionError } from "./errors.ts";
-import type { ExecutionActor, ExecutionOptions } from "./execution.ts";
+import type { ExecutionActor, ExecutionOptions, TraceOptions } from "./execution.ts";
 import { integration } from "./internal/integration.ts";
 import type { TagOptions } from "./internal/tag.ts";
 import { snapshotTag } from "./internal/tag.ts";
 import type { UnitOfWorkContext, UnitOfWorkDefinition } from "./unit-of-work.ts";
 import { defaultUnitOfWork, isUnitOfWork } from "./unit-of-work.ts";
+import type { Element, ModelWriter, Writer } from "./writer.ts";
 import type { ErrorOf, Outcome, SuccessOf } from "@openknot-ts/behavior";
 import { declarable } from "@openknot-ts/behavior/internal/declarable";
 import { executable } from "@openknot-ts/behavior/internal/executable";
@@ -47,6 +48,12 @@ export type ResolvedHandler<I, O extends InputResult> = (
   options?: ExecutionOptions,
 ) => Promise<Outcome<SuccessOf<Awaited<O>>, ErrorOf<Awaited<O>> | FlowExecutionError>>;
 
+/** A handler as another definition calls it through its context: nested work keeps the actor of its input. */
+export type NestedHandler<I, O extends InputResult> = (
+  input: I,
+  options?: TraceOptions,
+) => ReturnType<ResolvedHandler<I, O>>;
+
 export type HandlerInput<H extends HandlerDefinition> = Parameters<H[typeof HandlerRun]>[0];
 export type HandlerOutput<H extends HandlerDefinition> = SuccessOf<Awaited<ReturnType<H[typeof HandlerRun]>>>;
 export type HandlerErrors<H extends HandlerDefinition> = ErrorOf<Awaited<ReturnType<H[typeof HandlerRun]>>>;
@@ -61,9 +68,30 @@ type HandlerOptions<I, R extends Requirements, O extends InputResult> = Requirem
     readonly unitOfWork?: UnitOfWorkDefinition;
   };
 
+type Persisted = { readonly changeType: "upserted" | "deleted" };
+
+/** A command, a model writer, or a function writer that returns receipts: what a query must not require. */
+type Persists<D> = D extends { readonly kind: "command" }
+  ? D
+  : D extends ModelWriter<infer _M>
+    ? D
+    : D extends Writer<infer F>
+      ? [Extract<Element<Awaited<ReturnType<F>>>, Persisted>] extends [never]
+        ? never
+        : D
+      : never;
+
+/** A query's Unit of Work is read-only, so requiring what persists does not compile. */
+type ReadOnly<K, R extends Requirements> = K extends "query"
+  ? [Persists<R[keyof R]>] extends [never]
+    ? []
+    : [aQueryCannotRequireACommandOrAWriterThatPersists: never]
+  : [];
+
 export interface HandlerFactory<I, Output, K extends "command" | "query"> {
   <const R extends Requirements = NoRequirements, O extends InputResult<Output> = InputResult<Output>>(
     options: HandlerOptions<I, R, O>,
+    ...check: ReadOnly<K, R>
   ): Handler<I, R, O, K>;
 }
 

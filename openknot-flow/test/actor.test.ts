@@ -1,4 +1,14 @@
-import { command, expose, guard, hook, listener, publisher, query, unitOfWork } from "../src/index.ts";
+import {
+  command,
+  expose,
+  guard,
+  hook,
+  InternalFlowError,
+  listener,
+  publisher,
+  query,
+  unitOfWork,
+} from "../src/index.ts";
 import { actorResolver, executionActorResolver, provideFlow } from "../src/wire.ts";
 import { success } from "@openknot-ts/behavior";
 import { composeModule, defineApplication, optional, runApplication, unit, plug } from "@openknot-ts/wire";
@@ -79,7 +89,7 @@ test("one actor reaches admission, nested work, UoW drivers and hooks; messaging
     run: async (_, ctx) => {
       assert.ok(Object.isFrozen(ctx));
       seen.push(ctx.actor, ctx.uow.actor);
-      const result = await ctx.nested(undefined, { actor: { subject: "cannot-replace" } });
+      const result = await ctx.nested();
       assert.ok(!result.isError);
       await ctx.events.publish(1);
       return success(ctx.actor);
@@ -123,6 +133,51 @@ test("one actor reaches admission, nested work, UoW drivers and hooks; messaging
     assert.ok(seen.every((value) => value === actor));
     assert.deepEqual(deliveries, [undefined]);
     assert.equal(Object.isFrozen(actor), false, "The runtime freezes its binding, not application-owned values.");
+  } finally {
+    await app.stop();
+  }
+});
+
+test("nested work that is given another actor is refused, and the same actor changes nothing", async () => {
+  const actor = { subject: "alice" };
+  let runs = 0;
+  const nested = query({
+    run: (_, ctx) => {
+      runs++;
+      return success(ctx.actor);
+    },
+  });
+  // A plain unit has the handler's own type, which takes an actor for a call that begins an execution.
+  const caller = unit({
+    lifetime: "scoped",
+    requirements: { nested },
+    factory:
+      ({ nested }) =>
+      (actor: unknown) =>
+        nested(undefined, { actor }),
+  });
+  const action = command<{ readonly subject: string }>()({
+    requirements: { nested, caller },
+    run: (other, ctx) => {
+      // @ts-expect-error Nested work keeps the actor, so its call takes none.
+      void (() => ctx.nested(undefined, { actor: other }));
+      return ctx.caller(other);
+    },
+  });
+  const api = expose({ handler: action });
+  const app = await runApplication(defineApplication({ modules: [provideFlow([api])] }));
+  try {
+    for (const kept of [actor, undefined]) {
+      await assert.rejects(
+        app.resolve(api)({ input: { subject: "bob" }, actor: kept }),
+        (error) => InternalFlowError.is(error) && /keeps the actor/.test(String((error.cause as Error).message)),
+      );
+    }
+    assert.equal(runs, 0);
+    assert.equal(await app.resolve(api)({ input: actor, actor }), actor);
+    // A handler called directly in a plain scope begins an execution, so the actor is its own.
+    const direct = await app.withScope((scope) => scope.resolve(nested)(undefined, { actor }));
+    assert.deepEqual(direct, success(actor));
   } finally {
     await app.stop();
   }

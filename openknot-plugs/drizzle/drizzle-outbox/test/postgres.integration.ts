@@ -1,12 +1,13 @@
 import { drizzleOutbox } from "../src/pg.ts";
-import { success } from "@openknot-ts/behavior";
+import { reader, success } from "@openknot-ts/behavior";
 import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow";
 import type { PublishOptions } from "@openknot-ts/flow";
-import { command, defaultUnitOfWork, publisher, writer } from "@openknot-ts/flow";
+import { command, defaultUnitOfWork, publisher, UnitOfWorkError, writer } from "@openknot-ts/flow";
 import type {} from "@openknot-ts/flow/wire";
 import { outbox, outboxStore } from "@openknot-ts/outbox";
 import { postgresClient } from "@openknot-ts/postgres-client";
 import { composeModule, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
+import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { pgTable, text } from "drizzle-orm/pg-core";
 import assert from "node:assert/strict";
@@ -52,6 +53,16 @@ function application() {
       return success();
     },
   });
+  const readMissing = reader<() => Promise<unknown>>();
+  const changeDespiteRead = command<{ readonly id: string; readonly name: string }>()({
+    requirements: { saveRole, readMissing },
+    run: async (role, ctx) => {
+      ctx.uow.afterCommit(() => void sent.push({ name: role.name }));
+      await ctx.saveRole(role);
+      await ctx.readMissing().catch(() => undefined);
+      return success();
+    },
+  });
   const native = plug({
     port: events,
     bind: () => (message: { readonly name: string }, _options: PublishOptions) =>
@@ -59,6 +70,7 @@ function application() {
   });
   const definitions = [
     change,
+    changeDespiteRead,
     transaction,
     plug({ port: defaultUnitOfWork, requirements: { transaction }, bind: ({ transaction }) => transaction }),
     plug({
@@ -70,6 +82,14 @@ function application() {
           await (await transaction.current()).insert(roles).values(role);
         },
     }),
+    plug({
+      port: readMissing,
+      requirements: { transaction },
+      bind:
+        ({ transaction }) =>
+        async () =>
+          (await transaction.current()).execute(sql`select * from outbox_missing`),
+    }),
     outbox({ name: "roles", plug: native }),
     drizzleOutbox({ transaction }),
   ];
@@ -77,6 +97,7 @@ function application() {
     sent,
     delivered: delivered.promise,
     change,
+    changeDespiteRead,
     start: () =>
       runApplication(
         defineApplication({ modules: [composeModule({ providers: definitions.map((source) => ({ source })) })] }),
@@ -106,6 +127,30 @@ test("on PostgreSQL a change and its publication commit together and are deliver
   assert.deepEqual(sent, [{ name: "admin" }]);
 });
 
+test(
+  "on PostgreSQL work whose transaction a caught statement failure aborted reports no success",
+  { skip },
+  async () => {
+    await prepare();
+    const { start, changeDespiteRead, sent } = application();
+    const app = await start();
+    try {
+      const result = await app.withScope((scope) => scope.resolve(changeDespiteRead)({ id: "r1", name: "admin" }));
+      assert.ok(result.isError && UnitOfWorkError.is(result.error));
+    } finally {
+      await app.stop();
+    }
+    const client = new pg.Client({ connectionString: url });
+    await client.connect();
+    try {
+      assert.deepEqual((await client.query("SELECT * FROM outbox_roles")).rows, []);
+    } finally {
+      await client.end();
+    }
+    assert.deepEqual(sent, []);
+  },
+);
+
 test("on PostgreSQL concurrent claims never hand one name to two owners", { skip }, async () => {
   await prepare();
   const { start } = application();
@@ -115,30 +160,30 @@ test("on PostgreSQL concurrent claims never hand one name to two owners", { skip
     const client = new pg.Client({ connectionString: url });
     await client.connect();
     try {
-      for (const id of ["a", "b", "c"]) {
-        await client.query("INSERT INTO openknot_outbox (id, name, message) VALUES ($1, 'direct', $2)", [
-          id,
-          JSON.stringify({ id }),
-        ]);
+      await client.query(
+        "INSERT INTO openknot_outbox (id, name, message) SELECT n::text, 'direct', '{}' FROM generate_series(1, 50) n",
+      );
+      const ids = Array.from({ length: 50 }, (_, index) => String(index + 1));
+      // Claims overlap by chance: each round is one more race for the same records.
+      for (let round = 0; round < 100; round++) {
+        const claims = await Promise.all(
+          ["one", "two", "three", "four"].map((owner) => store.claim("direct", owner, 100)),
+        );
+        assert.deepEqual(
+          claims.filter((records) => records.length > 0).map((records) => records.map((record) => record.id)),
+          [ids],
+          `round ${round}`,
+        );
+        await client.query("UPDATE openknot_outbox SET claimed_until = 0");
       }
-      const claims = await Promise.all(
-        ["one", "two", "three", "four"].map((owner) => store.claim("direct", owner, 10)),
-      );
-      const winners = claims.filter((records) => records.length > 0);
-      assert.equal(winners.length, 1);
-      assert.deepEqual(
-        winners[0]!.map((record) => record.id),
-        ["a", "b", "c"],
-      );
 
-      await client.query("UPDATE openknot_outbox SET claimed_until = 0");
       assert.deepEqual(
         (await store.claim("direct", "five", 2)).map((record) => record.id),
-        ["a", "b"],
+        ["1", "2"],
       );
-      await store.attempted("a", "five", "Error: broker unavailable");
+      await store.attempted("1", "five", "Error: broker unavailable");
       assert.deepEqual(await store.stuck(1), [
-        { id: "a", name: "direct", attempts: 1, error: "Error: broker unavailable" },
+        { id: "1", name: "direct", attempts: 1, error: "Error: broker unavailable" },
       ]);
     } finally {
       await client.end();

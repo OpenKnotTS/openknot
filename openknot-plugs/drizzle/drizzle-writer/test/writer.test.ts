@@ -376,3 +376,52 @@ test("stored: false without a key is a plain insert, and with its key a conflict
     client.close();
   }
 });
+
+test("a state value without a column is refused before anything is written", async () => {
+  const { client, database, drizzleWriter } = await setup();
+  try {
+    const w = drizzleWriter(table, []);
+    const valid = { id: "a", value: "one", revision: 1 };
+    const unstorable = { id: "b", value: "two", revision: 1, color: "red" } as { id: string; value: string };
+    const refused = (error: unknown) =>
+      error instanceof TypeError && error.message === "The items table has no column for the state's color";
+    await assert.rejects(w.upsert(unstorable), refused);
+    await assert.rejects(w.upsertAll([valid, unstorable]), refused);
+    assert.deepEqual(await database.select().from(table), []);
+    // Nothing is lost of a field without a value, and a delete stores nothing.
+    await w.upsert({ ...valid, color: undefined } as typeof valid);
+    await w.delete({ ...valid, color: "red" } as typeof valid);
+    // The entity name of a managed state is the model's constant, which a table need not repeat.
+    assert.deepEqual((await w.upsert({ entity: "item", ...valid })).next, { entity: "item", ...valid });
+  } finally {
+    client.close();
+  }
+});
+
+test("an undefined field clears its column and an omitted one keeps it", async () => {
+  const { client, database, drizzleWriter } = await setup();
+  try {
+    await client.execute(
+      "create table notes (id text primary key, title text not null default 'untitled', note text, origin text default 'web')",
+    );
+    const notes = sqliteTable("notes", {
+      id: text().primaryKey(),
+      title: text().notNull().default("untitled"),
+      note: text(),
+      origin: text().default("web"),
+    });
+    const w = drizzleWriter(notes, []);
+    type Note = { id: string; title: string; note?: string | undefined };
+    const save = (state: Note) => w.upsert(state as Note & { note?: string });
+    await save({ id: "a", title: "one", note: "first" });
+    assert.equal((await save({ id: "a", title: "two" })).next.note, "first");
+    const cleared = (await save({ id: "a", title: "two", note: undefined })).next;
+    // The receipt says what the state said: no value, not a null its type does not have.
+    assert.deepEqual(cleared, { id: "a", title: "two", note: undefined, origin: "web" });
+    assert.deepEqual(await database.select().from(notes), [{ id: "a", title: "two", note: null, origin: "web" }]);
+    // A column that cannot be empty has no absent value to store.
+    assert.equal((await save({ id: "a", title: undefined as never })).next.title, "two");
+  } finally {
+    client.close();
+  }
+});

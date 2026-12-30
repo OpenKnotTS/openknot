@@ -196,7 +196,7 @@ const roleWriters = plug({
 
 ### Model writers
 
-`writer(Model)` declares one writer whose resolved value has `upsert`, `upsertAll`, `delete` and `deleteAll`. A handler, hook or guard validates each upsert draft at the call; the plug validates what reaches it unless the call it runs directly inside, of the same writer, already checked that same object. A plain unit or scope checks only what reaches the plug. An in-place change to a draft that call already checked is not checked again. Invalid state is a defect in the execution: the call throws an `InternalFlowError` with the invariant's error as cause, and nothing reaches the plug; a Flow boundary the error crosses later may wrap it again. Deletes take stored state. The plug must have implementations for the model's capabilities at startup; its `bind` receives them as an ordered `capabilities` list of `{ capability, implementation }`. For a `writer.compose`, the list is keyed by model writer member. Use `writer<F>()` for non-model data such as metrics or projections.
+`writer(Model)` declares one writer whose resolved value has `upsert`, `upsertAll`, `delete` and `deleteAll`. A handler, hook or guard validates each upsert draft at the call; the plug validates what reaches it unless the call it runs directly inside, of the same writer, already checked that same object. A plain unit or scope checks only what reaches the plug. An in-place change to a draft that call already checked is not checked again, and neither is the state a mutation of a model with a schema returned: the schema produced it, and may not take its own output. Any other draft, such as a copy of that state, goes through the schema, so with a schema whose output is not valid input, write what the mutation returned. Invalid state is a defect in the execution: the call throws an `InternalFlowError` with the invariant's error as cause, and nothing reaches the plug; a Flow boundary the error crosses later may wrap it again. Deletes take stored state. The plug must have implementations for the model's capabilities at startup; its `bind` receives them as an ordered `capabilities` list of `{ capability, implementation }`. For a `writer.compose`, the list is keyed by model writer member. Use `writer<F>()` for non-model data such as metrics or projections.
 
 ```ts
 const roles = writer(Role);
@@ -236,7 +236,7 @@ A managed entity has an `entity` literal and a scalar `id`. Receipts of managed 
 
 ## Unit of Work
 
-Commands run `read-write` and queries `read-only` in `defaultUnitOfWork`, unless a handler declares `unitOfWork: anotherUow`. Nested calls join the same Unit of Work; a read-only one cannot be upgraded, and a nested failure marks it for rollback.
+Commands run `read-write` and queries `read-only` in `defaultUnitOfWork`, unless a handler declares `unitOfWork: anotherUow`. Nested calls join the same Unit of Work; a read-only one cannot be upgraded, and a nested failure marks it for rollback. A query therefore cannot require a command, a model writer or a writer that returns `Upserted` or `Deleted`: it does not compile. The runtime refuses a command and the receipts of managed entities wherever else a query reaches them, such as through a plain unit. A writer that persists nothing, such as a metric, stays available to it.
 
 Without a binding, the default is a logical Unit of Work that stages work but has no storage transaction. Data access binds it with a plug, as [`@openknot-ts/drizzle-uow`](../openknot-plugs/drizzle/drizzle-uow/README.md) does:
 
@@ -268,6 +268,7 @@ run → beforeCommit → native commit → afterCommit hooks → read-layer chan
 - **Hooks.** `hook<UowCommitted>()({ requirements?, run })` in the `beforeCommit`, `afterCommit`, `afterRollback` and `afterCompletion` slots. A beforeCommit failure vetoes the commit as a `UnitOfWorkError`.
 - **After commit**, every hook and effect runs even when one fails, and publications are delivered in order up to the first failure. Any failure is a `PostCommitError` with `committed: true` and its `phase`: `effects`, `changes`, `publications` or `completion`.
 - **Uncertain outcomes** are a `UnitOfWorkError` with `transactionStatus: "unknown"`.
+- **After a rollback**, work the handler left running changes nothing: its writes and the commands it calls fail with a `UnitOfWorkError`, as its publications do. `afterRollback` and `afterCompletion` hooks may still write, and the commands they call run in a Unit of Work of their own.
 - **Nothing is interrupted** once the transaction ends; staged deliveries receive no cancellation signal.
 
 A native implementation supplies `transaction(work, options: UnitOfWorkOptions)`: it binds its session, calls `work` once, resolves with its value only after commit, and rejects with its rejection only after rollback.
@@ -312,7 +313,7 @@ const delivery = plug({
 
 ## Actors, tracing and logging
 
-- **Actor.** Pass `actor` on an input request; handlers, guards and hooks read `ctx.actor`, and nested work keeps it. Type it once by augmenting `ExecutionTypes` with `readonly actor: AppActor`. Actors never propagate to publications or telemetry; put `createdBy` in events when needed.
+- **Actor.** Pass `actor` on an input request; handlers, guards and hooks read `ctx.actor`, and nested work keeps it: `ctx.handler(input, options)` takes no actor, and nested work that is given another one some other way fails with an `InternalFlowError`. Type it once by augmenting `ExecutionTypes` with `readonly actor: AppActor`. Actors never propagate to publications or telemetry; put `createdBy` in events when needed.
 - **Actor resolution.** `actorResolver({ requirements?, resolve(token, ctx) })` from `/wire` provides `executionActorResolver`, which transports consume, as [tRPC](../openknot-plugs/trpc/trpc-context/README.md) and [Auth0](../openknot-plugs/auth0/auth0-actor/README.md) do.
 - **Tracing.** Flow consumes `optional(trace)` from [`@openknot-ts/tracing`](../openknot-capabilities/tracing/README.md). Every input, handler, guard, hook, Unit of Work, publication and subscription admission becomes a span named `openknot.<kind>`, with the definition's `tag` as `openknot.execution.tag`; listener deliveries and scheduler ticks are roots. Requests carry a `propagation` carrier (`PropagationCarrier`) and `traceAttributes`; native bindings receive the implementation as `invoke.tracing` and `PublishOptions.tracing`. Add [`provideOpenTelemetry()`](../openknot-plugs/opentelemetry/opentelemetry-tracing/README.md), or bind `trace` yourself. Native plugs trace their own operations with `withTrace()` from `@openknot-ts/tracing`.
 - **Logging.** Flow definitions declare `logger` from [`@openknot-ts/logging/wire`](../openknot-capabilities/logging/README.md) in their requirements and log through `ctx.logger`. It writes on the console, filtered by `LOG_LEVEL`, until a plug such as [`providePinoLogging()`](../openknot-plugs/pino/pino-logging/README.md) provides `logging`.

@@ -1,7 +1,7 @@
 import type { ExecutionActor, ExecutionInvoker, ExecutionOptions } from "./execution.ts";
 import type { ExposureDefinition, ExposureInvoker } from "./exposure.ts";
 import type { InputField } from "./guard.ts";
-import type { HandlerDefinition, HandlerInput, HandlerResult } from "./handlers.ts";
+import type { Handler, HandlerDefinition, HandlerInput, HandlerResult, NestedHandler } from "./handlers.ts";
 import { inputExecution } from "./handlers.ts";
 import { integration } from "./internal/integration.ts";
 import type { FlowResolved } from "./internal/resolved.ts";
@@ -21,11 +21,12 @@ export type Requirements = Readonly<Record<string, object>>;
 
 /** Optional integrations supply type mappings without importing a runtime. */
 export interface RequirementResults<_D> {}
-export type ResolvedRequirement<D> = D extends unknown
-  ? [FlowResolved<D>] extends [never]
-    ? RequirementResults<D>[keyof RequirementResults<D>]
-    : FlowResolved<D>
-  : never;
+export type ResolvedRequirement<D> =
+  D extends Handler<infer I, infer _R, infer O, infer _K>
+    ? NestedHandler<I, O>
+    : [FlowResolved<D>] extends [never]
+      ? RequirementResults<D>[keyof RequirementResults<D>]
+      : FlowResolved<D>;
 export type ResolvedRequirements<R extends Requirements> = {
   readonly [K in keyof R]: ResolvedRequirement<R[K]>;
 };

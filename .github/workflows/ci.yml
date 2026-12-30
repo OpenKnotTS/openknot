@@ -25,3 +25,45 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm test
+
+  integration:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgres://postgres:openknot@127.0.0.1:5432/postgres
+      REDIS_URL: redis://127.0.0.1:6379
+      RABBITMQ_URL: amqp://guest:guest@127.0.0.1:5672
+    # The outage tests stop and start these containers, which keep their fixed host ports.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: openknot
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-retries 30
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-retries 30
+      # rabbitmq-diagnostics would race the starting server for its Erlang cookie, so the port alone is checked.
+      rabbitmq:
+        image: rabbitmq:4.2.0-alpine
+        ports: ["5672:5672"]
+        options: --health-cmd "nc -z 127.0.0.1 5672" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm -r --if-present test:postgres
+      - run: pnpm -r --if-present test:redis
+      - run: pnpm -r --if-present test:broker
+      - run: pnpm --filter @modular/container test:e2e
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          REDIS_CONTAINER: ${{ job.services.redis.id }}
+          RABBITMQ_CONTAINER: ${{ job.services.rabbitmq.id }}

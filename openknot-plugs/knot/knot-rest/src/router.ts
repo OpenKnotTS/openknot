@@ -78,6 +78,15 @@ export function restHeaders(headers: Readonly<Record<string, string | readonly s
 }
 
 /**
+ * The URL of a Node-style request target, whose origin tells nothing. A target is a path, also when it begins with two
+ * slashes, where a relative URL would name a host; or it is absolute. Throws on a malformed one.
+ */
+export function restUrl(target: string): URL {
+  const origin = "http://localhost";
+  return new URL(target.startsWith("/") ? `${origin}${target}` : target, origin);
+}
+
+/**
  * Reads a JSON body of at most `limit` bytes from the host's native byte stream, rejecting with `RestBodyError`
  * before a declared length above the limit is read and as soon as the bytes read exceed it.
  */
@@ -173,7 +182,7 @@ function candidates(
   if (literal !== undefined) {
     found.push(...candidates(literal, segments, index + 1, params));
   }
-  if (current.param !== undefined) {
+  if (current.param !== undefined && segment !== "") {
     found.push(...candidates(current.param.node, segments, index + 1, { ...params, [current.param.name]: segment }));
   }
   return found;
@@ -275,7 +284,7 @@ async function invocationOf(
     signal: request.signal,
     actor,
     propagation: propagationOf(route, request.headers),
-    traceAttributes: { "http.request.method": route.method, "http.route": route.path },
+    traceAttributes: { "http.request.method": request.method, "http.route": route.path },
   };
 }
 
@@ -314,7 +323,8 @@ function mapped(route: CompiledRoute, cause: unknown, origin: Origin): RestRespo
     }
   }
   if (ActorAuthenticationError.is(cause)) {
-    return json(401, { type: cause.type, message: cause.message });
+    const body = JSON.stringify({ type: cause.type, message: cause.message });
+    return { status: 401, headers: { "content-type": "application/json", "www-authenticate": "Bearer" }, body };
   }
   if (InputCancelledError.is(cause)) {
     return { status: 499 };
@@ -377,29 +387,35 @@ function createRouter(routes: readonly CompiledRoute[]): RestRouter {
         return json(400, { type: "InvalidInput", message: "The path is malformed." });
       }
       const found = candidates(root, segments, 0, {});
-      const match = found.find((candidate) => candidate.node.routes.has(request.method));
+      // HEAD is GET without its body, which every host leaves out.
+      const method = request.method === "HEAD" ? "GET" : request.method;
+      const match = found.find((candidate) => candidate.node.routes.has(method));
       if (match === undefined) {
         if (found.length === 0) {
           return { status: 404 };
         }
-        const allowed = [...new Set(found.flatMap((candidate) => [...candidate.node.routes.keys()]))];
-        return { status: 405, headers: { allow: allowed.join(", ") } };
+        const served = found.flatMap((candidate) => [...candidate.node.routes.keys()]);
+        const allowed = new Set(served.flatMap((name) => (name === "GET" ? ["GET", "HEAD"] : [name])));
+        return { status: 405, headers: { allow: [...allowed].join(", ") } };
       }
-      const route = match.node.routes.get(request.method)!;
+      const route = match.node.routes.get(method)!;
+      // While the client's signal is aborted, a failure to read its request or resolve its actor is that cancellation, as
+      // Flow's plug calls are.
+      const received = (cause: unknown) =>
+        request.signal.aborted ? InputCancelledError(request.signal.reason) : cause;
       let actor: unknown;
       try {
         actor = await actorOf(route, request);
       } catch (cause) {
         // The resolver is a plug: its failure answers as an execution's does, by the credential's 401, 499, 503 or the
         // route's mapping, but never takes the answers only the router and its adapter raise, such as the input's 400.
-        // While the client's signal is aborted, any failure of the plug is that cancellation, as Flow's plug calls are.
-        return failed(route, request.signal.aborted ? InputCancelledError(request.signal.reason) : cause, "resolver");
+        return failed(route, received(cause), "resolver");
       }
       let invocation: object;
       try {
         invocation = await invocationOf(route, match.params, actor, request);
       } catch (cause) {
-        return failed(route, cause, "router");
+        return failed(route, received(cause), "router");
       }
       let value: unknown;
       try {

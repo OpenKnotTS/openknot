@@ -1,7 +1,7 @@
 import { healthProbes } from "@openknot-ts/health";
 import { probeSettings, isProbeMethod, probeAnswer, probeRoutes } from "@openknot-ts/knot-health/probes";
 import type { ProbeOptions } from "@openknot-ts/knot-health/probes";
-import { httpMiddleware } from "@openknot-ts/knot-http-bun/handler";
+import { httpMiddleware, requestUrl } from "@openknot-ts/knot-http-bun/handler";
 import type { HttpMiddleware } from "@openknot-ts/knot-http-bun/handler";
 import { providePlugs, unit } from "@openknot-ts/wire";
 import type { Requirements } from "@openknot-ts/wire";
@@ -19,7 +19,7 @@ export function bunHealthMiddleware<const R extends Requirements = {}>(
       const routes = probeRoutes(health, settings);
 
       return async (request, _server, next) => {
-        const probe = isProbeMethod(request.method) ? routes.get(new URL(request.url).pathname) : undefined;
+        const probe = isProbeMethod(request.method) ? routes.get(requestUrl(request).pathname) : undefined;
 
         if (probe === undefined) {
           return next();

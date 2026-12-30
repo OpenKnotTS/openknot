@@ -1,9 +1,11 @@
+import { requestUrl } from "../src/handler.ts";
 import type { HttpHandler, HttpServer } from "../src/index.ts";
 import { bunHttpServer, http, httpConfig, httpHandler, httpServer } from "../src/index.ts";
 import { defineApplication, hook, override, providePlugs, resource, runApplication, unit } from "@openknot-ts/wire";
 import type { Server } from "bun";
 import { test } from "bun:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { connect } from "node:net";
 
 const options = { env: { PORT: "0" }, stopOn: [] } as const;
@@ -407,4 +409,70 @@ test("stopping closes connections without an admitted request and leaves no nati
   assert.equal(native.pendingRequests, 0);
   assert.equal(native.pendingWebSockets, 0);
   assert.equal(server.listening, false);
+});
+
+test("a request that never completes is closed when the application's stop limit passes", async () => {
+  const entered = Promise.withResolvers<void>();
+  const handler = unit({
+    provides: httpHandler,
+    factory: (): HttpHandler => async (request) => {
+      entered.resolve();
+      return new Response(await request.text());
+    },
+  });
+  const app = await runApplication(defineApplication({ modules: [http, providePlugs([handler])] }), {
+    ...options,
+    stopTimeoutMs: 50,
+  });
+  const socket = connect(Number(new URL(app.resolve(httpServer).url).port), "127.0.0.1");
+  socket.on("error", () => undefined);
+  const closed = new Promise((resolve) => socket.once("close", resolve));
+  socket.write("POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 10\r\n\r\nhalf");
+  await entered.promise;
+  await assert.rejects(app.stop(), (error: AggregateError) => {
+    assert.equal(error.errors.length, 1);
+    assert.match(error.errors[0].message, /within 50 ms: it was waiting for the resource/);
+    return true;
+  });
+  await closed;
+});
+
+test("a Host header that would change the path is refused, and a request without one keeps its target", async () => {
+  const paths: string[] = [];
+  const handler = unit({
+    provides: httpHandler,
+    factory: (): HttpHandler => (request) => {
+      paths.push(requestUrl(request).pathname);
+      return new Response("app");
+    },
+  });
+  const app = await runApplication(defineApplication({ modules: [http, providePlugs([handler])] }), {
+    env: { PORT: "0" },
+    stopOn: [],
+  });
+  try {
+    const { hostname, port } = new URL(app.resolve(httpServer).url);
+    const status = async (raw: string) => {
+      const socket = connect(Number(port), hostname);
+      socket.end(`${raw}\r\n\r\n`);
+      const [answer] = (await once(socket, "data")) as [Buffer];
+      socket.destroy();
+      return Number(String(answer).split(" ")[1]);
+    };
+    for (const host of ["a/internal", "a?b", "a#b", "u@a", "[", "a:99999"]) {
+      assert.equal(await status(`GET /roles HTTP/1.1\r\nHost: ${host}`), 400, host);
+    }
+    assert.deepEqual(paths, []);
+    for (const raw of [
+      "GET /roles HTTP/1.0",
+      "GET /roles HTTP/1.1\r\nHost: a:80",
+      "GET /roles HTTP/1.1\r\nHost: [::1]:80",
+      "GET //evil/roles HTTP/1.0",
+    ]) {
+      assert.equal(await status(raw), 200, raw);
+    }
+    assert.deepEqual(paths, ["/roles", "/roles", "/roles", "//evil/roles"]);
+  } finally {
+    await app.stop();
+  }
 });

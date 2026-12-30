@@ -1,12 +1,18 @@
 import { bunRestHandler, restBunHttp } from "../src/index.ts";
 import { error, failure, success } from "@openknot-ts/behavior";
+import type { ErrorReport } from "@openknot-ts/error-reporting";
+import { errorReporter } from "@openknot-ts/error-reporting/wire";
 import { command, expose, publisher, query } from "@openknot-ts/flow";
 import { provideFlow } from "@openknot-ts/flow/wire";
 import { bunHttpServer, http, httpServer } from "@openknot-ts/knot-http-bun";
 import { restRoutes } from "@openknot-ts/knot-rest";
-import { config, defineApplication, plug, providePlugs, runApplication } from "@openknot-ts/wire";
+import type { LogRecord } from "@openknot-ts/logging";
+import { logging } from "@openknot-ts/logging/wire";
+import { config, defineApplication, plug, providePlugs, runApplication, unit } from "@openknot-ts/wire";
 import { test } from "bun:test";
 import assert from "node:assert/strict";
+import { connect } from "node:net";
+import { setTimeout } from "node:timers/promises";
 import { z } from "zod";
 
 const RoleNameTaken = error("RoleNameTaken", (role: string) => ({ message: `Role ${role} exists`, role }));
@@ -53,8 +59,10 @@ test("the Bun host serves REST routes with native bodies, limits and status code
       [409, { type: "RoleNameTaken", message: "Role taken exists" }],
     );
     assert.equal((await fetch(new URL("/missing", url))).status, 404);
+    const head = await fetch(new URL("/roles/r1", url), { method: "HEAD" });
+    assert.deepEqual([head.status, head.headers.get("content-type"), await head.text()], [200, "application/json", ""]);
     const patched = await fetch(new URL("/roles/r1", url), { method: "PATCH" });
-    assert.deepEqual([patched.status, patched.headers.get("allow")], [405, "GET"]);
+    assert.deepEqual([patched.status, patched.headers.get("allow")], [405, "GET, HEAD"]);
     assert.equal((await send(new URL("/roles", url), "name=admin", "text/plain")).status, 415);
     const malformed = await send(new URL("/roles", url), "{");
     assert.deepEqual(
@@ -186,6 +194,46 @@ test("a custom body limit consumes only the application's validated config", asy
     const response = await send(new URL("/roles", url), '{"name":"admin"}');
     assert.deepEqual([response.status, await response.json()], [201, { id: "r1", name: "admin" }]);
     assert.equal((await send(new URL("/roles", url), JSON.stringify({ name: "x".repeat(64) }))).status, 413);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("a client that goes away while it uploads is answered as cancelled and reported nowhere", async () => {
+  const reports: unknown[] = [];
+  const written: string[] = [];
+  const app = await runApplication(
+    defineApplication({
+      modules: [
+        http,
+        restBunHttp,
+        provideFlow([createRole, getRole]),
+        providePlugs([
+          roleRoutes,
+          unit({ provides: errorReporter, factory: () => (report: ErrorReport) => void reports.push(report) }),
+          unit({
+            provides: logging,
+            factory: () => ({ write: ({ message }: LogRecord) => void written.push(message) }),
+          }),
+        ]),
+      ],
+    }),
+    { env: { PORT: "0" }, stopOn: [] },
+  );
+  try {
+    const { hostname, port } = new URL(app.resolve(httpServer).url);
+    const socket = connect(Number(port), hostname);
+    socket.write(
+      'POST /roles HTTP/1.1\r\nHost: api\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{"name":',
+    );
+    await setTimeout(50);
+    socket.destroy();
+    await setTimeout(100);
+    assert.deepEqual(reports, []);
+    assert.deepEqual(
+      written.filter((message) => message.endsWith("failed")),
+      [],
+    );
   } finally {
     await app.stop();
   }

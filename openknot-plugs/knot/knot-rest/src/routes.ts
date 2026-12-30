@@ -1,5 +1,5 @@
 import type { ReservedErrorType } from "./errors.ts";
-import type { ErrorOf, TypedError } from "@openknot-ts/behavior";
+import type { ErrorOf, SuccessOf, TypedError } from "@openknot-ts/behavior";
 import type {
   ActorResolver,
   ExecutionActor,
@@ -65,6 +65,8 @@ type Literal<K extends string> = [K] extends [never]
     ? true
     : false;
 
+type RouteOption = "input" | "output" | "status" | "guards" | "errors" | "authenticate";
+
 type MethodField = {
   readonly [M in RestMethod]: { readonly [K in M]: string } & { readonly [K in Exclude<RestMethod, M>]?: never };
 }[RestMethod];
@@ -98,6 +100,56 @@ export type Route<P, Mapped extends string = never> =
         }
     : never;
 
+/** The names a path declares as `:name`; none are known of a path that is only a `string`. */
+type PathParameters<Path> = Path extends `${string}/:${infer Rest}`
+  ? Rest extends `${infer Name}/${infer Tail}`
+    ? Name | PathParameters<`/${Tail}`>
+    : Rest
+  : never;
+
+/** True for a field of the schema's input that can be text, as every path parameter is. */
+type TakesText<I, Name> = unknown extends I
+  ? true
+  : I extends unknown
+    ? Name extends keyof I
+      ? [I[Name] & string] extends [never]
+        ? never
+        : true
+      : never
+    : never;
+
+type SchemaInput<S> = S extends StandardSchemaV1 ? StandardSchemaV1.InferInput<S> : never;
+type PathOf<R> = R[RestMethod & keyof R];
+type InputSchema<R> = R extends { readonly input: infer S } ? S : never;
+type RefusedParameters<R> =
+  PathParameters<PathOf<R>> extends infer Name extends string
+    ? Name extends unknown
+      ? [TakesText<SchemaInput<InputSchema<R>>, Name>] extends [never]
+        ? Name
+        : never
+      : never
+    : never;
+
+/** Validating only reads the value, so a schema of mutable lists takes readonly ones. */
+type ReadOnly<T> = unknown extends T ? unknown : { readonly [K in keyof T]: ReadOnly<T[K]> };
+type AnswerOf<P> = P extends Exposure<infer _I, infer _R, infer _G, infer O> ? SuccessOf<Awaited<O>> : never;
+
+type WrittenErrors<R> = R extends { readonly errors: infer H } ? H : never;
+
+/** What only the written route tells: names it does not have, path parameters and its output schema. */
+type RouteCheck<P, R> = { readonly [K in Exclude<keyof R, RestMethod | RouteOption>]: never } & {
+  readonly errors?: { readonly [K in Exclude<keyof WrittenErrors<R>, ErrorType<RouteErrors<P>>>]: never };
+} & ([RefusedParameters<R>] extends [never]
+    ? unknown
+    : {
+        readonly [M in RestMethod & keyof R]: { readonly "path parameter without a text input": RefusedParameters<R> };
+      }) &
+  (R extends { readonly output: infer S }
+    ? [AnswerOf<P>] extends [ReadOnly<SchemaInput<S>>]
+      ? unknown
+      : { readonly output: StandardSchemaV1<AnswerOf<P>> }
+    : unknown);
+
 type Members = Readonly<Record<string, ExposureDefinition>>;
 type Port = ExposureDefinition | ExposureComposition;
 /** A composition's members, or one exposure as the single member `route`. */
@@ -107,7 +159,17 @@ type PortErrors<T> = RouteErrors<PortMembers<T>[keyof PortMembers<T>]>;
 type PortRoutes<T, Mapped extends string> =
   T extends ExposureComposition<infer M> ? { readonly [K in keyof M]: Route<M[K], Mapped> } : Route<T, Mapped>;
 
-export interface RestRoutesOptions<T extends Port, Mapped extends string> {
+/** The checks of each written route; a route of no member is refused. */
+type PortCheck<T, S> =
+  T extends ExposureComposition<infer M>
+    ? { readonly [K in keyof S]: K extends keyof M ? RouteCheck<M[K], S[K]> : never }
+    : RouteCheck<T, S>;
+
+export interface RestRoutesOptions<
+  T extends Port,
+  Mapped extends string,
+  S extends PortRoutes<T, Mapped> = PortRoutes<T, Mapped>,
+> {
   readonly port: T;
   readonly authenticate?: boolean;
   /**
@@ -116,7 +178,7 @@ export interface RestRoutesOptions<T extends Port, Mapped extends string> {
    * one the framework answers itself unless an exposure declares it.
    */
   readonly errors?: Literal<Mapped> extends true ? { readonly [K in Mapped]: RouterHandling<PortErrors<T>, K> } : never;
-  readonly routes: PortRoutes<T, Mapped>;
+  readonly routes: S & PortCheck<T, S>;
 }
 
 type Invoke = (request: object) => Promise<unknown>;
@@ -276,9 +338,11 @@ function specOf(
  * REST routes over one exposure or a composition, as `plug()` binds one port or a composition: one route per
  * exposure, checked against it. The selected route sets join the router an HTTP adapter serves.
  */
-export function restRoutes<const T extends Port, const Mapped extends string = never>(
-  options: RestRoutesOptions<T, Mapped>,
-): RestRoutes<T> {
+export function restRoutes<
+  const T extends Port,
+  const S extends PortRoutes<T, Mapped>,
+  const Mapped extends string = never,
+>(options: RestRoutesOptions<T, Mapped, S>): RestRoutes<T> {
   const { port, authenticate = false, errors } = options;
   const single = isExposure(port);
 

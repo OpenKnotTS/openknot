@@ -42,6 +42,7 @@
     "@openknot-ts/wire": "workspace:^"
   },
   "dependencies": {
+    "@openknot-ts/knot-cors": "workspace:^",
     "zod": "catalog:"
   },
   "devDependencies": {

@@ -16,6 +16,8 @@ import {
 } from "@openknot-ts/wire";
 import fastify from "fastify";
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { connect } from "node:net";
 import { test } from "node:test";
 import { z } from "zod";
 
@@ -72,6 +74,13 @@ test("a handler failure answered with a server error is logged and reported once
       instance.get("/rejects", async () => {
         throw Object.assign(new Error("bad request"), { statusCode: 400 });
       });
+      instance.get("/refuses", async () => {
+        throw Object.assign(new Error("forbidden"), { status: 403 });
+      });
+      instance.get("/misses", async (_request, reply) => {
+        reply.code(404);
+        throw new Error("no such role");
+      });
     },
   });
   const app = await runApplication(
@@ -99,6 +108,8 @@ test("a handler failure answered with a server error is logged and reported once
     const { url } = app.resolve(fastifyServer);
     assert.equal((await fetch(`${url}/fails`)).status, 500);
     assert.equal((await fetch(`${url}/rejects`)).status, 400);
+    assert.equal((await fetch(`${url}/refuses`)).status, 403);
+    assert.equal((await fetch(`${url}/misses`)).status, 404);
     assert.deepEqual(
       records
         .filter(({ level }) => level === "error")
@@ -281,3 +292,69 @@ test("the host logs the address it listens at", async () => {
     await app.stop();
   }
 });
+
+test("stopping closes silent connections, also while an admitted request finishes", { timeout: 5_000 }, async () => {
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const slow = unit({
+    provides: fastifyPlugins,
+    factory: (): FastifyPlugin => async (instance) => {
+      // Connections still arrive while the plugins close what is theirs.
+      instance.addHook("preClose", async () => void (await silent(port)));
+      instance.get("/slow", async () => {
+        entered.resolve();
+        await finish.promise;
+        return "done";
+      });
+    },
+  });
+  const silent = async (port: number) => {
+    const socket = connect(port, "127.0.0.1");
+    socket.on("error", (error: NodeJS.ErrnoException) => assert.equal(error.code, "ECONNRESET"));
+    await once(socket, "connect");
+    return socket;
+  };
+  const app = await runApplication(
+    defineApplication({ modules: [fastifyHttp, composeModule({ providers: { slow } })] }),
+    { env, stopOn: [] },
+  );
+  const { url } = app.resolve(fastifyServer);
+  const port = Number(new URL(url).port);
+  const idle = await silent(port);
+  const closed = once(idle, "close");
+  const pending = fetch(`${url}/slow`);
+  await entered.promise;
+  const stopping = app.stop();
+  finish.resolve();
+  assert.equal(await (await pending).text(), "done");
+  await stopping;
+  await closed;
+});
+
+test(
+  "a request that never completes is closed when the application's stop limit passes",
+  { timeout: 5_000 },
+  async () => {
+    const upload = unit({
+      provides: fastifyPlugins,
+      factory: (): FastifyPlugin => async (instance) => void instance.post("/upload", async () => "done"),
+    });
+    const app = await runApplication(
+      defineApplication({ modules: [fastifyHttp, composeModule({ providers: { upload } })] }),
+      { env, stopOn: [], stopTimeoutMs: 50 },
+    );
+    const { native, url } = app.resolve(fastifyServer);
+    const socket = connect(Number(new URL(url).port), "127.0.0.1");
+    socket.on("error", (error: NodeJS.ErrnoException) => assert.equal(error.code, "ECONNRESET"));
+    const closed = once(socket, "close");
+    const admitted = once(native.server, "request");
+    socket.write("POST /upload HTTP/1.1\r\nHost: test\r\nContent-Type: text/plain\r\nContent-Length: 10\r\n\r\nhalf");
+    await admitted;
+    await assert.rejects(app.stop(), (error: AggregateError) => {
+      assert.equal(error.errors.length, 1);
+      assert.match(error.errors[0].message, /within 50 ms: it was waiting for the resource/);
+      return true;
+    });
+    await closed;
+  },
+);

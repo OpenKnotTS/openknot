@@ -16,12 +16,14 @@ import type {
 } from "@openknot-ts/wire";
 import { config, providePlugs, resource } from "@openknot-ts/wire";
 import type { Serve, Server, ServerWebSocket, WebSocketHandler } from "bun";
+import { addAbortListener } from "node:events";
 import { z } from "zod";
 
 export { accessLogMiddleware, httpAccessLog } from "./access-log.ts";
-export { bunCorsMiddleware, corsMiddleware, httpCors, httpCorsConfig } from "./cors.ts";
-export type { CorsOptions, CorsPolicy } from "./cors.ts";
-export { httpHandler, httpMiddleware } from "./handler.ts";
+export { bunCorsMiddleware, corsMiddleware, httpCors } from "./cors.ts";
+export { httpCorsConfig } from "@openknot-ts/knot-cors";
+export type { CorsOptions, CorsPolicy } from "@openknot-ts/knot-cors";
+export { httpHandler, httpMiddleware, requestUrl } from "./handler.ts";
 export type { HttpHandler, HttpMiddleware } from "./handler.ts";
 
 function integer(maximum = Number.MAX_SAFE_INTEGER) {
@@ -122,6 +124,11 @@ function trackedWebSocket<Data>(
   };
 }
 
+/** Bun puts the `Host` header before the target in `request.url`, so one that is no authority would change the path. */
+function namesAuthority(host: string | null): boolean {
+  return host === null || host === "" || (!/[/?#\\@\s]/.test(host) && URL.canParse(`http://${host}`));
+}
+
 async function listenBunHttpServer<Data, Route extends string>(
   handler: HttpHandler<Data>,
   settings: Resolved<typeof httpConfig> | undefined,
@@ -181,6 +188,9 @@ async function listenBunHttpServer<Data, Route extends string>(
       if (stopping) {
         return new Response("Service Unavailable", { status: 503 });
       }
+      if (!namesAuthority(request.headers.get("host"))) {
+        return new Response("Bad Request", { status: 400 });
+      }
 
       return dispatch.call(server, request, server);
     },
@@ -203,12 +213,14 @@ async function listenBunHttpServer<Data, Route extends string>(
         return listening;
       },
     }),
-    async release() {
+    async release({ signal }) {
       stopping = true;
       listening = false;
       // Native stop closes intake and idle sockets and drains in-flight responses; it waits for open WebSockets, which
       // close with 1001 (going away) so that their clients reconnect elsewhere.
       const stopped = native.stop();
+      // Past the application's limit an admitted request, such as an upload that stalled, is not waited for.
+      addAbortListener(signal, () => void native.stop(true));
       for (const socket of sockets) {
         socket.close(1001, "Server shutting down");
       }

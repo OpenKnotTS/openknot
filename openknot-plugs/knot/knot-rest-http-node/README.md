@@ -24,6 +24,7 @@ export const application = defineApplication({ modules: [behavior, flow, io, tra
 - Works on `IncomingMessage` and `ServerResponse` directly.
 - Reads a body only for routes that take one: requires `application/json` and enforces `REST_MAX_BODY_SIZE` from `content-length` and while streaming. 413 and 415 close the connection, because the rest of the body stays unread.
 - The request's signal aborts when the response closes early, so a client that goes away cancels its execution and rolls its work back. A stopping host still answers what it admitted.
+- A request that a native middleware has already answered, such as a timeout that does not wait for the route, keeps that answer.
 
 ## Custom configuration
 

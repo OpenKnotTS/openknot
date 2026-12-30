@@ -511,3 +511,35 @@ test("stopping closes connections without an admitted request at once and leaves
   await closed;
   assert.deepEqual(await resources(), before);
 });
+
+test(
+  "a request that never completes is closed when the application's stop limit passes",
+  { timeout: 5_000 },
+  async () => {
+    const entered = Promise.withResolvers<void>();
+    const handler = unit({
+      factory: (): RequestListener => (request, response) => {
+        entered.resolve();
+        request.on("error", (error: NodeJS.ErrnoException) => assert.equal(error.code, "ECONNRESET"));
+        request.resume().on("end", () => response.end("done"));
+      },
+    });
+    const server = nodeHttpServer({ handler });
+    const app = await runApplication(defineApplication({ modules: [composeModule({ providers: { server } })] }), {
+      env,
+      stopOn: [],
+      stopTimeoutMs: 50,
+    });
+    const socket = connect(Number(new URL(app.resolve(server).url).port), "127.0.0.1");
+    socket.on("error", (error: NodeJS.ErrnoException) => assert.equal(error.code, "ECONNRESET"));
+    const closed = once(socket, "close");
+    socket.write("POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 10\r\n\r\nhalf");
+    await entered.promise;
+    await assert.rejects(app.stop(), (error: AggregateError) => {
+      assert.equal(error.errors.length, 1);
+      assert.match(error.errors[0].message, /within 50 ms: it was waiting for the resource 'server'/);
+      return true;
+    });
+    await closed;
+  },
+);

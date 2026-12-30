@@ -22,8 +22,9 @@ import type {
 } from "fastify";
 import fastify from "fastify";
 import fastifyPlugin from "fastify-plugin";
+import { addAbortListener, once } from "node:events";
 import { ServerResponse } from "node:http";
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, Server } from "node:http";
 import type { Http2ServerRequest, Http2ServerResponse } from "node:http2";
 import { z } from "zod";
 
@@ -52,14 +53,16 @@ type NativeFastify = Pick<FastifyInstance, "listen" | "close" | "listeningOrigin
 };
 
 /**
- * A failure Fastify answers with a server error, as it answers one without a client status, fails only its request: the
- * host logs and reports it, since Fastify's own logger is off unless the application enables it.
+ * A failure Fastify answers with a server error fails only its request: the host logs and reports it, since Fastify's
+ * own logger is off unless the application enables it. The status is the one its default error handler answers: the
+ * error's own, else the reply's, else 500.
  */
 function failureReporting(failures: UnattendedFailures): FastifyPlugin {
   return fastifyPlugin((instance, _options, done) => {
-    instance.addHook("onError", (_request, _reply, error, next) => {
-      const status = (error as { readonly statusCode?: unknown }).statusCode;
-      if (typeof status !== "number" || status < 400 || status >= 500) {
+    instance.addHook("onError", (_request, reply, error, next) => {
+      const { status, statusCode } = error as { readonly status?: number; readonly statusCode?: number };
+      const answered = [status, statusCode, reply.statusCode].find((code) => code !== undefined && code >= 400) ?? 500;
+      if (answered >= 500) {
         failures({ error, source: "openknot.http" });
       }
       next();
@@ -118,6 +121,17 @@ async function listenFastify<Instance extends NativeFastify>(
   };
   instance.server.on("request", track);
 
+  // Fastify waits for every open connection, and only an admitted request is worth waiting for: once those are finished,
+  // what stays open, such as a connection that never sent one, is closed, and so is one that arrives meanwhile. A
+  // connection upgraded to another protocol belongs to its plugin.
+  const drained = async (server: Pick<Server, "on" | "closeAllConnections">): Promise<void> => {
+    while (pending.size > 0) {
+      await Promise.all([...pending].map((response) => once(response, "close")));
+    }
+    server.on("connection", (socket) => socket.destroy());
+    server.closeAllConnections();
+  };
+
   const value: FastifyServer<Instance> = Object.freeze({
     native: instance,
     get url(): string {
@@ -160,13 +174,21 @@ async function listenFastify<Instance extends NativeFastify>(
 
   return {
     value,
-    async release(): Promise<void> {
+    async release({ signal }): Promise<void> {
       stopping = true;
       for (const response of pending) {
         response.shouldKeepAlive = false;
       }
       // Fastify answers new requests with 503 while closing and finishes the admitted ones before the server closes.
-      await instance.close();
+      const { server } = instance;
+      const closing = instance.close();
+      if ("closeAllConnections" in server) {
+        // Past the application's limit an admitted request, such as an upload that stalled, is not waited for.
+        addAbortListener(signal, () => server.closeAllConnections());
+        await Promise.all([closing, drained(server)]);
+      } else {
+        await closing;
+      }
       instance.server.off("request", track);
     },
   };

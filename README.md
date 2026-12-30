@@ -303,7 +303,7 @@ Each plug keeps its SDK's options and types, and adds dependency injection, mana
 
 | Area | Packages |
 | --- | --- |
-| HTTP hosts | [`fastify-server`](openknot-plugs/fastify/fastify-server/README.md), [`knot-http-node`](openknot-plugs/knot/knot-http-node/README.md), [`knot-http-bun`](openknot-plugs/knot/knot-http-bun/README.md) |
+| HTTP hosts | [`fastify-server`](openknot-plugs/fastify/fastify-server/README.md), [`knot-http-node`](openknot-plugs/knot/knot-http-node/README.md), [`knot-http-bun`](openknot-plugs/knot/knot-http-bun/README.md), [`knot-cors`](openknot-plugs/knot/knot-cors/README.md) |
 | Protocols | [`trpc-router`](openknot-plugs/trpc/trpc-router/README.md), [`trpc-context`](openknot-plugs/trpc/trpc-context/README.md), [`trpc-fastify`](openknot-plugs/trpc/trpc-fastify/README.md), [`trpc-knot-server-handler`](openknot-plugs/trpc/trpc-knot-server-handler/README.md), [`knot-rest`](openknot-plugs/knot/knot-rest/README.md), [`knot-rest-fastify`](openknot-plugs/knot/knot-rest-fastify/README.md), [`knot-rest-http-node`](openknot-plugs/knot/knot-rest-http-node/README.md), [`knot-rest-http-bun`](openknot-plugs/knot/knot-rest-http-bun/README.md) |
 | Data | [`drizzle-uow`](openknot-plugs/drizzle/drizzle-uow/README.md), [`drizzle-writer`](openknot-plugs/drizzle/drizzle-writer/README.md), [`drizzle-versioning`](openknot-plugs/drizzle/drizzle-versioning/README.md), [`drizzle-outbox`](openknot-plugs/drizzle/drizzle-outbox/README.md), [`postgres-client`](openknot-plugs/postgres/postgres-client/README.md) |
 | Messaging | [`rabbitmq`](openknot-plugs/rabbitmq/README.md), [`knot-pubsub`](openknot-plugs/knot/knot-pubsub/README.md) |

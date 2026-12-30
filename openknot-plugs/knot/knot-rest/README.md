@@ -34,6 +34,8 @@ export const transport = providePlugs([roleRoutes]);
 - `port` is one exposure or an `expose.compose({ ... })` composition, as in `plug()`. One exposure takes its route directly (`restRoutes({ port: renameUser, routes: { post: "/users/rename", input } })`); a composition takes one route per member, checked at compile time.
 - Each route has exactly one method key, `get`, `post`, `put`, `patch` or `delete`, whose value is the path: static segments and `:name` parameters.
 - Selected route sets merge into `restRouter` at startup. Duplicate method and path, or different parameter names at one position, fail startup.
+- `HEAD` is answered wherever `GET` is, without the body. An empty segment, as in `/roles/`, is no value of a parameter.
+- A path parameter must be a field of the input schema that takes text, and an `output` schema must take what the exposure answers; both are checked at compile time. A path that is only a `string` is checked at the first request.
 - Unknown paths answer 404; a known path with another method answers 405 with `Allow`. Literal segments win over parameters.
 
 ## Input
@@ -59,14 +61,14 @@ Framework failures have fixed answers:
 | Failure | Status | Body |
 | --- | --- | --- |
 | invalid input, malformed path or JSON | 400 | `{ type: "InvalidInput", … }` |
-| `ActorAuthenticationError` | 401 | `{ type, message }` |
+| `ActorAuthenticationError` | 401, with `WWW-Authenticate: Bearer` | `{ type, message }` |
 | body above the limit (adapter) | 413 | none |
 | body that is not `application/json` (adapter) | 415 | none |
-| `InputCancelledError`: the client went away, also while its actor resolves, when nothing is reported | 499 | none |
+| `InputCancelledError`: the client went away, also while its actor resolves or its body uploads, when nothing is reported | 499 | none |
 | `InputUnavailableError`: the application is stopping | 503 | none |
 | any other failure | 500 | `{ type: "InternalError" }` |
 
-A failed execution is logged and reported by Flow, as the plug failures above describe. A failure of the router's own, such as an output its schema rejects or a mapping that fails, rejects `handle()`, and the adapter answers it through `restFailure`, which logs and reports it once through `unattendedFailures`.
+A failed execution is logged and reported by Flow, as the plug failures above describe. A failure of the router's own, such as an output its schema rejects or a mapping that fails, is logged and reported once through `unattendedFailures` and answers 500.
 
 ## Responses
 
@@ -76,11 +78,10 @@ The body is the exposure's value as JSON. `status` defaults to 200; `undefined` 
 
 | Export | Description |
 | --- | --- |
-| `restRouter` | The merged router: `handle({ method, path, query, headers, readBody, signal })` resolves to `{ status, headers?, body? }`, and rejects with a failure of its own. |
-| `restFailure(failures, failure)` | The 500 an adapter answers when `handle()` rejects, after handing the failure to `unattendedFailures`. |
-| `readJsonBody(headers, chunks, limit)` | Checks the content type and length, then reads the native byte stream up to the limit. Rejects with `RestBodyError(400 \| 413 \| 415, message)`. |
-| `restHeaders(request.headers)` | Header lookup over a Node-style header record. |
-| `restBodyLimit({ requirements?, maxBodySize? })`, `RestBodyOptions` | The body limit: `REST_MAX_BODY_SIZE` (bytes, default 1 MiB, from `restConfig`) unless `maxBodySize` selects another value. |
+| `restAnswer({ requirements?, maxBodySize? })` | A unit: `({ method, url, headers, body, signal })` resolves to `{ status, headers?, body? }` for the adapter to write; a failure of the router's own answers 500. |
+| `restNodeAnswer({ requirements?, maxBodySize? })` | The same over Node's `(request, response)`: it derives the client's signal, answers 400 to a malformed target and closes the connection after 413 and 415. `//host/path` is a path and matches no route, so it cannot reach `/path` past a proxy's rules. |
+| `RestBodyOptions` | The options of both. A body is read only for routes that take one, up to `REST_MAX_BODY_SIZE` (bytes, default 1 MiB, from `restConfig`) unless `maxBodySize` selects another limit. |
+| `restRouter` | The merged router that both call. |
 
 The signal should abort only when the client goes away, so admitted requests drain while the host stops.
 

@@ -32,6 +32,7 @@ await app.stopped;
 | `httpCors`, `corsMiddleware`, `httpCorsConfig` | Opt-in CORS module, its middleware and its environment configuration. |
 | `bunCorsMiddleware({ requirements?, policy? })`, `CorsPolicy` | CORS with a policy from the application's own requirements. |
 | `httpAccessLog`, `accessLogMiddleware` | Opt-in access log module and its middleware. |
+| `requestUrl(request)` | The request's `URL`, also for an HTTP/1.0 request without a `Host`, whose native `url` is relative. |
 
 The handler and middleware contracts are also exported from `@openknot-ts/knot-http-bun/handler`, without the host.
 
@@ -116,10 +117,11 @@ modules: [transport, httpAccessLog, httpCors, http, restBunHttp];
 
 - Once it listens, the host writes its address through the application's `logger`, as `HTTP server listening on http://127.0.0.1:3000`.
 - A handler, middleware or native route that throws fails only its own request: the host hands the failure to `unattendedFailures`, which logs it and reports it when a reporter is bound, and answers 500 unless a native `error` option answers it. A handler answers the failures of the executions it invokes, as `trpcHttp` and `restRouter` do: Flow has already logged and reported them, so one it lets through is logged and reported twice.
+- A request whose `Host` is not an authority, such as `a/b`, is answered 400 before any middleware: it would change the path that they read.
 - A WebSocket callback that throws or rejects is reported the same way and leaves its connection open; the native `websocket.error` runs after the report.
 - `Bun.serve()` listens when constructed, inside the resource's `initialize`, so `native` is available from then on. Missing handlers and invalid configuration fail before acquisition; bind failures and cancelled startups unwind.
 - `url` is the bound URL with a trailing slash; build paths with `new URL("/path", server.url)`.
-- `app.stop()` awaits native `server.stop()`, which waits for active responses. Open WebSockets are closed with 1001 (going away). Other indefinite streams end in shutdown tasks.
+- `app.stop()` awaits native `server.stop()`, which waits for active responses until the application's `stopTimeoutMs` passes and then closes them. Open WebSockets are closed with 1001 (going away). Other indefinite streams end in shutdown tasks.
 - Bun's idle timeout still applies to requests and streams; see [Bun's server documentation](https://bun.sh/docs/runtime/http/server).
 
 ## Examples and tests

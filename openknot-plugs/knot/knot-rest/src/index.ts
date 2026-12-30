@@ -1,3 +1,5 @@
+export { restAnswer, restNodeAnswer } from "./answer.ts";
+export type { RestHostRequest } from "./answer.ts";
 export { RestBodyError } from "./errors.ts";
 export { restRoutes } from "./routes.ts";
 export type {
@@ -12,5 +14,5 @@ export type {
   RouteErrors,
   RouteRequest,
 } from "./routes.ts";
-export { readJsonBody, restBodyLimit, restConfig, restFailure, restHeaders, restRouter } from "./router.ts";
+export { restConfig, restRouter } from "./router.ts";
 export type { RestBodyOptions, RestRequest, RestResponse, RestRouter } from "./router.ts";

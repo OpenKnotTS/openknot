@@ -16,7 +16,7 @@ import type {
   ResourceHandle,
 } from "@openknot-ts/wire";
 import { config, providePlugs, resource } from "@openknot-ts/wire";
-import { captureRejectionSymbol, once } from "node:events";
+import { addAbortListener, captureRejectionSymbol, once } from "node:events";
 import type { IncomingMessage, RequestListener, Server, ServerOptions, ServerResponse } from "node:http";
 import { createServer } from "node:http";
 import { createServer as createSecureServer } from "node:https";
@@ -26,8 +26,9 @@ import type { TlsOptions } from "node:tls";
 import { z } from "zod";
 
 export { accessLogMiddleware, httpAccessLog } from "./access-log.ts";
-export { corsMiddleware, httpCors, httpCorsConfig, nodeCorsMiddleware } from "./cors.ts";
-export type { CorsOptions, CorsPolicy } from "./cors.ts";
+export { corsMiddleware, httpCors, nodeCorsMiddleware } from "./cors.ts";
+export { httpCorsConfig } from "@openknot-ts/knot-cors";
+export type { CorsOptions, CorsPolicy } from "@openknot-ts/knot-cors";
 export { httpHandler, httpMiddleware, httpUpgrade } from "./handler.ts";
 export type { HttpMiddleware, HttpUpgrade } from "./handler.ts";
 
@@ -250,7 +251,7 @@ async function listenNodeHttpServer(
 
   return {
     value,
-    async release(): Promise<void> {
+    async release({ signal }): Promise<void> {
       stopping = true;
       for (const response of pending) {
         response.shouldKeepAlive = false;
@@ -261,6 +262,13 @@ async function listenNodeHttpServer(
       // Native listen signals can already have closed the server; close() still emits its close event.
       const closed = once(server, "close");
       server.close();
+      const closeConnections = () => {
+        for (const connection of connections) {
+          connection.destroy();
+        }
+      };
+      // Past the application's limit an admitted request, such as an upload that stalled, is not waited for.
+      addAbortListener(signal, closeConnections);
       // Admitted responses and upgraded connections finish first. Any other connection, such as one still sending its
       // headers or its TLS handshake, has nothing to drain.
       await Promise.all([
@@ -273,9 +281,7 @@ async function listenNodeHttpServer(
           }
         }),
       ]);
-      for (const connection of connections) {
-        connection.destroy();
-      }
+      closeConnections();
       await closed;
     },
   };

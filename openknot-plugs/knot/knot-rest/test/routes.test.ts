@@ -1,5 +1,6 @@
 import type { RestRequest } from "../src/index.ts";
-import { readJsonBody, RestBodyError, restFailure, restHeaders, restRouter, restRoutes } from "../src/index.ts";
+import { RestBodyError, restRouter, restRoutes } from "../src/index.ts";
+import { readJsonBody, restFailure, restHeaders } from "../src/router.ts";
 import { error, failure, success } from "@openknot-ts/behavior";
 import type { ErrorReport } from "@openknot-ts/error-reporting";
 import { errorReporter } from "@openknot-ts/error-reporting/wire";
@@ -172,8 +173,17 @@ test("routes answer with their exposure's value, status and input from path, que
     assert.deepEqual(await router.handle(request("GET", "/missing")), { status: 404 });
     assert.deepEqual(await router.handle(request("PATCH", "/roles/r1")), {
       status: 405,
-      headers: { allow: "GET, DELETE, PUT" },
+      headers: { allow: "GET, HEAD, DELETE, PUT" },
     });
+    // HEAD answers as GET does; the host leaves its body out.
+    assert.deepEqual(
+      await router.handle(request("HEAD", "/roles/r1")),
+      await router.handle(request("GET", "/roles/r1")),
+    );
+    assert.ok(spans.some((span) => span.attributes?.["http.request.method"] === "HEAD"));
+    assert.equal((await router.handle(request("HEAD", "/roles"))).status, 405);
+    // An empty segment is no value of a parameter.
+    assert.deepEqual(await router.handle(request("GET", "/roles/")), { status: 404 });
     await router.handle(request("GET", "/roles/r1", { headers: { traceparent: "00-trace" } }));
     assert.ok(
       spans.some(
@@ -203,6 +213,7 @@ test("input, authentication and guard inputs are checked before the exposure run
     for (const headers of [{}, { authorization: "Basic good" }, { authorization: "Bearer bad" }]) {
       const denied = await router.handle(request("POST", "/roles", { body: { name: "admin" }, headers }));
       assert.deepEqual([denied.status, JSON.parse(denied.body!).type], [401, "ActorAuthenticationError"]);
+      assert.equal(denied.headers?.["www-authenticate"], "Bearer");
     }
     const forbidden = await router.handle(
       request("POST", "/roles", { body: { name: "admin" }, headers: { authorization: "Bearer good" } }),
@@ -222,6 +233,9 @@ test("a router's own failure rejects to the host, while a failed execution answe
     const router = app.resolve(restRouter);
     const reset = new Error("connection reset while reading");
     await assert.rejects(router.handle(request("PUT", "/roles/r1", { body: reset })), (error) => error === reset);
+    // The same failure of a client that went away is its cancellation, which nothing reports.
+    const gone = request("PUT", "/roles/r1", { body: reset, signal: AbortSignal.abort() });
+    assert.deepEqual(await router.handle(gone), { status: 499 });
     const internal = await router.handle(request("POST", "/roles", { body: { name: "explode" }, headers: authorized }));
     assert.deepEqual([internal.status, internal.body], [500, JSON.stringify({ type: "InternalError" })]);
   } finally {
@@ -299,7 +313,12 @@ test("startup rejects overlapping routes and authentication without an actor res
   await assert.rejects(start([twice]), /both serve DELETE \/roles\/:id/);
   const renamed = restRoutes({
     port: expose.compose({ getRole }),
-    routes: { getRole: { put: "/roles/:roleId", input: z.object({ id: z.string() }) } },
+    routes: {
+      getRole: {
+        put: "/roles/:roleId",
+        input: z.object({ roleId: z.string() }).transform(({ roleId }) => ({ id: roleId })),
+      },
+    },
   });
   await assert.rejects(start([renamed]), /names ':roleId' where another route names ':id'/);
   const authenticated = restRoutes({

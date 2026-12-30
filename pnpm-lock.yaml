@@ -904,6 +904,22 @@ importers:
         specifier: 'catalog:'
         version: 7.0.2
 
+  openknot-plugs/knot/knot-cors:
+    dependencies:
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@openknot-ts/wire':
+        specifier: workspace:*
+        version: link:../../../openknot-wire
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
   openknot-plugs/knot/knot-health:
     dependencies:
       zod:
@@ -967,6 +983,9 @@ importers:
 
   openknot-plugs/knot/knot-http-bun:
     dependencies:
+      '@openknot-ts/knot-cors':
+        specifier: workspace:^
+        version: link:../knot-cors
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -1004,6 +1023,9 @@ importers:
 
   openknot-plugs/knot/knot-http-node:
     dependencies:
+      '@openknot-ts/knot-cors':
+        specifier: workspace:^
+        version: link:../knot-cors
       zod:
         specifier: 'catalog:'
         version: 4.6.7

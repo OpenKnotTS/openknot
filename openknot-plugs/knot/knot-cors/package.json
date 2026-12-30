@@ -1,0 +1,42 @@
+{
+  "name": "@openknot-ts/knot-cors",
+  "version": "0.0.10-preview",
+  "type": "module",
+  "description": "The CORS policy, configuration and response headers that the OpenKnot HTTP hosts share.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OpenKnotTS/openknot.git",
+    "directory": "openknot-plugs/knot/knot-cors"
+  },
+  "packageManager": "pnpm@10.20.0",
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc --noEmit",
+    "test": "node --test --test-isolation=none test/*.test.ts",
+    "prepack": "pnpm build"
+  },
+  "peerDependencies": {
+    "@openknot-ts/wire": "workspace:^"
+  },
+  "dependencies": {
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@openknot-ts/wire": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}

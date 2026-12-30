@@ -1,5 +1,5 @@
 import type { HttpMiddleware } from "./handler.ts";
-import { httpMiddleware } from "./handler.ts";
+import { httpMiddleware, requestUrl } from "./handler.ts";
 import { logger } from "@openknot-ts/logging/wire";
 import { providePlugs, unit } from "@openknot-ts/wire";
 
@@ -16,7 +16,7 @@ export const accessLogMiddleware = unit({
     async (request, _server, next) => {
       const started = performance.now();
       const { method, signal } = request;
-      const path = new URL(request.url).pathname;
+      const path = requestUrl(request).pathname;
       const write = (outcome: string | number, attributes: { readonly status?: number; readonly failed?: true }) =>
         logger.info(`${method} ${path} ${outcome}`, {
           method,

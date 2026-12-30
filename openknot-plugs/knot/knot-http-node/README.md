@@ -152,7 +152,7 @@ const sockets = unit({
 - Once it listens, the host writes its address through the application's `logger`, as `HTTP server listening on http://127.0.0.1:3000`.
 - The host is a Wire resource. It listens before startup tasks run, after Flow's listeners when it serves Flow exposures.
 - A failed bind, or a cancelled startup, rejects `runApplication()` and releases the socket. `url` reports the bound address and port.
-- On stop, admitted responses get `Connection: close` and finish; idle connections close at once; new requests on open sockets get 503. Nothing truncates admitted work.
+- On stop, admitted responses get `Connection: close` and finish; idle connections close at once; new requests on open sockets get 503. Only the application's `stopTimeoutMs` truncates admitted work, such as an upload that stalled.
 - The host also awaits the `close()` of each `httpUpgrade` before it closes what is left. A protocol attached to `httpServer.native` instead closes its own connections before the host stops; those it leaves open are then closed. Flow topic and broadcast streams end when the application starts stopping.
 
 ## Examples and tests

@@ -4,13 +4,19 @@ import type { ErrorReport } from "@openknot-ts/error-reporting";
 import { errorReporter } from "@openknot-ts/error-reporting/wire";
 import { command, expose, publisher, query } from "@openknot-ts/flow";
 import { provideFlow } from "@openknot-ts/flow/wire";
-import { http, httpServer, nodeHttpServer } from "@openknot-ts/knot-http-node";
+import type { HttpMiddleware } from "@openknot-ts/knot-http-node";
+import { http, httpMiddleware, httpServer, nodeHttpServer } from "@openknot-ts/knot-http-node";
 import { restRoutes } from "@openknot-ts/knot-rest";
 import type { LogRecord } from "@openknot-ts/logging";
 import { logging } from "@openknot-ts/logging/wire";
 import { composeModule, config, defineApplication, plug, providePlugs, runApplication, unit } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import type { IncomingMessage } from "node:http";
+import { request } from "node:http";
+import { connect } from "node:net";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { z } from "zod";
 
 /** The current job keeps the objects it created alive until it ends: two turns of the event loop, then a collection. */
@@ -129,7 +135,7 @@ test("the Node host serves REST routes with native bodies, limits and status cod
     );
     assert.equal((await fetch(`${url}/missing`)).status, 404);
     const patched = await fetch(`${url}/roles/r1`, { method: "PATCH" });
-    assert.deepEqual([patched.status, patched.headers.get("allow")], [405, "GET"]);
+    assert.deepEqual([patched.status, patched.headers.get("allow")], [405, "GET, HEAD"]);
     const text = await send(`${url}/roles`, "name=admin", "text/plain");
     assert.deepEqual([text.status, text.headers.get("connection")], [415, "close"]);
     const malformed = await send(`${url}/roles`, "{");
@@ -151,7 +157,11 @@ test("a route's own failure answers 500 and is logged and reported once", async 
   const strictRoutes = restRoutes({
     port: expose.compose({ describeRole }),
     routes: {
-      describeRole: { get: "/strict/:id", input: z.object({ id: z.string() }), output: z.object({ id: z.number() }) },
+      describeRole: {
+        get: "/strict/:id",
+        input: z.object({ id: z.string() }),
+        output: z.object({ id: z.string().max(0) }),
+      },
     },
   });
   const records: LogRecord[] = [];
@@ -261,4 +271,108 @@ test("a request admitted before the application began stopping is still answered
   assert.deepEqual([answered.status, await answered.json()], [200, { done: true }]);
   await stopped;
   assert.equal(process.getActiveResourcesInfo().includes("TCPServerWrap"), false);
+});
+
+test("a request a middleware answered while its route still ran keeps that answer", async () => {
+  const entered = Promise.withResolvers<void>();
+  const answered = Promise.withResolvers<void>();
+  const ran = Promise.withResolvers<void>();
+  const slow = expose({
+    handler: query({
+      run: async () => {
+        entered.resolve();
+        await answered.promise;
+        // The route answers in the turns that follow.
+        setImmediate(() => setImmediate(ran.resolve));
+        return success("late");
+      },
+    }),
+  });
+  const routes = restRoutes({ port: expose.compose({ slow }), routes: { slow: { get: "/slow" } } });
+  // As a timeout does, it does not wait for the handler it called.
+  const timeout = unit({
+    provides: httpMiddleware,
+    factory: (): HttpMiddleware => (_request, response, next) => {
+      void entered.promise.then(() => response.writeHead(503).end("timeout", answered.resolve));
+      next();
+    },
+  });
+  const app = await runApplication(
+    defineApplication({ modules: [http, restNodeHttp, provideFlow([slow]), providePlugs([routes, timeout])] }),
+    { env: { PORT: "0" }, stopOn: [] },
+  );
+  try {
+    const response = await fetch(`${app.resolve(httpServer).url}/slow`);
+    assert.deepEqual([response.status, await response.text()], [503, "timeout"]);
+    await ran.promise;
+  } finally {
+    await app.stop();
+  }
+});
+
+test("a target that begins with two slashes is a path of its own, not a host before a route", async () => {
+  const app = await runApplication(
+    defineApplication({
+      modules: [http, restNodeHttp, provideFlow([createRole, getRole]), providePlugs([roleRoutes])],
+    }),
+    { env: { PORT: "0" }, stopOn: [] },
+  );
+  try {
+    const { hostname, port } = new URL(app.resolve(httpServer).url);
+    const status = async (path: string) => {
+      const call = request({ hostname, port, path }).end();
+      const [response] = (await once(call, "response")) as [IncomingMessage];
+      response.resume();
+      return response.statusCode;
+    };
+    assert.equal(await status("/roles/r1"), 200);
+    // The absolute form, which every server accepts, names its host and then the path.
+    assert.equal(await status("http://api.example/roles/r1"), 200);
+    assert.equal(await status("http://"), 400);
+    for (const path of ["//evil/roles/r1", "/\\evil/roles/r1", "//"]) {
+      assert.equal(await status(path), 404, path);
+    }
+  } finally {
+    await app.stop();
+  }
+});
+
+test("a client that goes away while it uploads is answered as cancelled and reported nowhere", async () => {
+  const reports: unknown[] = [];
+  const written: string[] = [];
+  const app = await runApplication(
+    defineApplication({
+      modules: [
+        http,
+        restNodeHttp,
+        provideFlow([createRole, getRole]),
+        providePlugs([
+          roleRoutes,
+          unit({ provides: errorReporter, factory: () => (report: ErrorReport) => void reports.push(report) }),
+          unit({
+            provides: logging,
+            factory: () => ({ write: ({ message }: LogRecord) => void written.push(message) }),
+          }),
+        ]),
+      ],
+    }),
+    { env: { PORT: "0" }, stopOn: [] },
+  );
+  try {
+    const { hostname, port } = new URL(app.resolve(httpServer).url);
+    const socket = connect(Number(port), hostname);
+    socket.write(
+      'POST /roles HTTP/1.1\r\nHost: api\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{"name":',
+    );
+    await setTimeout(50);
+    socket.destroy();
+    await setTimeout(100);
+    assert.deepEqual(reports, []);
+    assert.deepEqual(
+      written.filter((message) => message.endsWith("failed")),
+      [],
+    );
+  } finally {
+    await app.stop();
+  }
 });

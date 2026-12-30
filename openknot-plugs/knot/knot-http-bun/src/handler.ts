@@ -17,3 +17,8 @@ export type HttpMiddleware = <Data>(
 
 /** Only middleware units listed by selected modules join the fallback fetch pipeline. */
 export const httpMiddleware = collect.contract<HttpMiddleware>();
+
+/** The URL of a request. Bun gives one without a `Host` header, as of an HTTP/1.0 probe, its target only. */
+export function requestUrl({ url }: Request): URL {
+  return new URL(url.startsWith("/") ? `http://localhost${url}` : url);
+}

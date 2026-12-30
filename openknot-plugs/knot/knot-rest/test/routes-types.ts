@@ -283,3 +283,90 @@ const declaring = expose({ handler: command({ run: () => failure(InvalidInput())
 restRoutes({ port: declaring, routes: { post: "/declaring" } });
 restRoutes({ port: declaring, routes: { post: "/declaring", errors: { InvalidInput: 409 } } });
 restRoutes({ port: declaring, errors: { InvalidInput: 409 }, routes: { post: "/declaring" } });
+
+// What a path names and a route answers are checked against the schemas, not only at the first request.
+interface Role {
+  readonly id: string;
+  readonly tags: readonly string[];
+}
+const findRole = expose({
+  handler: query<{ readonly id: string }, Role>()({ run: ({ id }) => success({ id, tags: [] }) }),
+});
+const listRoles = expose({
+  handler: query<{ readonly page: number }, readonly Role[]>()({ run: () => success([{ id: "r1", tags: [] }]) }),
+});
+const roles = expose.compose({ findRole, listRoles });
+const byId = z.object({ id: z.string() });
+const byPage = z.object({ page: z.coerce.number() });
+const roleOutput = z.object({ id: z.string(), tags: z.array(z.string()) });
+
+restRoutes({
+  port: roles,
+  routes: {
+    findRole: { get: "/roles/:id", input: byId, output: roleOutput },
+    listRoles: { get: "/pages/:page", input: byPage, output: z.array(roleOutput) },
+  },
+});
+restRoutes({ port: findRole, routes: { get: "/roles/:id", input: byId, output: z.unknown() } });
+restRoutes({ port: findRole, routes: { get: "/roles/:id", input: byId, output: z.object({ id: z.string() }) } });
+restRoutes({ port: findRole, routes: { get: "/roles/:id", input: z.object({ id: z.enum(["a", "b"]) }) } });
+restRoutes({ port: findRole, routes: { get: "/roles/:id", input: z.record(z.literal("id"), z.string()) } });
+const configured: string = "/roles/:id";
+restRoutes({ port: findRole, routes: { get: configured, input: byId } });
+
+restRoutes({
+  port: roles,
+  routes: {
+    // @ts-expect-error The input schema has no 'roleId'.
+    findRole: { get: "/roles/:roleId", input: byId },
+    listRoles: { get: "/roles", input: byPage },
+  },
+});
+
+restRoutes({
+  port: roles,
+  routes: {
+    findRole: { get: "/roles/:id", input: byId },
+    // @ts-expect-error A path parameter is text, which this schema's number never is.
+    listRoles: { get: "/pages/:page", input: z.object({ page: z.number() }) },
+  },
+});
+
+restRoutes({
+  port: roles,
+  routes: {
+    // @ts-expect-error The output schema asks for what the exposure does not answer.
+    findRole: { get: "/roles/:id", input: byId, output: z.object({ id: z.string(), name: z.string() }) },
+    listRoles: { get: "/roles", input: byPage },
+  },
+});
+
+restRoutes({
+  port: roles,
+  routes: {
+    findRole: { get: "/roles/:id", input: byId },
+    // @ts-expect-error The output schema takes another type.
+    listRoles: { get: "/roles", input: byPage, output: z.array(z.object({ id: z.number() })) },
+  },
+});
+
+restRoutes({
+  port: findRole,
+  // @ts-expect-error The input schema has no 'roleId'.
+  routes: { get: "/roles/:roleId", input: byId },
+});
+
+// @ts-expect-error A path parameter needs an input that receives it.
+restRoutes({ port: getState, routes: { get: "/state/:id" } });
+
+restRoutes({
+  port: roles,
+  routes: {
+    findRole: { get: "/roles/:id", input: byId },
+    // @ts-expect-error A route has no option of another name.
+    listRoles: { get: "/roles", input: byPage, stauts: 201 },
+  },
+});
+
+// @ts-expect-error A route has no option of another name.
+restRoutes({ port: getState, routes: { get: "/state", stauts: 201 } });

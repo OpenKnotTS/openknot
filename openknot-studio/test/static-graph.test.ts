@@ -1,13 +1,19 @@
-import { applicationGraph } from "../src/application-graph.ts";
-import { compositionGroups, nodeName, refreshedDeclaration } from "../src/graph.ts";
+import { compositionGroups, nodeName, refreshedDeclaration, shownName } from "../src/graph.ts";
 import type { Graph } from "../src/graph.ts";
+import { nodeIdentity } from "../src/identity.ts";
+import { graphProblem } from "../src/plan-analysis.ts";
 import { readGeneratedModule } from "../src/source-map.ts";
 import { sourceFiles } from "../src/static-graph.ts";
 import { targetIndex } from "../src/target-index.ts";
+import { texts } from "../src/texts/index.ts";
+import { flowGraph, applicationGraph } from "./fixtures/containers.ts";
+import { files, pick, workspace } from "./fixtures/discovery.ts";
+import { assertUnconnected, connected, declared, unusedNames } from "./fixtures/graph.ts";
 import {
   commonJsApi,
   commonJsExportTypes,
   connectStudioIn,
+  declarationOf,
   moduleManifest,
   packageManifest,
   staticTargets,
@@ -19,8 +25,9 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
+import type { TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const exposureFixture = `import { expose, query } from "@openknot-ts/flow";
@@ -66,15 +73,18 @@ for (const [scenario, source, uncertainSource, unresolved] of [
     assert.deepEqual(roots, ["expose"]);
     const { structuredContent } = await applicationGraph(root);
     assert.ok("descriptionGraph" in structuredContent);
-    const graph = structuredContent.descriptionGraph;
+    const graph = (await flowGraph(root)).containers?.[0]?.graph;
+    assert.ok(graph);
     assert.deepEqual(
       graph.inputs?.map((id) => graph.definitions.find((node) => node.id === id)?.kind),
       roots,
     );
     await writeFile(file, exposureFixture + uncertainSource);
-    const result = await applicationGraph(root);
-    assert.ok("descriptionGraph" in result.structuredContent);
-    const uncertain = result.structuredContent.descriptionGraph;
+    const uncertainTarget = (await staticTargets(root)).find((target) =>
+      target.application.id.startsWith("static:app:"),
+    );
+    assert.ok(uncertainTarget);
+    const uncertain = uncertainTarget.graph;
     assert.deepEqual(uncertain.inputs, []);
     assert.ok(uncertain.problems.some((problem) => problem.endsWith(`(${unresolved})`)));
   });
@@ -116,7 +126,8 @@ runApplication(defineApplication({ inputs: [endpoint] }));`,
   );
   const { structuredContent } = await applicationGraph(root);
   assert.ok("descriptionGraph" in structuredContent);
-  const graph = structuredContent.descriptionGraph;
+  const graph = (await flowGraph(root)).containers?.[0]?.graph;
+  assert.ok(graph);
   const exposure = graph.definitions.find((node) => graph.inputs?.includes(node.id));
   assert.equal(exposure?.kind, "expose");
   assert.equal(exposure.location?.file, file);
@@ -135,19 +146,18 @@ export const two = expose({ handler });
 export const selected = provideFlow([{ one }]);`,
   );
   const targets = await staticTargets(root);
+  // The composition is the Flow of the package: the exposure that it does not name is a node of it, and is not wired.
   assert.deepEqual(
-    targets.map(({ application }) => application.name),
-    ["two", "selected"],
+    targets.map(({ application }) => declarationOf(application)),
+    ["selected"],
   );
-  for (const [target, name] of [
-    [targets[0]!, "two"],
-    [targets[1]!, "one"],
-  ] as const) {
-    assert.deepEqual(
-      target.graph.definitions.filter((node) => node.kind === "expose").flatMap((node) => node.names),
-      [name],
-    );
-  }
+  const { graph } = targets[0]!;
+  assert.deepEqual(
+    graph.definitions.filter((node) => node.kind === "expose").flatMap((node) => node.names),
+    ["one", "two"],
+  );
+  assert.deepEqual(unusedNames(graph), ["two"]);
+  assertUnconnected(graph, "two");
 });
 
 test("tuple exports and aliases share their original Flow composition in the picker", async (t) => {
@@ -186,20 +196,28 @@ console.log(JSON.stringify({ same: alias === composed, distinct: distinct !== co
     { cwd: root, encoding: "utf8" },
   );
   assert.deepEqual(JSON.parse(described), { same: true, distinct: true, roots: ["expose"] });
+  // An alias is the composition that it names, exported or not, and so is a tuple member of it. The exposure that is declared in
+  // no composition is a node of the Flow of its package, which the compositions are, and is not wired.
   const targets = await staticTargets(root);
   assert.deepEqual(
-    targets.map(({ application }) => application.name),
-    ["composed", "distinct", "independent"],
+    targets.map(({ application }) => declarationOf(application)),
+    ["composed", "distinct"],
   );
-  assert.deepEqual(targets[0]!.graph.definitions.filter((node) => node.kind === "expose").map(nodeName), ["a"]);
+  assert.deepEqual(targets[0]!.graph.definitions.filter((node) => node.kind === "expose").map(nodeName), [
+    "a",
+    "independent",
+  ]);
+  assertUnconnected(targets[0]!.graph, "independent");
+  assert.deepEqual(unusedNames(targets[0]!.graph), ["independent"]);
   await writeFile(
     entry,
     composition.replace("export const composed", "const composed").replace("export const direct", "const direct"),
   );
+  // The composition is the same target whether or not it is exported.
   const aliasOnly = await staticTargets(root);
   assert.deepEqual(
-    aliasOnly.map(({ application }) => application.name),
-    ["alias", "distinct", "independent"],
+    aliasOnly.map(({ application }) => declarationOf(application)),
+    ["composed", "distinct"],
   );
 });
 
@@ -246,7 +264,8 @@ runApplication(defineApplication({ inputs: [a] }));`,
   );
   const { structuredContent } = await applicationGraph(root);
   assert.ok("descriptionGraph" in structuredContent);
-  const graph = structuredContent.descriptionGraph;
+  const graph = (await flowGraph(root)).containers?.[0]?.graph;
+  assert.ok(graph);
   const exposure = graph.definitions.find((node) => graph.inputs?.includes(node.id));
   assert.equal(exposure?.kind, "expose");
   assert.equal(exposure.location?.file, file);
@@ -312,9 +331,9 @@ export const [[
   await writeFile(main, header + named + "runApplication(app);");
   const result = (await applicationGraph(root)).structuredContent;
   assert.ok("descriptionGraph" in result);
-  const exposure = result.descriptionGraph.definitions.find((node) =>
-    result.descriptionGraph.inputs?.includes(node.id),
-  );
+  const containerGraph = (await flowGraph(root)).containers?.[0]?.graph;
+  assert.ok(containerGraph);
+  const exposure = containerGraph.definitions.find((node) => containerGraph.inputs?.includes(node.id));
   assert.equal(exposure?.kind, "expose");
   assert.equal(exposure.location?.file, file);
   assert.equal(exposure.location?.line, 3);
@@ -331,11 +350,11 @@ export const [[
     diagnostic,
   );
   await writeFile(main, header + loader + "runApplication(app);");
-  const rejected = (await applicationGraph(root)).structuredContent;
-  assert.ok("descriptionGraph" in rejected);
-  assert.ok(rejected.descriptionGraph.problems.includes(diagnostic));
-  assert.deepEqual(rejected.descriptionGraph.inputs, []);
-  assert.ok(rejected.descriptionGraph.definitions.every((node) => node.kind !== "expose"));
+  const rejected = (await staticTargets(root)).find((target) => target.application.id.startsWith("static:app:"));
+  assert.ok(rejected);
+  assert.ok(rejected.graph.problems.includes(diagnostic));
+  assert.deepEqual(rejected.graph.inputs, []);
+  assert.ok(rejected.graph.definitions.every((node) => node.kind !== "expose" || !connected(rejected.graph, node)));
 });
 
 test("review: selectors preserve a separately listed dependency in either module order", async (t) => {
@@ -368,14 +387,10 @@ runApplication(defineApplication({ modules: [${order === "before" ? "dependency,
         );
         const app = (await staticTargets(root)).find((target) => target.application.id.startsWith("static:app:"));
         assert.ok(app);
-        assert.equal(
-          app.graph.definitions.some((node) => node.names.includes("carrier")),
-          false,
-        );
-        assert.equal(
-          app.graph.definitions.some((node) => node.names.includes("dependency")),
-          order !== "absent",
-        );
+        // What the selection takes out is a node all the same: the module declares it, and nothing in the target wires it.
+        assert.ok(app.graph.definitions.some((node) => node.names.includes("carrier")));
+        assert.ok(unusedNames(app.graph).includes("carrier"));
+        assert.equal(unusedNames(app.graph).includes("dependency"), order === "absent");
       });
     }
   }
@@ -438,16 +453,8 @@ for (const [body, runtimeType, expected, uncertain] of [
     const targets = await staticTargets(root);
     const app = targets.find((target) => target.application.id.startsWith("static:app:"));
     assert.ok(app);
-    assert.equal(
-      targets.some(({ application }) => application.file === "ports.cts" && application.id.startsWith("static:flow:")),
-      expected,
-      "picker",
-    );
-    assert.equal(
-      app.graph.definitions.some((node) => node.names.includes("endpoint")),
-      expected,
-      "graph",
-    );
+    // The module declares the exposure, so the graph has it, whatever the module exports: what it exports is what reaches it.
+    assert.equal(declared(app.graph, "endpoint")?.connected, expected, "graph");
     assert.equal(
       app.graph.inputs?.some((id) => app.graph.definitions.find((node) => node.id === id)?.names.includes("endpoint")),
       expected,
@@ -470,15 +477,16 @@ const endpoint = expose({});
 const api = { endpoint };
 export const publicEndpoint = api.endpoint;`,
   );
+  // The package is the target, and the alias that exports the exposure adds no node to its own: the exposure is the declaration.
   const targets = await staticTargets(root);
   assert.deepEqual(
-    targets.map(({ application }) => application.name),
-    ["publicEndpoint"],
+    targets.map(({ application }) => [application.id, application.file, application.line]),
+    [["static:package:package.json:module", "package.json", 1]],
   );
-  assert.equal(targets[0]!.application.line, 4);
-  const exposure = targets[0]!.graph.definitions.find((node) => node.kind === "expose");
-  assert.equal(exposure?.location?.file, file);
-  assert.equal(exposure?.location?.line, 2);
+  const exposures = targets[0]!.graph.definitions.filter((node) => node.kind === "expose");
+  assert.equal(exposures.length, 1);
+  assert.equal(exposures[0]?.location?.file, file);
+  assert.equal(exposures[0]?.location?.line, 2);
 });
 
 test("review: a tuple element is an active App input", async (t) => {
@@ -503,7 +511,7 @@ runApplication(defineApplication({ inputs: [ports[0]] }));`;
   const { structuredContent } = await applicationGraph(root);
   assert.ok("descriptionGraph" in structuredContent);
   assert.deepEqual(
-    structuredContent.descriptionGraph.app?.sections?.[0]?.entries.map((entry) => entry.name),
+    (await flowGraph(root)).containers?.[0]?.graph.app?.sections?.[0]?.entries.map((entry) => entry.name),
     ["endpoint"],
   );
   await writeFile(
@@ -568,7 +576,12 @@ test("default MTS export maps through TypeScript declaration and JavaScript maps
   for (const data of ["{", "null", JSON.stringify({ sources: ["../src/missing.mts"] })]) {
     await writeFile(join(root, "dist/factory.d.mts.map"), data);
     const unresolved = (await staticTargets(root)).find((item) => item.application.kind === "app")!;
-    assert.ok(!unresolved.graph.definitions.some((node) => node.location?.file === source), data);
+    assert.ok(
+      unresolved.graph.definitions.every(
+        (node) => node.location?.file !== source || !connected(unresolved.graph, node),
+      ),
+      data,
+    );
     assert.ok(
       unresolved.graph.problems.some((problem) => problem.endsWith("(app)")),
       data,
@@ -830,15 +843,19 @@ test("destructured exports respect final properties including spreads", async (t
   await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
   const file = join(root, "main.ts");
   for (const override of ["get endpoint() { return unknown; }", "endpoint() {}", "[key]() {}", "...unknown"]) {
-    const source = `import { expose } from "@openknot-ts/flow"; declare const key: string; declare const unknown: any;
-const base = { endpoint: expose({}) }; export const { endpoint } = { ...base, ${override} };`;
+    const source = `import { expose } from "@openknot-ts/flow";
+import { provideFlow } from "@openknot-ts/flow/wire";
+declare const key: string; declare const unknown: any;
+const base = { endpoint: expose({}) }; export const { endpoint } = { ...base, ${override} };
+export const flow = provideFlow([endpoint]);`;
+    const wired = async () => {
+      const flow = (await staticTargets(root)).find(({ application }) => declarationOf(application) === "flow")!;
+      return flow.graph.definitions.filter(({ kind, id }) => kind === "expose" && !flow.graph.unused?.includes(id));
+    };
     await writeFile(file, source);
-    assert.ok(!(await staticTargets(root)).some((target) => target.application.name === "endpoint"), override);
+    assert.equal((await wired()).length, 0, override);
     await writeFile(file, source.replace(`${override} };`, `${override}, endpoint: expose({}) };`));
-    assert.ok(
-      (await staticTargets(root)).some((target) => target.application.name === "endpoint"),
-      override,
-    );
+    assert.equal((await wired()).length, 1, override);
   }
 });
 
@@ -880,12 +897,10 @@ export const { getRole } = defs;
   assert.notEqual(one.application.id, two.application.id);
   assert.equal(one.graph.definitions.find((node) => node.kind === "reader")?.overrideValue, "1");
   assert.equal(two.graph.definitions.find((node) => node.kind === "reader")?.overrideValue, "2");
-  assert.ok(
-    targets.some(
-      (target) =>
-        target.application.name === "getRole" && target.graph.definitions.some((node) => node.kind === "expose"),
-    ),
-  );
+  // The destructured exposure is a root of the package, which is a Flow whatever else it declares: the standalone calls are beside it.
+  assert.deepEqual(targets.map(({ application }) => application.kind).sort(), ["behavior", "behavior", "flow"]);
+  const flow = targets.find((target) => target.application.kind === "flow");
+  assert.ok(flow?.graph.definitions.some((node) => node.kind === "expose" && node.names.includes("getRole")));
 });
 
 test("a replaced handler remains public and private dependencies stay in the Flow graph", async (t) => {
@@ -904,7 +919,7 @@ export const otherEndpoint = expose({ handler: dependency });
 `,
   );
   const targets = await staticTargets(root);
-  const flow = targets.find((item) => item.application.id.startsWith("static:flow:"));
+  const flow = targets.find((item) => item.application.id.startsWith("static:package:"));
   assert.ok(flow);
   assert.ok(flow.graph.definitions.some((node) => node.names.includes("publicCommand")));
   assert.ok(flow.graph.definitions.some((node) => node.names.includes("dependency")));
@@ -939,9 +954,16 @@ test("scripts with imports and no exports expose standalone roots", async (t) =>
     `import { command } from "@openknot-ts/flow"; import { operation } from "@openknot-ts/behavior";
 const job = command()({ run() {} }); const action = operation({});`,
   );
+  // A module that declares a command and an operation is one package, and one Flow, which has both.
   const targets = await staticTargets(root);
-  assert.ok(targets.some((target) => target.application.name === "job"));
-  assert.ok(targets.some((target) => target.application.name === "action"));
+  assert.deepEqual(
+    targets.map(({ application }) => application.kind),
+    ["flow"],
+  );
+  assert.deepEqual(
+    targets[0]!.graph.definitions.flatMap((node) => node.names).filter((name) => name !== "defaultUnitOfWork"),
+    ["job", "action"],
+  );
 });
 
 test("CommonJS exported assignments expose Flow roots", async (t) => {
@@ -954,7 +976,12 @@ test("CommonJS exported assignments expose Flow roots", async (t) => {
     `const { expose } = ${commonJsApi("flow")}; exports.endpoint = expose({ run() {} });`,
   );
   assert.equal(commonJsExportTypes(join(root, "main.cts")).endpoint, "object");
-  assert.ok((await staticTargets(root)).some((target) => target.application.name === "endpoint"));
+  const targets = await staticTargets(root);
+  assert.deepEqual(
+    targets.map(({ application }) => application.kind),
+    ["flow"],
+  );
+  assert.ok(targets[0]!.graph.definitions.some((node) => node.kind === "expose" && node.names.includes("endpoint")));
 });
 
 test("CommonJS package format exposes Flow roots in .ts", async (t) => {
@@ -981,7 +1008,10 @@ test("CommonJS package format exposes Flow roots in .ts", async (t) => {
   assert.deepEqual(Object.keys(exported), ["endpoint"]);
   const targets = await staticTargets(root);
   assert.equal(targets.length, 1);
-  assert.equal(targets[0]!.application.name, "endpoint");
+  assert.deepEqual(
+    [targets[0]!.application.id, targets[0]!.application.name],
+    ["static:package:package.json:module", basename(root)],
+  );
   assert.ok(targets[0]!.graph.definitions.some((node) => node.kind === "expose"));
 });
 
@@ -1026,16 +1056,7 @@ test("CommonJS exports follow object identity for composition and picker", async
     const targets = await staticTargets(root);
     const app = targets.find((item) => item.application.id.startsWith("static:app:"));
     assert.ok(app, body);
-    assert.equal(
-      app.graph.definitions.some((node) => node.names.includes("endpoint")),
-      expected,
-      `graph: ${body}`,
-    );
-    assert.equal(
-      targets.some((item) => item.application.id.startsWith("static:flow:") && item.application.file === "ports.cts"),
-      expected,
-      `picker: ${body}`,
-    );
+    assert.equal(declared(app.graph, "endpoint")?.connected, expected, `graph: ${body}`);
   }
 });
 
@@ -1087,7 +1108,9 @@ test("inline JavaScript source maps resolve original declarations", async (t) =>
   assert.equal(invalid?.hasMap, true);
   assert.equal(invalid?.map, undefined);
   const unresolved = (await staticTargets(root)).find((item) => item.application.kind === "app")!;
-  assert.ok(!unresolved.graph.definitions.some((node) => node.location?.file === source));
+  assert.ok(
+    unresolved.graph.definitions.every((node) => node.location?.file !== source || !connected(unresolved.graph, node)),
+  );
   assert.ok(unresolved.graph.problems.some((problem) => problem.includes("make()")));
 });
 
@@ -1267,9 +1290,12 @@ runApplication(defineApplication({ modules: [provideFlow([one]).includeOnly([one
   const app = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:app:"));
   assert.ok(app);
   assert.deepEqual(app.graph.inputs, []);
-  assert.equal(
-    app.graph.definitions.some((node) => node.names.includes("one") || node.names.includes("foreign")),
-    false,
+  // The selection holds for none, and both exposures are what the module declares, so that nothing in the target wires them.
+  assert.deepEqual(unusedNames(app.graph), ["one", "foreign"]);
+  // What the module gives is undecided, and is the one of them that it declares: the selection that was rejected names the other.
+  assert.deepEqual(
+    app.graph.definitions.filter(({ id }) => app.graph.unresolved?.includes(id)).flatMap((node) => node.names),
+    ["one"],
   );
 });
 
@@ -1352,7 +1378,7 @@ test("App inputs follow module factories and selected object properties", async 
       app.graph.inputs?.map((id) => app.graph.definitions.find((node) => node.id === id)?.names[0]),
       ["endpoint"],
     );
-    assert.ok(!app.graph.definitions.some((node) => node.names.includes("unrelated")));
+    assertUnconnected(app.graph, "unrelated");
   }
 });
 
@@ -1378,32 +1404,37 @@ test("includeOnly resolves spread Behavior sources and exported Flow selections"
     `import { expose } from "@openknot-ts/flow"; import { provideFlow } from "@openknot-ts/flow/wire"; const one = expose({}); const two = expose({}); export const flow = provideFlow([one, two]).includeOnly([one]);`,
   );
   const flow = (await staticTargets(root)).find(
-    (item) => item.application.file === "flow.ts" && item.application.name === "flow",
+    (item) => item.application.file === "flow.ts" && declarationOf(item.application) === "flow",
   );
   assert.ok(flow);
   assert.ok(flow.graph.definitions.some((node) => node.names.includes("one")));
-  assert.ok(!flow.graph.definitions.some((node) => node.names.includes("two")));
+  // What the selection leaves out is a node of the target that nothing wires.
+  assert.deepEqual(unusedNames(flow.graph), ["two"]);
   await writeFile(
     join(root, "flow.ts"),
     `import { expose } from "@openknot-ts/flow"; import { provideFlow } from "@openknot-ts/flow/wire"; export const one = expose({}); export const two = expose({}); export const flow = provideFlow([one, two]).includeOnly([one]);`,
   );
+  // An exposure that the composition leaves out stays in the composition, which is the Flow of the package: it is not a target of its own.
   const selected = (await staticTargets(root)).filter((item) => item.application.file === "flow.ts");
-  assert.ok(selected.some((item) => item.application.name === "flow"));
-  assert.ok(selected.some((item) => item.application.name === "two"));
-  assert.ok(!selected.some((item) => item.application.name === "one"));
+  assert.deepEqual(
+    selected.map((item) => declarationOf(item.application)),
+    ["flow"],
+  );
+  assert.deepEqual(unusedNames(selected[0]!.graph), ["two"]);
   await writeFile(
     join(root, "flow.ts"),
     `import { expose } from "@openknot-ts/flow"; import { provideFlow } from "@openknot-ts/flow/wire"; export const one = expose({}); export const foreign = expose({}); export const flow = provideFlow([one]).includeOnly([foreign]);`,
   );
   const invalid = (await staticTargets(root)).find(
-    (item) => item.application.file === "flow.ts" && item.application.name === "flow",
+    (item) => item.application.file === "flow.ts" && declarationOf(item.application) === "flow",
   );
   assert.ok(invalid);
-  assert.equal(invalid.graph.definitions.filter((node) => node.kind === "expose").length, 0);
-  const independent = (await staticTargets(root)).find(
-    (item) => item.application.file === "flow.ts" && item.application.name === "one",
+  // The selection holds for none, so that the exposures are what the module declares and nothing in the target wires them.
+  assert.deepEqual(
+    invalid.graph.definitions.filter((node) => node.kind === "expose").map((node) => node.names[0]),
+    ["one", "foreign"],
   );
-  assert.ok(independent?.graph.definitions.some((node) => node.names.includes("foreign")));
+  assert.deepEqual(unusedNames(invalid.graph), ["one", "foreign"]);
 });
 
 test("switch case evaluation and termination follow execution order", async (t) => {
@@ -1517,13 +1548,17 @@ const other = expose({ handler: query()({ unitOfWork: exclusive, run: () => 3 })
     );
     const { structuredContent } = await applicationGraph(root);
     assert.ok("descriptionGraph" in structuredContent);
-    const graph = structuredContent.descriptionGraph;
+    const graph = (await flowGraph(root)).containers?.[0]?.graph;
+    assert.ok(graph);
     assert.deepEqual(
       graph.app?.sections?.find((section) => section.name === "inputs")?.entries.map((entry) => entry.name),
       expectedRoots,
     );
-    assert.ok(graph.definitions.every((node) => nodeName(node) !== "b"));
-    const work = expectedRoots.length === 1 ? ["shared"] : ["exclusive", "shared"];
+    // `b` is what the selection takes out, and is a node that nothing in the target wires, as `a` is wired.
+    assert.ok(unusedNames(graph).includes("b"));
+    assert.ok(!unusedNames(graph).includes("a"));
+    // `other` is declared whether the application lists it or not, and with it the unit of work that it takes.
+    const work = ["exclusive", "shared"];
     assert.deepEqual(
       graph.definitions
         .filter((node) => node.kind === "unit-of-work")
@@ -1534,54 +1569,58 @@ const other = expose({ handler: query()({ unitOfWork: exclusive, run: () => 3 })
   }
 });
 
-test("module requiredBy keeps the plug that binds an active handler requirement", async (t) => {
-  const root = await temporaryWorkspace(t, "studio-required-binding-");
-  const source = `import { composeModule, defineApplication, plug } from "@openknot-ts/wire";
-import { expose, command, publisher } from "@openknot-ts/flow";
+for (const kind of ["publisher", "topic", "broadcast"]) {
+  test(`module requiredBy keeps the plug that binds an active ${kind} requirement`, async (t) => {
+    const root = await temporaryWorkspace(t, "studio-required-binding-");
+    const source = `import { composeModule, defineApplication, plug } from "@openknot-ts/wire";
+import { expose, command, ${kind} } from "@openknot-ts/flow";
 import { provideFlow } from "@openknot-ts/flow/wire";
-const store = publisher();
-const implementation = plug({ port: store, bind: () => () => {} });
+const store = ${kind === "publisher" ? "publisher()" : kind + "()({})"};
+const implementation = plug({ port: store, bind: () => ${kind === "publisher" ? "() => {}" : "({ publish() {}, async *subscribe() {} })"} });
 const handler = command()({ requirements: { store }, run: () => 1 });
 const endpoint = expose({ handler });
 const app = defineApplication({ modules: composeModule({ providers: { implementation } }).requiredBy(provideFlow([endpoint])) });
 `;
-  await mkdir(join(root, "test"));
-  const runtime = join(root, "test/describe.mts");
-  await writeFile(
-    runtime,
-    source +
-      `
+    await mkdir(join(root, "test"));
+    const runtime = join(root, "test/describe.mts");
+    await writeFile(
+      runtime,
+      source +
+        `
 import { describeApplication } from "@openknot-ts/wire";
 console.log(JSON.stringify(await describeApplication(app)));`,
-  );
-  const described: Graph = JSON.parse(execFileSync(process.execPath, [runtime], { encoding: "utf8" }));
-  const runtimePort = described.definitions.find((node) => node.kind === "publisher");
-  const runtimeHandler = described.definitions.find((node) => node.kind === "command");
-  assert.equal(runtimePort?.binding, "implementation");
-  assert.ok(runtimeHandler && describedEdges(runtimeHandler).includes(runtimePort.id));
-  const adapter = runtimePort.dependencies.find((edge) => edge.name === "outputAdapter")?.id;
-  assert.equal(described.definitions.find((node) => node.id === adapter)?.kind, "plug");
+    );
+    const described: Graph = JSON.parse(execFileSync(process.execPath, [runtime], { encoding: "utf8" }));
+    const runtimePort = described.definitions.find((node) => node.kind === kind);
+    const runtimeHandler = described.definitions.find((node) => node.kind === "command");
+    assert.equal(runtimePort?.binding, "implementation");
+    assert.ok(runtimeHandler && describedEdges(runtimeHandler).includes(runtimePort.id));
+    const adapter = described.definitions.find((node) => node.kind === "plug");
+    assert.ok(adapter && describedEdges(runtimePort).includes(adapter.id));
 
-  await writeFile(
-    join(root, "main.mts"),
-    source + '\nimport { runApplication } from "@openknot-ts/wire"; runApplication(app);',
-  );
-  const { structuredContent } = await applicationGraph(root);
-  assert.ok("descriptionGraph" in structuredContent);
-  const graph = structuredContent.descriptionGraph;
-  assert.deepEqual(
-    graph.app?.sections?.[0]?.entries.map((entry) => entry.name),
-    ["endpoint"],
-  );
-  const store = graph.definitions.find((node) => nodeName(node) === "store");
-  const binding = graph.definitions.find((node) => nodeName(node) === "implementation");
-  const handler = graph.definitions.find((node) => node.names.includes("handler"));
-  assert.ok(store && binding && handler);
-  assert.equal(handler.dependencies.find((edge) => edge.name === "store")?.id, store.id);
-  assert.equal(binding.kind, "plug");
-  assert.deepEqual(binding.references, [store.id]);
-  assert.equal(binding.sections?.find((section) => section.name === "port")?.entries[0]?.id, store.id);
-});
+    await writeFile(
+      join(root, "main.mts"),
+      source + '\nimport { runApplication } from "@openknot-ts/wire"; runApplication(app);',
+    );
+    const { structuredContent } = await applicationGraph(root);
+    assert.ok("descriptionGraph" in structuredContent);
+    const graph = (await flowGraph(root)).containers?.[0]?.graph;
+    assert.ok(graph);
+    assert.deepEqual(
+      graph.app?.sections?.[0]?.entries.map((entry) => entry.name),
+      ["endpoint"],
+    );
+    const store = graph.definitions.find((node) => nodeName(node) === "store");
+    const binding = graph.definitions.find((node) => nodeName(node) === "implementation");
+    const handler = graph.definitions.find((node) => node.names.includes("handler"));
+    assert.ok(store && binding && handler);
+    assert.equal(handler.dependencies.find((edge) => edge.name === "store")?.id, store.id);
+    assert.equal(binding.kind, "plug");
+    assert.deepEqual(binding.references, [store.id]);
+    assert.equal(binding.sections?.find((section) => section.name === "port")?.entries[0]?.id, store.id);
+    assert.ok(!unusedNames(graph).includes("implementation"));
+  });
+}
 
 test("Flow sources resolve namespace, loader and spread as active inputs", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-flow-sources-"));
@@ -1624,19 +1663,20 @@ test("cross-file handlers are grouped with their exposure while independent comm
     join(root, "endpoint.ts"),
     `import { expose } from "@openknot-ts/flow"; import { create } from "./commands.ts"; export const endpoint = expose({ handler: create });`,
   );
+  // The package is the target: the exposure, the handler that it takes from another file and the command that nothing takes.
   const targets = await staticTargets(root);
   assert.deepEqual(
-    targets
-      .filter((item) => item.application.id.startsWith("static:flow:"))
-      .map((item) => item.application.name)
-      .sort(),
-    ["alone", "endpoint"],
+    targets.map((item) => item.application.id),
+    ["static:package:.:module"],
   );
-  assert.ok(
-    targets
-      .find((item) => item.application.name === "endpoint")
-      ?.graph.definitions.some((node) => node.names.includes("create")),
-  );
+  const { graph } = targets[0]!;
+  const handler = (name: string) =>
+    graph.definitions.find((node) => node.names.includes(name))?.sections?.find(({ name }) => name === "handler")
+      ?.entries[0]?.id;
+  assert.equal(handler("endpoint"), declared(graph, "create")?.node.id);
+  assert.ok(declared(graph, "alone"));
+  // A target that is a package has no container to lack anything.
+  assert.equal(graph.unused, undefined);
 });
 
 test("indirect constant options and aliases retain confirmed handler relations", async (t) => {
@@ -1654,17 +1694,17 @@ test("indirect constant options and aliases retain confirmed handler relations",
   );
   const targets = await staticTargets(root);
   assert.deepEqual(
-    targets
-      .filter((item) => item.application.id.startsWith("static:flow:"))
-      .map((item) => item.application.name)
-      .sort(),
-    ["alone", "endpoint"],
+    targets.map((item) => item.application.id),
+    ["static:package:.:module"],
   );
-  assert.ok(
-    targets
-      .find((item) => item.application.name === "endpoint")
-      ?.graph.definitions.some((node) => node.kind === "command"),
+  const { graph } = targets[0]!;
+  // The exposure reaches the command that the aliases and the spread of its options say, and the other command is a root as well.
+  const endpoint = declared(graph, "endpoint")!.node;
+  assert.equal(
+    endpoint.sections?.find(({ name }) => name === "handler")?.entries[0]?.id,
+    declared(graph, "create")?.node.id,
   );
+  assert.ok(declared(graph, "alone"));
 });
 
 test("input getters override spreads and false for loops do not start apps", async (t) => {
@@ -1722,7 +1762,7 @@ test("default export retains identity on moving but not replacement", async (t) 
   const file = join(root, "main.ts");
   const source = 'import { expose } from "@openknot-ts/flow";\nexport default expose({});\n';
   const fetch = async () =>
-    (await staticTargets(root)).find((target) => target.application.id.startsWith("static:flow:"))!.graph;
+    (await staticTargets(root)).find((target) => target.application.id.startsWith("static:package:"))!.graph;
   await writeFile(file, source);
   const first = await fetch();
   const selected = first.definitions.find((node) => node.kind === "expose")!;
@@ -1853,7 +1893,8 @@ runApplication(defineApplication({ inputs: [endpoint, other, consumer], modules:
   assert.ok(graph.problems.some((problem) => problem.includes("inputs")));
   assert.ok(graph.problems.some((problem) => problem.includes("escaped")));
   assert.ok(graph.problems.some((problem) => problem.includes("requirements")));
-  assert.ok(!graph.definitions.some((node) => node.names.includes("old")));
+  // The mutations leave `old` unconfirmed as what anything takes; it is declared, and so a node.
+  assertUnconnected(graph, "old");
 });
 
 test("uncertain wrapper assignments and calls do not retain stale input ports", async (t) => {
@@ -1890,7 +1931,7 @@ const original = defineApplication({ inputs: [endpoint] });
   }
 });
 
-test("wrapper invocations produce separate Apps identified by position under their anchor", async (t) => {
+test("wrapper invocations produce separate Apps identified by the application that each gives under their anchor", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-wrapper-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
@@ -1932,7 +1973,7 @@ const boot = (app: unknown) => runApplication(app);\n`;
   await writeFile(file, `${header}\nfunction change(app: unknown) { app = b; runApplication(app); } change(a);`);
   const changedArgument = await projects();
   assert.ok(changedArgument[0]!.graph.definitions.some((node) => node.names.includes("two")));
-  assert.ok(!changedArgument[0]!.graph.definitions.some((node) => node.names.includes("one")));
+  assertUnconnected(changedArgument[0]!.graph, "one");
   await writeFile(file, `${header}\nconst service = { start() { runApplication(a); } };`);
   assert.equal((await projects()).length, 0);
   await writeFile(
@@ -1956,19 +1997,20 @@ const boot = (app: unknown) => runApplication(app);\n`;
   assert.equal((await projects()).length, 0);
   await writeFile(file, `${header}boot(b);\nboot(a);\n`);
   const reordered = await projects();
-  // Starts under one anchor are identified by position, so reordering keeps the IDs and swaps what they show.
+  // Each start is named by the application that its call gives the wrapper, so reordering the calls keeps the ID of each and what it shows.
+  const shown = (targets: typeof first) =>
+    new Map(targets.map((target) => [target.application.id, target.graph.definitions[0]?.names[0]]));
+  assert.deepEqual(shown(reordered), shown(first));
   assert.deepEqual(
-    reordered.map((target) => target.application.id),
-    first.map((target) => target.application.id),
-  );
-  assert.deepEqual(
-    reordered.map((target) => target.graph.definitions[0]?.names[0]),
-    ["two", "one"],
+    [...shown(first)],
+    [
+      ["static:app:main.ts:(module):a:1", "one"],
+      ["static:app:main.ts:(module):b:1", "two"],
+    ],
   );
   await writeFile(file, `${header}boot(a);\nboot(a);\n`);
   const ambiguous = await projects();
   assert.equal(ambiguous.length, 2);
-  assert.ok(ambiguous.every((target) => target.application.ambiguous));
   assert.equal(new Set(ambiguous.map((target) => target.application.id)).size, 2);
   await writeFile(
     file,
@@ -2020,11 +2062,7 @@ test("static graph applies mutations only from runtime module loads", async (t) 
     );
     const app = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:app:"));
     assert.ok(app);
-    assert.equal(
-      app.graph.definitions.some((node) => node.names.includes("action")),
-      entry.expected,
-      entry.load + ` verbatim=${entry.verbatim}`,
-    );
+    assert.equal(declared(app.graph, "action")?.connected, entry.expected, entry.load + ` verbatim=${entry.verbatim}`);
   }
 });
 
@@ -2066,7 +2104,7 @@ runApplication(defineApplication({ inputs: [ports.endpoint] }));`,
     const app = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:app:"));
     assert.ok(app, load);
     assert.equal(
-      app.graph.definitions.some((node) => node.kind === "expose"),
+      app.graph.definitions.some((node) => node.kind === "expose" && !app.graph.unused?.includes(node.id)),
       removed,
       load,
     );
@@ -2099,14 +2137,15 @@ test("Flow namespace excludes exports that originate in type-only imports", asyn
   const app = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:app:"));
   assert.ok(app);
   assert.ok(app.graph.definitions.some((node) => node.names.includes("active")));
-  assert.ok(!app.graph.definitions.some((node) => node.names.includes("endpoint") || node.names.includes("renamed")));
+  assertUnconnected(app.graph, "endpoint");
+  assert.ok(!app.graph.definitions.some((node) => node.names.includes("renamed")));
   await writeFile(
     join(root, "main.ts"),
     `import { defineApplication, runApplication } from "@openknot-ts/wire"; import type { endpoint } from "./ports.js"; runApplication(defineApplication({ modules: [endpoint] }));`,
   );
   const direct = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:app:"));
   assert.ok(direct);
-  assert.ok(!direct.graph.definitions.some((node) => node.names.includes("endpoint")));
+  assertUnconnected(direct.graph, "endpoint");
 });
 
 test("discovery ignores unreachable and type-only Wire calls", async (t) => {
@@ -2284,7 +2323,7 @@ test("a callback reference does not consume an independent Flow root", async (t)
     join(root, "main.ts"),
     'import { command } from "@openknot-ts/flow"; const first = command()({}); const second = command()({ execute: () => first });',
   );
-  const targets = (await staticTargets(root)).filter((item) => item.application.id.startsWith("static:flow:"));
+  const targets = (await staticTargets(root)).filter((item) => item.application.id.startsWith("static:package:"));
   assert.equal(targets.length, 1);
   assert.ok(targets[0]!.graph.definitions.some((node) => node.names.includes("first")));
   assert.ok(targets[0]!.graph.definitions.some((node) => node.names.includes("second")));
@@ -2322,7 +2361,8 @@ test("workspace declaration maps only locate the source module, which is read as
     (await staticTargets(root)).find((item) => item.application.id.startsWith("static:app:"))!.graph;
   assert.equal((await graph()).definitions.find((node) => node.names.includes("part"))?.location?.file, source);
   await writeFile(join(pkg, "dist/index.d.ts"), "export const part: unknown;\n");
-  assert.ok(!(await graph()).definitions.some((node) => node.location?.file === source));
+  const placed = await graph();
+  assert.ok(placed.definitions.every((node) => node.location?.file !== source || !connected(placed, node)));
   await writeFile(join(pkg, "dist/index.d.ts"), "export const part: unknown;\n//# sourceMappingURL=index.d.ts.map");
   // Neither the modification times nor the positions of the map matter: the module is read as it is now.
   const future = new Date(Date.now() + 10_000);
@@ -2352,9 +2392,9 @@ test("refresh retains a unique static declaration moved to another line", async 
   const file = join(root, "main.ts");
   const source = 'import { command } from "@openknot-ts/flow";\nconst job = command()({});\n';
   await writeFile(file, source);
-  const before = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:flow:"))!.graph;
+  const before = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:package:"))!.graph;
   await writeFile(file, `\n\n${source}`);
-  const after = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:flow:"))!.graph;
+  const after = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:package:"))!.graph;
   const selected = refreshedDeclaration(before.definitions[0]!, after, before);
   assert.equal(selected?.location?.line, before.definitions[0]!.location!.line + 2);
 });
@@ -2446,10 +2486,14 @@ export const job = makeCommand();
 const policy = guard()({});
 const features = { action: operation({}), task: makeCommand() };`,
   );
+  // The command that the factory makes is the root of the package. What a property holds, and a policy, are no root, so no
+  // Behavior of the package is told by them.
   const targets = await staticTargets(root);
-  assert.ok(targets.some((item) => item.application.name === "job" && item.application.id.startsWith("static:flow:")));
-  assert.equal(targets.length, 1);
-  assert.ok(!targets.some((item) => ["action", "task", "policy"].includes(item.application.name)));
+  assert.deepEqual(
+    targets.map((item) => item.application.id),
+    ["static:package:.:module"],
+  );
+  assert.ok(targets[0]!.graph.definitions.some((node) => node.kind === "command" && node.names.includes("job")));
 });
 
 test("explicit Flow and Behavior roots retain selected declarations", async (t) => {
@@ -2480,15 +2524,17 @@ export const behaviors = provideBehavior([action]);
   assert.equal(targets.length, 2);
   assert.ok(
     targets
-      .find((item) => item.application.name === "flows")
+      .find((item) => declarationOf(item.application) === "flows")
       ?.graph.definitions.some((node) => node.names.includes("job")),
   );
   assert.ok(
     targets
-      .find((item) => item.application.name === "behaviors")
+      .find((item) => declarationOf(item.application) === "behaviors")
       ?.graph.definitions.some((node) => node.names.includes("action")),
   );
-  assert.ok(targets.every((item) => !item.graph.definitions.some((node) => node.names.includes("unrelated"))));
+  for (const item of targets) {
+    assertUnconnected(item.graph, "unrelated");
+  }
 });
 
 test("selected roots follow declared unit of work hooks and model capabilities", async (t) => {
@@ -2522,231 +2568,26 @@ runApplication(defineApplication({ inputs: [endpoint, uncertainEndpoint] }));`,
   );
   const result = (await applicationGraph(root)).structuredContent;
   assert.ok("descriptionGraph" in result);
-  const nodes = (result.descriptionGraph as Graph).definitions;
+  const containerGraph = (await flowGraph(root)).containers?.[0]?.graph;
+  assert.ok(containerGraph);
+  const nodes = containerGraph.definitions;
   const action = nodes.find((node) => node.kind === "command")!;
   const database = nodes.find((node) => node.kind === "unit-of-work")!;
-  const audit = nodes.find((node) => node.kind === "hook")!;
+  const audit = nodes.find((node) => node.kind === "flow-hook")!;
   const model = nodes.find((node) => node.kind === "model")!;
   const capability = nodes.find((node) => node.kind === "capability")!;
   assert.equal(action.dependencies.find((edge) => edge.name === "unitOfWork")?.id, database.id);
   assert.equal(database.dependencies.find((edge) => edge.name === "hooks.beforeCommit")?.id, audit.id);
   assert.equal(model.dependencies.find((edge) => edge.name === "capabilities")?.id, capability.id);
   assert.ok([database, audit, model, capability].every((node) => node.location?.file === join(root, "main.ts")));
-  assert.ok(!nodes.some((node) => node.names.includes("unused")));
+  assert.ok(nodes.some((node) => node.names.includes("unused")));
   const uncertainEndpoint = nodes.find((node) => node.names.includes("uncertainEndpoint"));
   const uncertain = nodes.find(
     (node) => node.id === uncertainEndpoint?.dependencies.find((edge) => edge.name === "handler")?.id,
   );
   assert.ok(uncertain);
   assert.ok(!uncertain.dependencies.some((edge) => edge.name === "unitOfWork" && edge.id !== undefined));
-  assert.ok((result.descriptionGraph as Graph).problems.some((problem) => problem.includes("runtimeOptions")));
-});
-
-test("package exports group aliased declarations across modules and leave standalone modules accessible", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "studio-package-exports-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const pkg = join(root, "pkg");
-  await mkdir(join(pkg, "src"), { recursive: true });
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["flow", "behavior"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
-  await writeFile(
-    join(pkg, "package.json"),
-    packageManifest({
-      name: "example",
-      type: "module",
-      exports: { ".": { types: "./dist/index.d.ts", import: "./dist/index.js" }, "./first": "./dist/first.js" },
-    }),
-  );
-  await writeFile(
-    join(pkg, "tsconfig.build.json"),
-    JSON.stringify({ compilerOptions: { rootDir: "src", outDir: "dist" } }),
-  );
-  await writeFile(
-    join(pkg, "src/index.ts"),
-    `export { first as renamed } from "./first.ts"; export { second } from "./second.ts"; export { internal as publicAction } from "./action.ts";`,
-  );
-  await writeFile(
-    join(pkg, "src/first.ts"),
-    `import { command } from "@openknot-ts/flow"; export const first = command()({});`,
-  );
-  await writeFile(
-    join(pkg, "src/second.ts"),
-    `import { expose, command } from "@openknot-ts/flow"; const handler = command()({}); export const second = expose({ handler });`,
-  );
-  await writeFile(
-    join(pkg, "src/action.ts"),
-    `import { operation } from "@openknot-ts/behavior"; export const internal = operation({});`,
-  );
-  await writeFile(
-    join(root, "independent.ts"),
-    `import { operation } from "@openknot-ts/behavior"; export const action = operation({});`,
-  );
-  const listed = await staticTargets(root, undefined, null);
-  assert.equal(listed.filter((item) => item.application.id.startsWith("static:flow:")).length, 1);
-  const flow = listed.find((item) => item.application.id.startsWith("static:flow:"))!;
-  const behavior = listed.find((item) => item.application.file === "independent.ts")!;
-  const publicBehavior = listed.find(
-    (item) => item.application.file === "pkg/src/index.ts" && item.application.id.startsWith("static:behavior:"),
-  )!;
-  assert.equal(flow.application.file, "pkg/src/index.ts");
-  assert.equal(behavior.application.file, "independent.ts");
-  assert.equal(behavior.graph.definitions.length, 0);
-  assert.equal(publicBehavior.graph.definitions.length, 0);
-  assert.equal(
-    flow.graph.definitions.find((node) => node.names.includes("first"))?.location?.file,
-    join(pkg, "src/first.ts"),
-  );
-  assert.equal(
-    flow.graph.definitions.find((node) => node.names.includes("second"))?.location?.file,
-    join(pkg, "src/second.ts"),
-  );
-  const second = flow.graph.definitions.find((node) => node.names.includes("second"))!;
-  const handlerId = second.sections?.find((section) => section.name === "handler")?.entries[0]?.id;
-  assert.equal(flow.graph.definitions.find((node) => node.id === handlerId)?.kind, "command");
-  const selected = await staticTargets(root, undefined, behavior.application.id);
-  assert.ok(
-    selected
-      .find((item) => item.application.id === behavior.application.id)
-      ?.graph.definitions.some((node) => node.names.includes("action")),
-  );
-  assert.equal(selected.find((item) => item.application.id === flow.application.id)?.graph.definitions.length, 0);
-  const publicSelected = await staticTargets(root, undefined, publicBehavior.application.id);
-  assert.equal(
-    publicSelected
-      .find((item) => item.application.id === publicBehavior.application.id)
-      ?.graph.definitions.find((node) => node.names.includes("internal"))?.location?.file,
-    join(pkg, "src/action.ts"),
-  );
-});
-
-test("wildcard package exports use their concrete source entry", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "studio-wildcard-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "src"), { recursive: true });
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
-  await writeFile(
-    join(root, "package.json"),
-    packageManifest({ name: "wild", exports: { "./ports/*": "./src/*.ts" } }),
-  );
-  await writeFile(
-    join(root, "src/ports.ts"),
-    `import { command } from "@openknot-ts/flow"; export const task = command()({});`,
-  );
-  const targets = await staticTargets(root, undefined, null);
-  assert.equal(targets.length, 1);
-  assert.equal(targets[0]!.application.id, "static:flow:src/ports.ts:module");
-  assert.ok(targets[0]!.graph.definitions.some((node) => node.names.includes("task")));
-  await writeFile(
-    join(root, "package.json"),
-    packageManifest({
-      name: "wild",
-      exports: { "./*": "./src/*.ts", "./blocked": null },
-    }),
-  );
-  await writeFile(
-    join(root, "src/blocked.ts"),
-    'import { command } from "@openknot-ts/flow"; export const blocked = command()({ run() {} });',
-  );
-  execFileSync(
-    process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      'import assert from "node:assert/strict"; assert.throws(() => import.meta.resolve("wild/blocked"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });',
-    ],
-    { cwd: root },
-  );
-  const blocked = await staticTargets(root, undefined, null);
-  const named = (file: string) => blocked.find(({ application }) => application.file === file)?.application;
-  assert.deepEqual(named("src/ports.ts"), {
-    id: "static:flow:src/ports.ts:module",
-    kind: "flow",
-    name: "wild",
-    file: "src/ports.ts",
-    line: 1,
-  });
-  assert.notEqual(named("src/blocked.ts")?.name, "wild");
-});
-
-test("the active ESM export groups both exposures in one public Flow", async (t) => {
-  const root = await temporaryWorkspace(t, "studio-conditional-entry-");
-  const manifest = (exports: Record<string, string>) =>
-    writeFile(join(root, "package.json"), packageManifest({ name: "conditional-flow", type: "module", exports }));
-  await manifest({ import: "./index.ts", default: "./zzz.ts" });
-  for (const name of ["first", "second"]) {
-    await writeFile(
-      join(root, `${name}.ts`),
-      `import { expose } from "@openknot-ts/flow"; export const ${name} = expose({});`,
-    );
-  }
-  await writeFile(join(root, "index.ts"), 'export { first } from "./first.ts"; export { second } from "./second.ts";');
-  await writeFile(join(root, "zzz.ts"), 'export { first } from "./first.ts";');
-  const nodeEntry = () =>
-    execFileSync(
-      process.execPath,
-      ["--input-type=module", "-e", 'console.log(import.meta.resolve("conditional-flow"));'],
-      { cwd: root, encoding: "utf8" },
-    ).trim();
-  assert.equal(nodeEntry(), new URL("index.ts", `file://${root}/`).href);
-  const targets = await staticTargets(root);
-  assert.deepEqual(
-    targets.map((target) => target.application.id),
-    ["static:flow:index.ts:module"],
-  );
-  assert.deepEqual(
-    targets[0]!.graph.definitions
-      .filter((node) => node.kind === "expose")
-      .flatMap((node) => node.names)
-      .sort(),
-    ["first", "second"],
-  );
-  await manifest({ default: "./zzz.ts", import: "./index.ts" });
-  assert.equal(nodeEntry(), new URL("zzz.ts", `file://${root}/`).href);
-  const reversed = await staticTargets(root);
-  assert.deepEqual(
-    reversed.map((target) => target.application.id),
-    ["static:flow:second.ts:module", "static:flow:zzz.ts:module"],
-  );
-});
-
-test("compiled package entries use fresh declaration maps without inferred build directories", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "studio-mapped-entry-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "src"), { recursive: true });
-  await mkdir(join(root, "output"), { recursive: true });
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
-  await writeFile(
-    join(root, "package.json"),
-    packageManifest({ name: "mapped", exports: { ".": { types: "./output/api.d.ts" } } }),
-  );
-  const source = 'export const job = command()({});\nimport { command } from "@openknot-ts/flow";\n';
-  await writeFile(join(root, "src/actual.ts"), source);
-  await writeFile(
-    join(root, "output/api.d.ts"),
-    "export declare const job: unknown;\n//# sourceMappingURL=api.d.ts.map",
-  );
-  await writeFile(
-    join(root, "output/api.d.ts.map"),
-    JSON.stringify({
-      version: 3,
-      sources: ["../src/actual.ts"],
-      names: [],
-      mappings: "qBAAa",
-      sourcesContent: [source],
-    }),
-  );
-  const targets = await staticTargets(root, undefined, null);
-  assert.equal(targets.length, 1);
-  assert.equal(targets[0]!.application.name, "mapped");
-  assert.equal(targets[0]!.application.file, "src/actual.ts");
-  assert.equal(targets[0]!.graph.definitions[0]?.location?.file, join(root, "src/actual.ts"));
+  assert.ok(containerGraph.problems.some((problem) => problem.includes("runtimeOptions")));
 });
 
 test("TypeScript declaration maps locate CTS and MTS source declarations", async (t) => {
@@ -2784,11 +2625,12 @@ test("TypeScript declaration maps locate CTS and MTS source declarations", async
     if (ext === "cts") {
       assert.equal(commonJsExportTypes(join(pkg, "dist/index.cjs")).job, "object");
     }
+    // The package is the target, whatever its `exports` say, and its declaration is the source that the compiler maps it to.
     const target = (await staticTargets(pkg, undefined, null)).find(
       (item) => item.application.name === `mapped-${ext}`,
     );
     assert.ok(target, ext);
-    assert.equal(target.application.file, `src/index.${ext}`);
+    assert.equal(target.application.file, "package.json");
     assert.equal(target.graph.definitions.find((node) => node.names.includes("job"))?.location?.file, source);
     assert.equal(target.graph.definitions.find((node) => node.names.includes("job"))?.location?.line, 3);
   }
@@ -2799,11 +2641,14 @@ test("two startups retain distinct overrides and reject the old definition ID", 
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
   await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
   await writeFile(
     join(root, "definition.ts"),
     `import { defineApplication, unit } from "@openknot-ts/wire";
+import { expose } from "@openknot-ts/flow";
+export const endpoint = expose({});
 export const dependency = unit({ factory: () => 1 });
-export const app = defineApplication({ modules: [dependency] });`,
+export const app = defineApplication({ inputs: [endpoint], modules: [dependency] });`,
   );
   await writeFile(
     join(root, "main.ts"),
@@ -2813,13 +2658,12 @@ const boot = (value: unknown, replacement: unknown) => runApplication(value, { o
 boot(base, 1); boot(base, 2); runApplication(base, { overrides: [{ target: dependency, value: 3 }] });`,
   );
   const result = (await applicationGraph(root)).structuredContent;
-  const startups = result.applications.filter((item) => item.id.startsWith("static:app:"));
+  assert.ok("descriptionGraph" in result && result.descriptionGraph);
+  const startups = (await flowGraph(root)).containers ?? [];
   assert.equal(startups.length, 3);
   const values: string[] = [];
   for (const startup of startups) {
-    const selected = (await applicationGraph(root, startup.id)).structuredContent;
-    assert.ok("descriptionGraph" in selected && selected.descriptionGraph);
-    const dependency = selected.descriptionGraph.definitions.find((node) => node.names.includes("dependency"));
+    const dependency = startup.graph.definitions.find((node) => node.names.includes("dependency"));
     assert.equal(dependency?.binding, "override");
     assert.ok(dependency?.overrideValue);
     values.push(dependency.overrideValue);
@@ -2848,13 +2692,17 @@ test("unrelated resources do not alter a selected startup graph", async (t) => {
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
   await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
   await writeFile(
     join(root, "main.ts"),
     `import { runApplication, defineApplication, unit } from "@openknot-ts/wire";
+import { expose } from "@openknot-ts/flow";
+const endpoint = expose({});
 const used = unit({ factory: () => 1 });
-runApplication(defineApplication({ inputs: [used] }));`,
+runApplication(defineApplication({ inputs: [endpoint], modules: [used] }));`,
   );
   const before = (await applicationGraph(root)).structuredContent;
+  const beforeContainer = (await flowGraph(root)).containers[0]?.graph;
   await writeFile(
     join(root, "unrelated.ts"),
     `import { unit } from "@openknot-ts/wire";\n${Array.from({ length: 1000 }, (_, i) => `const item${i} = unit({ factory: () => ${i} });`).join("\n")}`,
@@ -2862,7 +2710,16 @@ runApplication(defineApplication({ inputs: [used] }));`,
   const after = (await applicationGraph(root)).structuredContent;
   assert.deepEqual(after.applications, before.applications);
   assert.ok("descriptionGraph" in before && "descriptionGraph" in after);
-  assert.deepEqual(after.descriptionGraph, before.descriptionGraph);
+  const afterContainer = (await flowGraph(root)).containers[0]?.graph;
+  assert.ok(beforeContainer && afterContainer);
+  // The declarations are nodes, which come after the nodes that the application reaches and leave them as they were.
+  assert.equal(afterContainer.definitions.length, beforeContainer.definitions.length + 1000);
+  assert.deepEqual(
+    afterContainer.definitions.slice(0, beforeContainer.definitions.length),
+    beforeContainer.definitions,
+  );
+  assert.deepEqual(afterContainer.inputs, beforeContainer.inputs);
+  assert.deepEqual(afterContainer.composition, beforeContainer.composition);
 });
 
 test("declaration maps resolve re-exported workspace wrapper functions", async (t) => {
@@ -3045,13 +2902,16 @@ launch(factoryAlias([exposure], runtimeModules), { ["overrides"]: overrides });
   const result = (await applicationGraph(root)).structuredContent;
   assert.equal(existsSync(join(root, "side-effect")), false);
   const apps = result.applications;
-  const project = apps.find((item) => item.id.startsWith("static:app:"));
-  const flow = apps.find((item) => item.id.startsWith("static:flow:"));
-  const behavior = apps.find((item) => item.id.startsWith("static:behavior:"));
-  assert.ok(project && flow && behavior);
-  const selected = (await applicationGraph(root, project.id)).structuredContent;
-  assert.equal("error" in selected, false);
-  const graph = (selected as { descriptionGraph: Graph }).descriptionGraph;
+  // The package declares commands and an operation: it is one Flow, and not a Behavior or App besides.
+  assert.deepEqual(
+    apps.map((item) => item.id),
+    ["static:package:.:module"],
+  );
+  const flow = apps[0]!;
+  assert.equal("kind" in result && result.kind, "flow");
+  const flowContainers = (await flowGraph(root)).containers;
+  assert.equal(flowContainers.length, 1);
+  const graph = flowContainers[0]!.graph;
   assert.ok(graph.definitions.some((node) => node.kind === "command" && node.binding === "override"));
   assert.ok(graph.definitions.some((node) => node.kind === "operation"));
   assert.ok(graph.definitions.some((node) => node.dependencies.some((edge) => edge.name === "action" && edge.id)));
@@ -3063,22 +2923,16 @@ launch(factoryAlias([exposure], runtimeModules), { ["overrides"]: overrides });
   assert.ok(graph.problems.some((problem) => problem.includes("runtimeModules")));
   const flowResult = (await applicationGraph(root, flow.id)).structuredContent;
   assert.equal("kind" in flowResult && flowResult.kind, "flow");
-  const flowGraph = (flowResult as { descriptionGraph: Graph }).descriptionGraph;
-  const command = flowGraph.definitions.find((node) => node.kind === "command");
+  const selectedFlowGraph = (flowResult as { descriptionGraph: Graph }).descriptionGraph;
+  const command = selectedFlowGraph.definitions.find((node) => node.kind === "command");
   assert.ok(command);
   assert.ok(command.location?.file.endsWith("main.ts"));
   assert.ok(command.dependencies.some((edge) => edge.name === "action" && edge.id));
-  const exposureNode = flowGraph.definitions.find((node) => node.kind === "expose");
+  const exposureNode = selectedFlowGraph.definitions.find((node) => node.kind === "expose");
   assert.ok(exposureNode);
   assert.ok(exposureNode.dependencies.some((edge) => edge.name === "handler" && edge.id));
   assert.equal(exposureNode.references.length, 1);
-  const behaviorResult = (await applicationGraph(root, behavior.id)).structuredContent;
-  assert.equal("kind" in behaviorResult && behaviorResult.kind, "behavior");
-  assert.ok(
-    (behaviorResult as { descriptionGraph: Graph }).descriptionGraph.definitions.some(
-      (node) => node.kind === "operation" && node.location,
-    ),
-  );
+  assert.ok(selectedFlowGraph.definitions.some((node) => node.kind === "operation" && node.location));
 });
 
 test("static targets preserve invocation identity, property precedence and stable identifiers", async (t) => {
@@ -3119,14 +2973,16 @@ start(defineApplication({ inputs: [], modules: [] }));
   await writeFile(file, source);
   const result = (await applicationGraph(root)).structuredContent;
   const staticApps = result.applications.filter((item) => item.id.startsWith("static:"));
-  assert.equal(
-    "selectedApplicationId" in result && result.selectedApplicationId,
-    staticApps.find((item) => item.id.startsWith("static:app:"))?.id,
+  assert.equal("selectedApplicationId" in result && result.selectedApplicationId, "static:package:.:module");
+  // The package declares a model, operations and commands: it is one Flow, whose target is the package and no declaration of it.
+  assert.deepEqual(
+    staticApps.map((item) => item.id),
+    ["static:package:.:module"],
   );
-  assert.ok(staticApps.some((item) => item.name === "shape" && item.id.startsWith("static:behavior:")));
-  assert.ok(!staticApps.some((item) => item.name === "unfinished" || item.name === "makeCommand"));
-  assert.equal(staticApps.filter((item) => item.id.startsWith("static:app:")).length, 2);
-  const graph = (result as { descriptionGraph: Graph }).descriptionGraph;
+  const containers = (await flowGraph(root)).containers;
+  // Only the first launch activates the Flow; the empty second launch is omitted.
+  assert.equal(containers.length, 1);
+  const graph = containers[0]!.graph;
   const commands = graph.definitions.filter((item) => item.kind === "command");
   assert.equal(commands.length, 4);
   const first = commands.find((item) => item.names.includes("first"));
@@ -3154,20 +3010,24 @@ start(defineApplication({ inputs: [], modules: [] }));
   assert.deepEqual(graph.definitions.find((item) => item.kind === "plug")?.references, [first.id]);
   assert.ok(graph.definitions.some((item) => item.kind === "unit" && item.names.includes("service")));
   assert.ok(graph.problems.some((item) => item.includes("dynamic")));
-  assert.ok(!graph.definitions.some((item) => item.names.includes("outside") || item.binding === "override"));
+  // The override is of a definition that nothing reaches: it is reported, and applied to nothing.
+  assert.ok(!graph.definitions.some((item) => item.binding === "override"));
+  assertUnconnected(graph, "outside");
   await writeFile(file, `// unrelated comment\n\n${source}`);
   const refreshed = (await applicationGraph(root)).structuredContent;
   assert.deepEqual(
     refreshed.applications.filter((item) => item.id.startsWith("static:")).map((item) => item.id),
     staticApps.map((item) => item.id),
   );
-  // A changed composition is the same Project: its ID resolves to the updated content.
-  const projectId = staticApps.find((item) => item.id.startsWith("static:app:"))!.id;
+  // A changed composition keeps the same Flow and container ID, and updates its content.
+  const flowId = staticApps[0]!.id;
   await writeFile(file, source.replace("inputs: [first, second, uses, connections]", "inputs: [first]"));
-  const edited = (await applicationGraph(root, projectId)).structuredContent;
+  const edited = (await applicationGraph(root, flowId)).structuredContent;
   assert.ok(!("selectionMissing" in edited));
-  const editedGraph = (edited as { descriptionGraph: Graph }).descriptionGraph;
-  assert.ok(!editedGraph.definitions.some((item) => item.names.includes("connections")));
+  const editedContainer = (await flowGraph(root, flowId)).containers[0];
+  assert.equal(editedContainer?.id, containers[0]!.id);
+  const editedGraph = editedContainer!.graph;
+  assertUnconnected(editedGraph, "connections");
   assert.ok(editedGraph.definitions.some((item) => item.names.includes("first")));
 });
 
@@ -3188,9 +3048,14 @@ test("static target IDs survive composition edits and members added to a module"
       .flatMap((node) => node.names)
       .filter((name) => name !== "defaultUnitOfWork")
       .sort((a, b) => a.localeCompare(b));
+  /** What the application takes as inputs; the commands that it declares are nodes beside them. */
+  const inputNames = (graph: unknown) =>
+    ((graph as Graph).app?.sections?.find((section) => section.name === "inputs")?.entries ?? [])
+      .map((entry) => entry.name)
+      .sort((a, b) => a.localeCompare(b));
   const inputs = `import { runApplication, defineApplication } from "@openknot-ts/wire";
-import { command } from "@openknot-ts/flow";
-const a = command()({}); const b = command()({});\n`;
+import { expose } from "@openknot-ts/flow";
+const a = expose({}); const b = expose({});\n`;
   for (const [form, start] of [
     ["declared", (list: string) => `const app = await runApplication(defineApplication({ inputs: [${list}] }));`],
     ["anonymous", (list: string) => `await runApplication(defineApplication({ inputs: [${list}] }));`],
@@ -3199,13 +3064,21 @@ const a = command()({}); const b = command()({});\n`;
     await writeFile(main, `${inputs}${start("a")}\n`);
     const before = (await applicationGraph(root)).structuredContent;
     const id = "selectedApplicationId" in before ? before.selectedApplicationId : undefined;
-    assert.ok(id?.startsWith("static:app:"), form);
-    assert.deepEqual(names((before as { descriptionGraph: Graph }).descriptionGraph), ["a"], form);
+    assert.equal(id, "static:package:.:module", form);
+    const beforeContainer = (await flowGraph(root, id)).containers[0];
+    assert.ok(beforeContainer, form);
+    assert.ok(beforeContainer.id.startsWith("static:app:"), form);
+    // Both are declared, so both are nodes; the application takes the one that it lists.
+    assert.deepEqual(names(beforeContainer.graph), ["a", "b"], form);
+    assert.deepEqual(inputNames(beforeContainer.graph), ["a"], form);
     await writeFile(main, `${inputs}${start("a, b")}\n`);
     const after = (await applicationGraph(root, id)).structuredContent;
     assert.ok(!("selectionMissing" in after), form);
     assert.equal("selectedApplicationId" in after && after.selectedApplicationId, id, form);
-    assert.deepEqual(names((after as { descriptionGraph: Graph }).descriptionGraph), ["a", "b"], form);
+    const afterContainer = (await flowGraph(root, id)).containers[0];
+    assert.equal(afterContainer?.id, beforeContainer.id, form);
+    assert.deepEqual(names(afterContainer!.graph), ["a", "b"], form);
+    assert.deepEqual(inputNames(afterContainer!.graph), ["a", "b"], form);
     await rm(main);
   }
   const ports = join(root, "ports.ts");
@@ -3214,10 +3087,11 @@ const a = command()({}); const b = command()({});\n`;
   await writeFile(ports, `${flowHeader}${member("http", "expose({})")}${member("events", "listener({})")}`);
   const flowId = async () => {
     const result = (await applicationGraph(root)).structuredContent;
-    return result.applications.find((item) => item.id.startsWith("static:flow:ports.ts"))?.id;
+    return result.applications.find((item) => item.id.startsWith("static:package:"))?.id;
   };
   const id = await flowId();
-  assert.ok(id);
+  // The package is the target, so that a member that is added to a file of it is no other target.
+  assert.equal(id, "static:package:.:module");
   await writeFile(
     ports,
     `${flowHeader}${member("early", "listener({})")}${member("http", "expose({})")}${member("events", "listener({})")}`,
@@ -3228,7 +3102,7 @@ const a = command()({}); const b = command()({});\n`;
   assert.deepEqual(names((refreshed as { descriptionGraph: Graph }).descriptionGraph), ["early", "events", "http"]);
 });
 
-test("loose members of a package entry keep one module ID beside explicit compositions", async (t) => {
+test("the loose members of a package keep one target ID beside the explicit compositions of another kind", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-package-module-ids-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const scope = join(root, "node_modules/@openknot-ts");
@@ -3236,7 +3110,7 @@ test("loose members of a package entry keep one module ID beside explicit compos
   for (const name of ["wire", "flow", "behavior"]) {
     await symlink(new URL(`../../openknot-${name}`, import.meta.url).pathname, join(scope, name));
   }
-  await writeFile(join(root, "package.json"), packageManifest({ type: "module", exports: "./index.ts" }));
+  await writeFile(join(root, "package.json"), packageManifest({ type: "module" }));
   await writeFile(
     join(root, "tsconfig.json"),
     packageManifest({
@@ -3249,68 +3123,47 @@ test("loose members of a package entry keep one module ID beside explicit compos
   const behaviorHeader = 'import { operation, standalone } from "@openknot-ts/behavior";\n';
   const cases = [
     {
+      // A `provideFlow` is the Flow of the package: the loose members are nodes of it, and there is no other target of the kind.
       kind: "flow",
       source: (extra: string) =>
         `${flowHeader}export const http = expose({});\nexport const module = provideFlow([http]);\n${extra}export const events = listener({});\n`,
       extra: "export const early = listener({});\n",
       names: ["early", "events"],
-      barrel: false,
+      expected: ["static:flow:index.ts:module:1"],
     },
     {
+      // A `standalone` is no `provideBehavior`: the package is a Behavior of its own, beside it.
       kind: "behavior",
       source: (extra: string) =>
         `${behaviorHeader}const op = operation({});\nexport const use = standalone(op);\n${extra}export const create = operation({});\n`,
       extra: "export const archive = operation({});\n",
       names: ["archive", "create"],
-      barrel: false,
-    },
-    {
-      kind: "flow",
-      source: (extra: string) =>
-        `${flowHeader}export const http = expose({});\nexport const module = provideFlow([http]);\n${extra}export const events = listener({});\n`,
-      extra: "export const early = listener({});\n",
-      names: ["early", "events"],
-      barrel: true,
+      expected: ["static:behavior:index.ts:use:1", "static:package:package.json:module"],
     },
   ] as const;
-  for (const { kind, source, extra, names, barrel } of cases) {
-    const entry = barrel ? "ports.ts" : "index.ts";
-    if (barrel) {
-      await writeFile(join(root, "index.ts"), 'export * from "./ports.ts";\n');
-    }
-    await writeFile(join(root, entry), source(""));
-    const ids = async () =>
-      (await applicationGraph(root)).structuredContent.applications
-        .filter((item) => item.id.startsWith(`static:${kind}:`))
-        .map((item) => item.id);
-    const before = await ids();
-    const loose = `static:${kind}:index.ts:module`;
-    assert.ok(before.includes(loose), `${kind} ${barrel}: ${before.join(", ")}`);
-    // An explicit composition, even one named "module", keeps its own name-based ID beside the module's.
-    if (kind === "flow") {
-      assert.ok(before.includes(`static:flow:${entry}:module:1`), before.join(", "));
-    }
-    assert.ok(
-      before.every((id) => id === loose || /:[^:]+:\d+$/.test(id)),
-      before.join(", "),
-    );
-    await writeFile(join(root, entry), source(extra));
-    assert.deepEqual((await ids()).sort(), before.sort(), `${kind} ${barrel}`);
-    const result = (await applicationGraph(root, loose)).structuredContent;
-    assert.ok(!("selectionMissing" in result), `${kind} ${barrel}`);
-    const graph = (result as { descriptionGraph: Graph }).descriptionGraph;
-    for (const name of names) {
-      assert.ok(
-        graph.definitions.some((node) => node.names.includes(name)),
-        `${kind} ${barrel}: ${name}`,
-      );
+  for (const { kind, source, extra, names, expected } of cases) {
+    await writeFile(join(root, "index.ts"), source(""));
+    const ids = async () => (await applicationGraph(root)).structuredContent.applications.map((item) => item.id).sort();
+    assert.deepEqual(await ids(), expected, kind);
+    // A member that is added to a file of the package leaves every target as it was.
+    await writeFile(join(root, "index.ts"), source(extra));
+    assert.deepEqual(await ids(), expected, kind);
+    for (const id of expected) {
+      const result = (await applicationGraph(root, id)).structuredContent;
+      assert.ok(!("selectionMissing" in result), id);
+      const graph = (result as { descriptionGraph: Graph }).descriptionGraph;
+      for (const name of names) {
+        assert.ok(
+          graph.definitions.some((node) => node.names.includes(name)),
+          `${id}: ${name}`,
+        );
+      }
     }
     await rm(join(root, "index.ts"), { force: true });
-    await rm(join(root, "ports.ts"), { force: true });
   }
 });
 
-test("a package entry's loose members keep one ID and label as an explicit composition comes and goes", async (t) => {
+test("a package is a target while it has no composition of its kind, and keeps its ID and label as one comes and goes", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-package-label-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const scope = join(root, "node_modules/@openknot-ts");
@@ -3318,7 +3171,7 @@ test("a package entry's loose members keep one ID and label as an explicit compo
   for (const name of ["wire", "flow"]) {
     await symlink(new URL(`../../openknot-${name}`, import.meta.url).pathname, join(scope, name));
   }
-  // "." and "./alias" are one file and so one target; "./other" is another entry and another target.
+  // Whatever the package exports, it is one target: the files of it are the package's.
   await writeFile(
     join(root, "package.json"),
     packageManifest({
@@ -3343,26 +3196,21 @@ test("a package entry's loose members keep one ID and label as an explicit compo
   const members = (explicit: boolean, early: boolean) =>
     `${header}export const http = expose({});\n${explicit ? "export const flow = provideFlow([http]);\n" : ""}${early ? "export const early = listener({});\n" : ""}export const events = listener({});\n`;
   const flowIds = async () =>
-    (await applicationGraph(root)).structuredContent.applications
-      .filter((item) => item.id.startsWith("static:flow:"))
-      .sort((a, b) => a.id.localeCompare(b.id));
+    (await applicationGraph(root)).structuredContent.applications.sort((a, b) => a.id.localeCompare(b.id));
+  const label = {
+    id: "static:package:package.json:module",
+    kind: "flow",
+    name: "entry-pkg",
+    file: "package.json",
+    line: 1,
+  };
   for (const barrel of [false, true]) {
     const source = barrel ? "ports.ts" : "index.ts";
     if (barrel) {
       await writeFile(join(root, "index.ts"), 'export * from "./ports.ts";\n');
     }
     await writeFile(join(root, source), members(false, false));
-    const initial = await flowIds();
-    assert.deepEqual(
-      initial.map((item) => item.id),
-      ["static:flow:index.ts:module", "static:flow:other.ts:module"],
-      `barrel ${barrel}`,
-    );
-    const label = initial[0]!;
-    assert.deepEqual(
-      { name: label.name, file: label.file, line: label.line },
-      { name: "entry-pkg", file: "index.ts", line: 1 },
-    );
+    assert.deepEqual(await flowIds(), [label], `barrel ${barrel}`);
     for (const [explicit, early] of [
       [true, false],
       [true, true],
@@ -3371,24 +3219,26 @@ test("a package entry's loose members keep one ID and label as an explicit compo
     ] as const) {
       await writeFile(join(root, source), members(explicit, early));
       const listed = await flowIds();
+      // A `provideFlow` is the Flow of the package, and the package is the target again when it is gone.
       assert.deepEqual(
-        listed.filter((item) => item.file !== "other.ts" && item.id !== label.id).map((item) => item.id),
-        explicit ? [`static:flow:${source}:flow:1`] : [],
+        listed.map((item) => item.id),
+        explicit ? [`static:flow:${source}:flow:1`] : [label.id],
         `barrel ${barrel} explicit ${explicit}`,
       );
-      assert.deepEqual(
-        listed.find((item) => item.id === label.id),
-        label,
-        `barrel ${barrel} explicit ${explicit}`,
-      );
+      if (explicit) {
+        continue;
+      }
+      assert.deepEqual(listed, [label], `barrel ${barrel} explicit ${explicit}`);
       const result = (await applicationGraph(root, label.id)).structuredContent;
-      assert.ok(!("selectionMissing" in result), `barrel ${barrel} explicit ${explicit}`);
+      assert.ok(!("selectionMissing" in result), `barrel ${barrel} early ${early}`);
       assert.equal("selectedApplicationId" in result && result.selectedApplicationId, label.id);
-      const names = (result as { descriptionGraph: Graph }).descriptionGraph.definitions.flatMap((node) => node.names);
-      // The explicit composition takes the members it selects; the loose ones remain under the module.
-      assert.ok(names.includes("events"), `barrel ${barrel} ${names.join()}`);
-      assert.equal(names.includes("http"), !explicit, `barrel ${barrel} explicit ${explicit}`);
-      assert.equal(names.includes("early"), early, `barrel ${barrel} early ${early}`);
+      const { descriptionGraph } = result as { descriptionGraph: Graph };
+      // The loose members of every file of the package are what the package is of, and each is a root of it.
+      const roots = descriptionGraph.composition
+        ?.find((section) => section.name === "providers")
+        ?.entries.map((entry) => entry.name);
+      assert.deepEqual(roots?.sort(), ["events", "http", "jobs", ...(early ? ["early"] : [])].sort());
+      assert.equal(descriptionGraph.unused, undefined);
     }
     await rm(join(root, "index.ts"));
     await rm(join(root, "ports.ts"), { force: true });
@@ -3438,9 +3288,10 @@ test("an umbrella that re-exports a package never takes its members, whatever th
           .join(",")}`,
     );
     outcomes.push(described);
+    // Each package is a target of its own: the umbrella loads the other, and does not take the root that it declares.
     assert.deepEqual([...described].sort(), [
-      "static:flow:packages/<umbrella>/src/index.ts:module @acme/<umbrella>: createOrder,audit",
-      "static:flow:packages/flow/src/index.ts:module @acme/flow: createOrder",
+      "static:package:packages/<umbrella>/package.json:module <umbrella>: audit,createOrder",
+      "static:package:packages/flow/package.json:module flow: createOrder",
     ]);
   }
   assert.deepEqual([...outcomes[0]!].sort(), [...outcomes[1]!].sort());
@@ -3469,7 +3320,7 @@ test("the files passed in any order give the same targets", async (t) => {
       name: "b",
       type: "module",
       exports: { ".": "./index.ts" },
-      dependencies: { "@openknot-ts/flow": "*" },
+      dependencies: { "@openknot-ts/flow": "*", a: "*" },
     }),
   );
   await writeFile(
@@ -3487,13 +3338,13 @@ test("the files passed in any order give the same targets", async (t) => {
     );
   const forward = await describe(files);
   assert.deepEqual(forward, [
-    "static:flow:packages/a/index.ts:module a: http",
-    "static:flow:packages/b/index.ts:module b: http,jobs",
+    "static:package:packages/a/package.json:module a: http",
+    "static:package:packages/b/package.json:module b: jobs,http",
   ]);
   assert.deepEqual(await describe([...files].reverse()), forward);
 });
 
-test("a CommonJS package entry lists its exports as an ESM entry does", async (t) => {
+test("a CommonJS package is one target, as an ESM package is", async (t) => {
   const root = await temporaryWorkspace(t, "studio-cjs-package-");
   const flow = `require(${JSON.stringify(fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url)))})`;
   await writeFile(
@@ -3509,7 +3360,7 @@ test("a CommonJS package entry lists its exports as an ESM entry does", async (t
   const targets = await staticTargets(root);
   assert.deepEqual(
     targets.map((target) => target.application),
-    [{ id: "static:flow:index.cts:module", kind: "flow", name: "cjs-pkg", file: "index.cts", line: 1 }],
+    [{ id: "static:package:package.json:module", kind: "flow", name: "cjs-pkg", file: "package.json", line: 1 }],
   );
   assert.deepEqual(
     targets[0]!.graph.definitions
@@ -3551,7 +3402,6 @@ const viaFactory = "runApplication(defineApplication({ inputs: [expose({ handler
 
 for (const [scenario, launches] of [
   ["an if block", `if (process.env.START !== "0") { ${viaFactory} }`],
-  ["a class method", `class Server { start() { ${viaFactory} } }\nnew Server().start();`],
   [
     "functions that run the same launch",
     `function users() { ${viaFactory} }\nfunction admins() { ${viaFactory} }\nusers();\nadmins();`,
@@ -3562,26 +3412,22 @@ for (const [scenario, launches] of [
     const root = await temporaryWorkspace(t, "studio-instance-");
     const file = join(root, "main.ts");
     await writeFile(file, withFactory("", launches));
-    const apps = (await applicationGraph(root)).structuredContent.applications.filter(({ id }) =>
-      id.startsWith("static:app:"),
-    );
+    const apps = (await staticTargets(root)).filter(({ application }) => application.id.startsWith("static:app:"));
     assert.ok(apps.length > 0);
     const handlerOf = async (id: string) => {
-      const data = (await applicationGraph(root, id)).structuredContent;
-      assert.ok("descriptionGraph" in data);
-      const graph = data.descriptionGraph as Graph;
-      return { graph, node: graph.definitions.find(({ names }) => names.includes("handler"))! };
+      const target = (await staticTargets(root, undefined, id)).find(({ application }) => application.id === id)!;
+      return { graph: target.graph, node: target.graph.definitions.find(({ names }) => names.includes("handler"))! };
     };
-    const before = await Promise.all(apps.map(({ id }) => handlerOf(id)));
+    const before = await Promise.all(apps.map(({ application }) => handlerOf(application.id)));
     for (const { node } of before) {
       assert.equal(typeof node.instance, "string");
     }
     assert.equal(new Set(before.map(({ node }) => node.instance)).size, apps.length);
     await writeFile(file, withFactory("// only a comment\n", launches));
-    for (const [index, { id }] of apps.entries()) {
-      const after = await handlerOf(id);
+    for (const [index, { application }] of apps.entries()) {
+      const after = await handlerOf(application.id);
       assert.equal(after.node.instance, before[index]!.node.instance);
-      assert.ok(refreshedDeclaration(before[index]!.node, after.graph, before[index]!.graph), id);
+      assert.ok(refreshedDeclaration(before[index]!.node, after.graph, before[index]!.graph), application.id);
     }
   });
 }
@@ -3596,40 +3442,45 @@ const adminApp = defineApplication({ inputs: [expose({ handler: adminCmd, guards
 const auditApp = defineApplication({ inputs: [] });
 `;
 
-test("a launch is found by what it is in every process after another launch is added above it", async (t) => {
+test("a launch container keeps its ID across processes after another launch is added above it", async (t) => {
   const root = await temporaryWorkspace(t, "studio-launch-refresh-");
   const file = join(root, "main.ts");
   await writeFile(file, `${launches}runApplication(usersApp);\nrunApplication(adminApp);\n`);
-  const initial = (await applicationGraph(root)).structuredContent;
-  const admin = initial.applications.find(({ name }) => name === "adminApp")!;
-  assert.ok(admin.launch);
-  const handlers = (data: Awaited<ReturnType<typeof applicationGraph>>["structuredContent"]) => {
-    assert.ok("descriptionGraph" in data);
-    return (data.descriptionGraph as Graph).definitions.flatMap((node) =>
-      node.names.filter((name) => name === "usersCmd" || name === "adminCmd"),
-    );
-  };
+  const initialContainers = (await flowGraph(root)).containers;
+  const admin = initialContainers.find(({ name }) => name === "adminApp · (module)")!;
+  assert.ok(admin?.launch);
+  // Top-level App selection is rejected.
+  assert.equal((await applicationGraph(root, admin.id)).structuredContent.selectionMissing, true);
+  const handlers = (graph: Graph) =>
+    graph.definitions
+      .filter((node) => connected(graph, node))
+      .flatMap((node) => node.names.filter((name) => name === "usersCmd" || name === "adminCmd"));
   await writeFile(file, `${launches}runApplication(auditApp);\nrunApplication(usersApp);\nrunApplication(adminApp);\n`);
-  // The ID now names another launch, so only the launch says which one is meant.
-  const sameId = (await applicationGraph(root, admin.id)).structuredContent;
-  assert.deepEqual(handlers(sameId), ["usersCmd"]);
-  const inProcess = (await applicationGraph(root, admin.id, admin.launch)).structuredContent;
-  assert.deepEqual(handlers(inProcess), ["adminCmd"]);
-  assert.notEqual("selectedApplicationId" in inProcess && inProcess.selectedApplicationId, admin.id);
-  // Another process, as after a restart or for a second client, resolves it the same way.
+  // The ID is what the launch says, so it still names the original launch container.
+  const containers = (await flowGraph(root)).containers;
+  const matched = containers.find(({ id }) => id === admin.id);
+  assert.ok(matched);
+  assert.equal(matched.launch.name, admin.launch.name);
+  assert.deepEqual(handlers(matched.graph), ["adminCmd"]);
+  // Another process, as after a restart or for a second client, resolves the container the same way.
   const { client } = await connectStudioIn(root);
   t.after(() => client.close());
-  const remote = (
-    await client.callTool({ name: "graph", arguments: { applicationId: admin.id, launch: admin.launch } })
-  ).structuredContent as typeof inProcess;
-  assert.deepEqual(handlers(remote), ["adminCmd"]);
-  assert.equal(
-    "selectedApplicationId" in remote && remote.selectedApplicationId,
-    "selectedApplicationId" in inProcess && inProcess.selectedApplicationId,
-  );
-  // A launch that is gone is not replaced by the one that took its ID.
+  const { selectedApplicationId } = (await client.callTool({ name: "studio_graph" }, undefined, { timeout: 180_000 }))
+    .structuredContent as { selectedApplicationId: string };
+  const remoteMatched = (
+    await client.callTool(
+      { name: "studio_container", arguments: { applicationId: selectedApplicationId, containerId: admin.id } },
+      undefined,
+      { timeout: 180_000 },
+    )
+  ).structuredContent as Graph;
+  assert.deepEqual(handlers(remoteMatched), ["adminCmd"]);
+  // A launch that is gone is named by no ID.
   await writeFile(file, `${launches}runApplication(auditApp);\nrunApplication(usersApp);\n`);
-  assert.equal((await applicationGraph(root, admin.id, admin.launch)).structuredContent.selectionMissing, true);
+  assert.equal(
+    (await flowGraph(root)).containers.some(({ id }) => id === admin.id),
+    false,
+  );
 });
 
 test("a call to a function of any package makes the definition that its type declares", async (t) => {
@@ -3663,9 +3514,8 @@ const Note = model({ capabilities: [audited()] });
 runApplication(defineApplication({ inputs: [endpoint], modules: [providePlugs([router]), provideBehavior([Note])] }));
 `,
   );
-  const { structuredContent } = await applicationGraph(root);
-  assert.ok("descriptionGraph" in structuredContent);
-  const graph = structuredContent.descriptionGraph as Graph;
+  const graph = (await flowGraph(root)).containers[0]?.graph;
+  assert.ok(graph);
   const endpoint = graph.definitions.find((node) => node.kind === "expose");
   const router = graph.definitions.find((node) => node.names.includes("router"));
   assert.ok(endpoint && router);
@@ -3676,6 +3526,90 @@ runApplication(defineApplication({ inputs: [endpoint], modules: [providePlugs([r
   assert.deepEqual(capability?.names, ["audited"]);
   const note = graph.definitions.find((node) => node.kind === "model");
   assert.ok(note?.dependencies.some((edge) => edge.name === "capabilities" && edge.id === capability?.id));
+});
+
+/** The graph of an App whose `queues` and `accounts` packages have no source: only the types of what their functions make. */
+async function packagedGraph(t: TestContext, body: string, modules: string) {
+  const root = await temporaryWorkspace(t, "studio-package-types-");
+  for (const [name, types] of Object.entries({
+    "acme-queues": `import type { ManagedResource, Plug, Provider } from "@openknot-ts/wire";
+type Connection = Provider<ManagedResource<{ readonly url: string }>, {}, "resource">;
+type Topology<C extends Connection> = Provider<ManagedResource<true>, {}, "resource", { connection: C }>;
+export declare function topology<const C extends Connection>(connection: C, options: { readonly exchanges: readonly string[] }): {
+  publisher<const P extends object>(port: P, options: { readonly retries: readonly number[] }): Plug<P, { topology: Topology<C> }>;
+};
+`,
+    "acme-accounts": `import type { Provider, UnitBinding, UnitContract } from "@openknot-ts/wire";
+export interface Account { readonly id: string }
+export declare const accountContract: UnitContract<Account>;
+export declare const signedIn: Provider<Account, never, "unit", { account: typeof accountContract }>;
+export declare function accountResolver(): UnitBinding<Account, {}, typeof accountContract>;
+`,
+  })) {
+    const directory = join(root, "node_modules", name);
+    await mkdir(directory, { recursive: true });
+    await writeFile(
+      join(directory, "package.json"),
+      JSON.stringify({ name, version: "1.0.0", type: "module", main: "index.js", types: "index.d.ts" }),
+    );
+    await writeFile(join(directory, "index.js"), "export {};\n");
+    await writeFile(join(directory, "index.d.ts"), types);
+  }
+  await writeFile(
+    join(root, "main.ts"),
+    `import { command, expose, publisher } from "@openknot-ts/flow";
+import { defineApplication, providePlugs, resource, runApplication, unit } from "@openknot-ts/wire";
+import { accountResolver, signedIn } from "acme-accounts";
+import { topology } from "acme-queues";
+const events = publisher<string>();
+const handler = command()({ requirements: { events }, run() { return 1; } });
+const endpoint = expose({ handler });
+${body}
+runApplication(defineApplication({ inputs: [endpoint], modules: [providePlugs([${modules}])] }));
+`,
+  );
+  const graph = (await flowGraph(root)).containers[0]?.graph;
+  assert.ok(graph);
+  const node = (name: string) => {
+    const found = graph.definitions.find((node) => nodeName(node) === name);
+    assert.ok(found, name);
+    return found;
+  };
+  return { graph, node, required: (name: string) => node(name).dependencies.map(({ id }) => id) };
+}
+
+test("a plug that an object of a package makes has the port and the connection that the calls were given", async (t) => {
+  const { node, required } = await packagedGraph(
+    t,
+    `const connection = resource({ initialize: async () => ({ value: { url: "" }, release: async () => {} }) });
+const queues = topology(connection, { exchanges: [] });
+const eventsPlug = queues.publisher(events, { retries: [] });`,
+    "eventsPlug",
+  );
+  assert.equal(node("eventsPlug").kind, "plug");
+  assert.deepEqual(node("eventsPlug").references, [node("events").id]);
+  assert.deepEqual(required("eventsPlug"), [node("connection").id]);
+});
+
+test("what requires a contract through a package requires the one unit that implements it", async (t) => {
+  const { node, required } = await packagedGraph(
+    t,
+    `const accounts = accountResolver();
+const router = unit({ requirements: { endpoint, signedIn }, factory: () => 1 });`,
+    "router, accounts",
+  );
+  assert.ok(required("router").includes(node("accounts").id));
+});
+
+test("a contract that two units implement ties none of them to what requires it", async (t) => {
+  const { node, required } = await packagedGraph(
+    t,
+    `const accounts = accountResolver();
+const guests = accountResolver();
+const router = unit({ requirements: { endpoint, signedIn }, factory: () => 1 });`,
+    "router, accounts, guests",
+  );
+  assert.ok(!required("router").includes(node("accounts").id) && !required("router").includes(node("guests").id));
 });
 
 /** An App that lists `router`, in the files of a workspace where `gateway` is a function of a package that has no source. */
@@ -3970,3 +3904,949 @@ export declare function gateway<const R extends Record<string, never>>(options: 
   await writeFile(join(root, "main.ts"), aliased(`const make = gateway;\nconst router = ${gatewayCall};`));
   await assert.rejects(staticTargets(root), /types\/package\.json is not valid JSON/);
 });
+
+/** An application that declares nothing and reaches nothing. */
+const emptyApp =
+  'import { defineApplication, runApplication } from "@openknot-ts/wire"; runApplication(defineApplication({}));\n';
+
+/** One primitive of each kind, declared and used by nothing: its kind, its name, and the declaration. */
+const declaredKinds = [
+  ["command", "aCommand", "command()({ run() { return 1; } })"],
+  ["query", "aQuery", "query()({ run() { return 1; } })"],
+  ["guard", "aGuard", "guard()({ run() { return true; } })"],
+  ["hook", "aHook", "hook({ run() {} })"],
+  ["expose", "anExposure", "expose({})"],
+  ["listener", "aListener", "listener({})"],
+  ["scheduler", "aScheduler", "scheduler({})"],
+  ["publisher", "aPublisher", "publisher<string>()"],
+  ["topic", "aTopic", "topic({})"],
+  ["broadcast", "aBroadcast", "broadcast({})"],
+  ["unit-of-work", "aWork", "unitOfWork({})"],
+  ["writer", "aWriter", "writer()({})"],
+  ["operation", "anOperation", "operation()({})"],
+  ["reader", "aReader", "reader()({})"],
+  ["capability", "aCapability", 'capability()({ name: "stamp", fields: [] })'],
+  ["model", "aModel", "model()({})"],
+  ["error", "aFailure", 'error("Failed")'],
+  ["unit", "aUnit", "unit({ factory: () => 1 })"],
+  ["resource", "aResource", "resource({ initialize: () => 1 })"],
+  ["config", "aConfig", "config({ LEVEL: (value: unknown) => value })"],
+  ["plug", "aPlug", "plug({ port: aPublisher, bind: () => ({}) })"],
+  ["decoration", "aDecoration", "decorate(aUnit, { wrap: (inner) => inner })"],
+] as const;
+const declaredKindsSource = `import { command, query, guard, expose, listener, scheduler, publisher, topic, broadcast, unitOfWork, writer } from "@openknot-ts/flow";
+import { operation, reader, capability, model, error } from "@openknot-ts/behavior";
+import { unit, resource, hook, config, plug, decorate } from "@openknot-ts/wire";
+import { standalone } from "@openknot-ts/behavior";
+${declaredKinds.map(([, name, declaration]) => `export const ${name} = ${declaration};`).join("\n")}
+// An alias is the same declaration, and a standalone use of an operation is a composition: neither is a node of its own.
+export const aliased = aModel;
+export const standing = standalone(anOperation);
+`;
+
+const applicationOf = async (root: string, file = "app.ts") => {
+  const found = (await staticTargets(root)).find(
+    (item) => item.application.id.startsWith("static:app:") && item.application.file === file,
+  );
+  assert.ok(found, file);
+  return found.graph;
+};
+const reached = (graph: Graph) =>
+  graph.definitions.map((node) => [node.id, node.names, nodeIdentity(node, graph.root)] as const);
+
+test("a primitive of each kind that nothing uses is a node of the application, with an identity, and is no input and no provider", async (t) => {
+  const root = await workspace(t, "studio-declared-kinds-");
+  await files(root, { "app.ts": emptyApp, "declared.ts": declaredKindsSource });
+  const graph = await applicationOf(root);
+  for (const [kind, name] of declaredKinds) {
+    const nodes = graph.definitions.filter((node) => node.names.includes(name));
+    assert.equal(nodes.length, 1, `${kind} ${name}`);
+    assert.equal(nodes[0]!.kind, kind, name);
+    assert.ok(nodeIdentity(nodes[0]!, graph.root), name);
+    assert.ok(!graph.inputs?.includes(nodes[0]!.id), name);
+    assert.ok(!graph.composition?.some(({ entries }) => entries.some(({ id }) => id === nodes[0]!.id)), name);
+  }
+  assert.equal(graphProblem(graph), undefined);
+  assert.equal(graph.definitions.filter((node) => node.kind === "model").length, 1);
+  assert.ok(unusedNames(graph).includes("anOperation"));
+  assert.ok(!graph.definitions.some((node) => node.names.includes("aliased") || node.names.includes("standing")));
+  const standing = (await staticTargets(root)).find((item) =>
+    item.application.id.startsWith("static:behavior:declared.ts:"),
+  );
+  const operations = standing!.graph.definitions.filter((node) => node.kind === "operation");
+  assert.equal(operations.length, 1);
+  assert.ok(!unusedNames(standing!.graph).includes("anOperation"));
+});
+
+test("what a declaration that nothing uses adds comes after the nodes that the application reaches, and changes none of them", async (t) => {
+  const root = await workspace(t, "studio-declared-stable-");
+  const app = `import { defineApplication, runApplication } from "@openknot-ts/wire";
+import { command, expose } from "@openknot-ts/flow";
+const handler = command()({ run() { return 1; } });
+const endpoint = expose({ handler });
+runApplication(defineApplication({ inputs: [endpoint] }));
+`;
+  await files(root, { "app.ts": app });
+  const before = await applicationOf(root);
+  await files(root, {
+    "unrelated.ts": 'import { model } from "@openknot-ts/behavior"; export const Unrelated = model()({});\n',
+  });
+  const after = await applicationOf(root);
+  assert.ok(after.definitions.some((node) => node.names.includes("Unrelated")));
+  assert.deepEqual(reached(after).slice(0, before.definitions.length), reached(before));
+  assert.deepEqual(after.inputs, before.inputs);
+});
+
+test("a factory that is called is a node for each call, and one that nothing calls is none", async (t) => {
+  const root = await workspace(t, "studio-declared-factories-");
+  const app = `import { defineApplication, runApplication } from "@openknot-ts/wire";
+import { command, expose, query } from "@openknot-ts/flow";
+const make = () => command()({ run() { return 1; } });
+const makeQuery = () => query()({ run() { return 1; } });
+const first = make();
+const second = make();
+runApplication(defineApplication({ inputs: [expose({ handler: first }), expose({ handler: second })] }));
+`;
+  await files(root, { "app.ts": app });
+  const graph = await applicationOf(root);
+  const commands = graph.definitions.filter((node) => node.kind === "command");
+  assert.equal(commands.length, 2);
+  assert.equal(new Set(commands.map((node) => node.instance)).size, 2);
+  assert.ok(!graph.definitions.some((node) => node.kind === "query"));
+  // The constants that the same factory makes are nodes too, with the twins that the application reaches left as they are.
+  await files(root, {
+    "more.ts":
+      'import { command } from "@openknot-ts/flow"; const make = () => command()({ run() { return 2; } }); export const third = make();\n',
+  });
+  const more = await applicationOf(root);
+  assert.equal(more.definitions.filter((node) => node.kind === "command").length, 3);
+  assert.deepEqual(reached(more).slice(0, graph.definitions.length), reached(graph));
+});
+
+test("an application sees the primitives of the packages that it loads and of no other, and none of a test", async (t) => {
+  const root = await workspace(t, "studio-declared-packages-");
+  const model = (name: string) =>
+    `import { model } from "@openknot-ts/behavior"; export const ${name} = model()({});\n`;
+  await files(root, {
+    "one/package.json": packageManifest({ name: "one" }),
+    "one/app.ts": emptyApp,
+    "one/model.ts": model("OnlyOne"),
+    "two/package.json": packageManifest({ name: "two" }),
+    "two/app.ts": emptyApp,
+    "two/model.ts": model("OnlyTwo"),
+    "two/test/model.ts": model("InATest"),
+  });
+  const names = async (file: string) =>
+    (await applicationOf(root, file)).definitions.flatMap((node) => node.names).sort();
+  assert.deepEqual(await names("one/app.ts"), ["OnlyOne"]);
+  assert.deepEqual(await names("two/app.ts"), ["OnlyTwo"]);
+});
+
+for (const [kind, code] of [
+  ["a reader", 'import { reader } from "@openknot-ts/behavior"; export const Lonely = reader()({});\n'],
+  ["a unit", 'import { unit } from "@openknot-ts/wire"; export const Lonely = unit({ factory: () => 1 });\n'],
+  [
+    "an error",
+    'import { error } from "@openknot-ts/behavior"; export const Lonely = error("Lonely", () => "lonely");\n',
+  ],
+] as const) {
+  test(`a declaration in a file that nothing imports, which holds only ${kind}, is a node, with a tsconfig and without one`, async (t) => {
+    const without = await workspace(t, "studio-declared-lonely-");
+    await files(without, { "app.ts": emptyApp, "lonely.ts": code });
+    assert.deepEqual(
+      (await applicationOf(without)).definitions.flatMap((node) => node.names),
+      ["Lonely"],
+    );
+    const configured = await temporaryWorkspace(t, "studio-declared-lonely-config-");
+    await files(configured, { "app.ts": emptyApp, "lonely.ts": code });
+    assert.deepEqual(
+      (await applicationOf(configured)).definitions.flatMap((node) => node.names),
+      ["Lonely"],
+    );
+  });
+}
+
+test("a declaration in a file that nothing imports, which holds only what a function of another package of the OpenKnot scope makes, is a node and is unused, with a tsconfig and without one", async (t) => {
+  const code =
+    'import { gateway } from "@openknot-ts/acme-gateway"; export const Lonely = gateway({ requirements: {} });\n';
+  for (const root of [
+    await workspace(t, "studio-declared-scope-"),
+    await temporaryWorkspace(t, "studio-declared-scope-config-"),
+  ]) {
+    const gateway = join(root, "node_modules/@openknot-ts/acme-gateway");
+    await mkdir(gateway, { recursive: true });
+    await writeFile(
+      join(gateway, "package.json"),
+      JSON.stringify({
+        name: "@openknot-ts/acme-gateway",
+        version: "1.0.0",
+        type: "module",
+        main: "index.js",
+        types: "index.d.ts",
+      }),
+    );
+    await writeFile(join(gateway, "index.js"), "export const gateway = () => 1;\n");
+    await writeFile(
+      join(gateway, "index.d.ts"),
+      `import type { Provider } from "@openknot-ts/wire";
+export declare function gateway<const R extends Record<string, never>>(options: { requirements: R }): Provider<unknown, never, "unit", R>;
+`,
+    );
+    await files(root, { "app.ts": emptyApp, "lonely.ts": code });
+    const graph = await applicationOf(root);
+    assert.deepEqual(
+      graph.definitions.flatMap((node) => node.names),
+      ["Lonely"],
+    );
+    assert.deepEqual(unusedNames(graph), ["Lonely"]);
+  }
+});
+
+test("a declaration that cannot be read through is a node, and the graph that is reached is the graph without it", async (t) => {
+  const root = await workspace(t, "studio-declared-unresolved-");
+  const app = `import { defineApplication, runApplication } from "@openknot-ts/wire";
+import { command, expose } from "@openknot-ts/flow";
+const handler = command()({ run() { return 1; } });
+runApplication(defineApplication({ inputs: [expose({ handler })] }));
+`;
+  await files(root, { "app.ts": app });
+  const before = await applicationOf(root);
+  await files(root, {
+    "orphan.ts":
+      'import { operation } from "@openknot-ts/behavior"; export const Orphan = operation()({ requirements: { missing: nowhere }, run() {} });\n',
+  });
+  const after = await applicationOf(root);
+  assert.ok(after.definitions.some((node) => node.names.includes("Orphan")));
+  assert.equal(graphProblem(after), undefined);
+  assert.deepEqual(reached(after).slice(0, before.definitions.length), reached(before));
+});
+
+test("a primitive is a node by default, by a factory, or in CommonJS, while destructured factory results appear only when reached", async (t) => {
+  const root = await workspace(t, "studio-declared-forms-");
+  const behavior = fileURLToPath(new URL("../../openknot-behavior/dist/index.js", import.meta.url));
+  await files(root, {
+    "app.ts": emptyApp,
+    "default.ts": 'import { model } from "@openknot-ts/behavior"; export default model()({});\n',
+    "made.ts":
+      'import { model } from "@openknot-ts/behavior"; const makeModel = () => model()({}); export const Made = makeModel();\n',
+    "pair.ts":
+      'import { model } from "@openknot-ts/behavior"; const makePair = () => ({ left: model()({}), right: model()({}) }); export const { left, right } = makePair();\n',
+    "legacy.cts": `import { model } from ${JSON.stringify(behavior)}; exports.Legacy = model()({});\n`,
+  });
+  const names = (await applicationOf(root)).definitions.flatMap((node) => node.names).sort();
+  assert.deepEqual(names, ["Legacy", "Made", "default"]);
+});
+
+const selectionFlows = {
+  "package.json": moduleManifest,
+  "a/flow.ts": `import { expose } from "@openknot-ts/flow";
+import { provideFlow } from "@openknot-ts/flow/wire";
+export const ep = expose({});
+export const mainFlow = provideFlow([ep]);`,
+  "b/flow.ts": `import { command, expose } from "@openknot-ts/flow";
+import { provideFlow } from "@openknot-ts/flow/wire";
+const dyn = command()({ get requirements() { return JSON.parse("{}"); }, run() {} });
+export const oep = expose({ handler: dyn });
+export const otherFlow = provideFlow([oep]);`,
+  "c/flow.ts": `import { expose } from "@openknot-ts/flow";
+import { provideFlow } from "@openknot-ts/flow/wire";
+export const tep = expose({});
+export const thirdFlow = provideFlow([tep]);`,
+};
+
+test("an exclusion that names a Flow is decided: what it excludes is unused, and nothing is unresolved", async (t) => {
+  const root = await workspace(t, "studio-exclude-decided-");
+  await files(root, {
+    ...selectionFlows,
+    "launch.ts": `import { defineApplication, runApplication } from "@openknot-ts/wire";
+import { mainFlow } from "./a/flow.ts";
+import { otherFlow } from "./b/flow.ts";
+runApplication(defineApplication({ modules: [mainFlow.exclude([otherFlow])] }));`,
+  });
+  const { graph } = await pick(root, "static:app:", "launch.ts");
+  assert.equal(graph.unresolved, undefined);
+  // The nodes of the excluded Flow ("dyn", "oep"), the default Unit of Work that only "dyn" uses, and "tep", which the package
+  // declares and no module of the launch lists. "ep" is the selected module's own, and wired.
+  assert.deepEqual(unusedNames(graph), ["oep", "dyn", "defaultUnitOfWork", "tep"]);
+  assert.deepEqual(graph.problems, [texts.analysis.runtimeBinding("b/flow.ts:3", 'JSON.parse("{}")')]);
+});
+
+test("a selection nested in an exclude list leaves the outer one decided, and a node that takes a freed id is not unresolved", async (t) => {
+  const root = await workspace(t, "studio-exclude-nested-");
+  await files(root, {
+    ...selectionFlows,
+    "launch.ts": `import { defineApplication, runApplication } from "@openknot-ts/wire";
+import { mainFlow } from "./a/flow.ts";
+import { otherFlow } from "./b/flow.ts";
+import { thirdFlow } from "./c/flow.ts";
+declare const flag: boolean;
+runApplication(defineApplication({ modules: [mainFlow.exclude([otherFlow.when(flag)]), thirdFlow] }));`,
+  });
+  const { graph } = await pick(root, "static:app:", "launch.ts");
+  assert.equal(graph.unresolved, undefined);
+  assert.ok(!unusedNames(graph).includes("tep"));
+  assert.ok(!unusedNames(graph).includes("ep"));
+});
+
+test("an includeOnly of no node is decided: the module has no roots, and its nodes are unused and not unresolved", async (t) => {
+  const root = await workspace(t, "studio-include-none-");
+  await files(root, {
+    ...selectionFlows,
+    "launch.ts": `import { defineApplication, runApplication } from "@openknot-ts/wire";
+import { mainFlow } from "./a/flow.ts";
+runApplication(defineApplication({ modules: [mainFlow.includeOnly([])] }));`,
+  });
+  const { graph } = await pick(root, "static:app:", "launch.ts");
+  assert.equal(graph.unresolved, undefined);
+  assert.ok(unusedNames(graph).includes("ep"));
+});
+
+test("an includeOnly that cannot be decided leaves the inputs and the modules around it as they are", async (t) => {
+  const root = await workspace(t, "studio-include-undecided-around-");
+  await files(root, {
+    ...selectionFlows,
+    "own.ts": `import { expose } from "@openknot-ts/flow";
+export const own = expose({});`,
+    "launch.ts": `import { defineApplication, runApplication } from "@openknot-ts/wire";
+import { mainFlow } from "./a/flow.ts";
+import { thirdFlow } from "./c/flow.ts";
+import { own } from "./own.ts";
+declare const list: readonly any[];
+runApplication(defineApplication({ inputs: [own], modules: [mainFlow.includeOnly(list), thirdFlow] }));`,
+  });
+  const { graph } = await pick(root, "static:app:", "launch.ts");
+  const names = (ids: number[] = []) => ids.map((id) => graph.definitions.find((node) => node.id === id)!.names[0]);
+  // The undecided module is undecided and wired by nothing, and the module after it is what it is.
+  assert.deepEqual(names(graph.inputs), ["own", "tep"]);
+  assert.deepEqual(names(graph.unresolved), ["ep"]);
+  assert.ok(unusedNames(graph).includes("ep"));
+  assert.ok(!unusedNames(graph).includes("tep"));
+});
+
+const wrapperApps = `import { runApplication, defineApplication } from "@openknot-ts/wire";
+import { command } from "@openknot-ts/flow";
+const one = command()({}); const two = command()({}); const three = command()({});
+const users = defineApplication({ inputs: [one] });
+const audit = defineApplication({ inputs: [two] });
+const billing = defineApplication({ inputs: [three] });
+`;
+
+/** The starts of a workspace by ID, with the first node that each wires. */
+async function startsOf(t: TestContext, source: string) {
+  const root = await workspace(t, "studio-wrapper-applications-");
+  await files(root, { "main.ts": source });
+  return new Map(
+    (await staticTargets(root))
+      .filter(({ application }) => application.id.startsWith("static:app:"))
+      .map((target) => [target.application.id, target.graph.definitions[0]?.names[0]] as const),
+  );
+}
+
+test("a launch that a wrapper makes is named by the application that each call gives it, so a call added above leaves the others as they are", async (t) => {
+  const boot = "const boot = (app: unknown) => runApplication(app);\n";
+  const before = await startsOf(t, `${wrapperApps}${boot}boot(users);\nboot(audit);\n`);
+  assert.deepEqual(
+    [...before],
+    [
+      ["static:app:main.ts:(module):users:1", "one"],
+      ["static:app:main.ts:(module):audit:1", "two"],
+    ],
+  );
+  const after = await startsOf(t, `${wrapperApps}${boot}boot(billing);\nboot(users);\nboot(audit);\n`);
+  assert.equal(after.get("static:app:main.ts:(module):audit:1"), "two");
+  assert.equal(after.get("static:app:main.ts:(module):users:1"), "one");
+  assert.equal(after.get("static:app:main.ts:(module):billing:1"), "three");
+});
+
+test("the application that a start names is the identifier written at the outermost call: two wrappers deep, whatever a wrapper does with it, and nothing for an expression or a member", async (t) => {
+  const header = `${wrapperApps}const boot = (app: unknown) => runApplication(app);\nconst start = (given: unknown) => boot(given);\n`;
+  const names = async (code: string) =>
+    [...(await startsOf(t, `${header}${code}\n`)).keys()].map((id) => id.split(":").slice(4, 5)[0]);
+  assert.deepEqual(await names("start(users);"), ["users"]);
+  assert.deepEqual(await names("function change(app: unknown) { app = audit; runApplication(app); } change(users);"), [
+    "users",
+  ]);
+  assert.deepEqual(await names("runApplication(users);"), ["users"]);
+  assert.deepEqual(
+    await names("declare const flag: boolean; const built = flag ? users : audit; runApplication(built);"),
+    ["built"],
+  );
+  assert.deepEqual(await names("boot({ app: users });"), [""]);
+  assert.deepEqual(await names("runApplication(defineApplication({}));"), [""]);
+  assert.deepEqual(await names("declare const buildApp: (flag: boolean) => unknown; runApplication(buildApp(true));"), [
+    "",
+  ]);
+  assert.deepEqual(await names("const apps = { users }; runApplication(apps.users);"), [""]);
+});
+
+test("a start names the application that it is given as written, whatever a loop or a branch of its wrapper does with it", async (t) => {
+  const names = async (code: string) =>
+    [...(await startsOf(t, `${wrapperApps}${code}\n`)).keys()].map((id) => id.split(":").slice(4, 5)[0]);
+  for (const body of [
+    "for (let step = 0; step < 2; step++) { app = audit; }",
+    "do { app = audit; } while (flag);",
+    "outer: while (flag) { app = audit; break outer; }",
+    "if (flag) { app = audit; }",
+  ]) {
+    assert.deepEqual(
+      await names(
+        `declare const flag: boolean; function again(app: unknown) { ${body} runApplication(app); } again(users);`,
+      ),
+      ["users"],
+      body,
+    );
+  }
+});
+
+/** What the containers of a file are called and identified by, in source order. */
+async function namedContainers(t: TestContext, file: string, code: string) {
+  const root = await workspace(t, "studio-unnamed-containers-");
+  await files(root, { [file]: `${wrapperApps}${code}` });
+  return (await staticTargets(root))
+    .filter(({ application }) => application.id.startsWith("static:app:"))
+    .map(({ application }) => ({ id: application.id, name: application.name, launch: application.launch?.name }));
+}
+
+test("a container is called by its application, or else by the short path of its file, with the declaration that holds its launch", async (t) => {
+  const launches = await namedContainers(
+    t,
+    "apps/services/src/index.ts",
+    `const boot = ({ app }: { app: unknown }) => runApplication(app);
+runApplication(defineApplication({ inputs: [one] }));
+boot({ app: users });
+runApplication(users);
+export default runApplication(audit);`,
+  );
+  assert.deepEqual(
+    launches.map(({ name, launch }) => [name, launch]),
+    [
+      ["a/s/src/index.ts · (module)", "a/s/src/index.ts · (module)"],
+      ["a/s/src/index.ts · (module) #2", "a/s/src/index.ts · (module) #2"],
+      ["users · (module)", "users · (module)"],
+      ["audit · default", "audit · default"],
+    ],
+  );
+});
+
+test("unnamed containers that different declarations of a file start have different names", async (t) => {
+  const launches = await namedContainers(
+    t,
+    "apps/services/src/main.ts",
+    `export const a = runApplication(defineApplication({ inputs: [one] }));
+export const b = runApplication(defineApplication({ inputs: [two] }));`,
+  );
+  assert.deepEqual(
+    launches.map(({ name }) => name),
+    ["a/s/src/main.ts · a", "a/s/src/main.ts · b"],
+  );
+  const started = await namedContainers(
+    t,
+    "apps/services/src/main.ts",
+    `const start = () => runApplication(defineApplication({ inputs: [one] }));
+const a = start();
+const b = start();`,
+  );
+  assert.deepEqual(
+    started.map(({ name }) => name),
+    ["a/s/src/main.ts · a", "a/s/src/main.ts · b"],
+  );
+});
+
+test("a number is added to the name of the twins of one declaration and one application, by their rank", async (t) => {
+  const launches = await namedContainers(
+    t,
+    "main.ts",
+    `runApplication(users);
+runApplication(audit);
+runApplication(users);`,
+  );
+  assert.deepEqual(
+    launches.map(({ name }) => name),
+    ["users · (module)", "audit · (module)", "users · (module) #2"],
+  );
+});
+
+test("a container is held by the declaration that the launch is in, whatever its name is written as, and by the module when no declaration is", async (t) => {
+  const named = async (code: string) => (await namedContainers(t, "main.ts", code)).map(({ name }) => name);
+  // A pattern of names is held by the names that it binds, in order, however it is written.
+  assert.deepEqual(await named("export const { a } = { a: runApplication(users) };"), ["users · a"]);
+  assert.deepEqual(await named("const [first] = [runApplication(users)];"), ["users · first"]);
+  assert.deepEqual(await named("const { a, b: { c }, ...d } = { a: 1, b: { c: 2 }, d: runApplication(users) };"), [
+    "users · a, c, d",
+  ]);
+  assert.deepEqual(await named("const { server: server } = { server: runApplication(users) };"), ["users · server"]);
+  assert.deepEqual(await named("const {} = runApplication(users);"), ["users · (module)"]);
+  assert.deepEqual(await named("const [] = runApplication(users);"), ["users · (module)"]);
+  assert.deepEqual(await named("export const outer = (() => { const {} = runApplication(users); })();"), [
+    "main.ts · outer",
+  ]);
+  // The declaration of the call that starts it, at the module level, holds it: a wrapper that is called holds none, and a call of one that a declaration holds is held by that declaration.
+  assert.deepEqual(
+    await named("function outer() { const inner = () => runApplication(users); return inner(); }\nouter();"),
+    ["main.ts · (module)"],
+  );
+  assert.deepEqual(
+    await named("const server = { start: () => runApplication(users) };\nconst started = server.start();"),
+    ["main.ts · started"],
+  );
+  assert.deepEqual(await named("const result = (() => runApplication(users))();"), ["main.ts · result"]);
+});
+
+test("launches inside classes are not containers and do not affect module ranks", async (t) => {
+  const launches = await namedContainers(
+    t,
+    "main.ts",
+    `
+class Host { static app = runApplication(users); start() { return runApplication(users); } }
+const Other = class { field = runApplication(users); };
+const boot = (app) => runApplication(app);
+class Server { start() { return boot(users); } static start() { return boot(users); } static { boot(users); } }
+new Server().start();
+Server.start();
+class K { static boot(app) { return runApplication(app); } boot(app) { return runApplication(app); } }
+K.boot(users);
+new K().boot(users);
+class F { static make() { return (app) => runApplication(app); } }
+F.make()(users);
+class C { static boot = (app) => runApplication(app); }
+C.boot(users);
+class R { static run(f) { return f(users); } }
+R.run(boot);
+runApplication(users);
+runApplication(users);`,
+  );
+  assert.deepEqual(
+    launches.map(({ name, id }) => [name, id]),
+    [
+      ["users · (module)", "static:app:main.ts:(module):users:1"],
+      ["users · (module) #2", "static:app:main.ts:(module):users:2"],
+    ],
+  );
+  const object = await namedContainers(
+    t,
+    "main.ts",
+    `const k = { boot(app) { return runApplication(app); } }; k.boot(users);`,
+  );
+  assert.deepEqual(
+    object.map(({ name }) => name),
+    ["users · (module)"],
+  );
+  const argument = await namedContainers(
+    t,
+    "main.ts",
+    `class R { static run(f) { return f(users); } } R.run(runApplication(users));`,
+  );
+  assert.deepEqual(
+    argument.map(({ name }) => name),
+    ["users · (module)"],
+  );
+});
+
+test("a launch that holds a pattern of names keeps its ID and its name when the pattern is written another way", async (t) => {
+  const written = (pattern: string) =>
+    namedContainers(t, "apps/services/src/main.ts", `const ${pattern} = runApplication(users);`);
+  const [compact] = await written("{server}");
+  const [spaced] = await written("{ server }");
+  const [renamed] = await written("{ server: server }");
+  assert.equal(compact!.name, "users · server");
+  assert.deepEqual(spaced, compact);
+  assert.deepEqual(renamed, compact);
+});
+
+test("a launch added above another of the same application in a file leaves the name and the ID of the other as they were", async (t) => {
+  const prod = "export const prod = runApplication(users);\n";
+  const before = await namedContainers(t, "main.ts", prod);
+  const after = await namedContainers(t, "main.ts", `export const staging = runApplication(users);\n${prod}`);
+  assert.equal(before.length, 1);
+  assert.deepEqual(
+    after.find(({ id }) => id === before[0]!.id),
+    before[0],
+  );
+  assert.deepEqual(
+    after.map(({ name }) => name),
+    ["users · staging", "users · prod"],
+  );
+});
+
+/** The starts of a workspace, each with what it wires first and the problems that its graph has about a runtime binding. */
+async function describedStarts(t: TestContext, source: string) {
+  const root = await workspace(t, "studio-captured-applications-");
+  await files(root, { "main.ts": source });
+  return (await staticTargets(root))
+    .filter(({ application }) => application.id.startsWith("static:app:"))
+    .map((target) => ({
+      first: target.graph.definitions[0]?.names[0],
+      problems: target.graph.problems.filter((problem) => problem.includes("Runtime binding")),
+    }));
+}
+
+test("a spread of an object that was written to holds what a variable held when the object was written", async (t) => {
+  const starts = await describedStarts(
+    t,
+    `${wrapperApps}let app = users;
+const base = { app };
+app = audit;
+base.extra = 1;
+const boot = ({ app }: { app: unknown }) => runApplication(app);
+boot({ ...base });
+`,
+  );
+  assert.deepEqual(starts, [{ first: "one", problems: [] }]);
+});
+
+test("an object that a branch may write to leaves the binding of its start unresolved, and its graph says so", async (t) => {
+  const starts = await describedStarts(
+    t,
+    `${wrapperApps}declare const flag: boolean;
+const config = { app: users };
+if (flag) config.app = audit;
+const boot = ({ app }: { app: unknown }) => runApplication(app);
+boot(config);
+`,
+  );
+  assert.deepEqual(starts, [
+    { first: "one", problems: ["Runtime binding cannot be resolved statically: main.ts:10 (app)"] },
+  ]);
+});
+
+test("memoized Map factories in closures and modules resolve shared and distinct guards with their tags", async (t) => {
+  const root = await workspace(t, "studio-memoized-guards-");
+  await files(root, {
+    "main.ts": `import { failure, success } from "@openknot-ts/behavior";
+import { command, expose, guard, query } from "@openknot-ts/flow";
+import { defineApplication, runApplication } from "@openknot-ts/wire";
+
+const Audience = { Coordinator: "coordinator", Volunteer: "volunteer" } as const;
+
+function defineAccess() {
+  const findAccess = query<string, boolean>()({ run: async () => success(true) });
+  function requiresPermission(permission: string) {
+    return guard({
+      tag: \`access.requires.\${permission}\`,
+      requirements: { findAccess },
+      run: async () => success(),
+    });
+  }
+  const guards = new Map<string, ReturnType<typeof requiresPermission>>();
+  function requires(permission: string) {
+    const known = guards.get(permission) ?? requiresPermission(permission);
+    guards.set(permission, known);
+    return known;
+  }
+  return { requires, findAccess };
+}
+
+const access = defineAccess();
+const streamGuards = new Map<string, ReturnType<typeof guard>>();
+function streamGuard(permission: string, only: string | null) {
+  const key = \`\${permission}/\${only ?? "any"}\`;
+  const known = streamGuards.get(key);
+  if (known !== undefined) {
+    return known;
+  }
+  const made = guard({
+    tag: \`stream.\${key}\`,
+    run: async () => failure(new Error("denied")),
+  });
+  streamGuards.set(key, made);
+  return made;
+}
+
+const runCmd = command<void, void>()({ run: async () => success(undefined) });
+export const activate = expose({ guards: { access: access.requires("update:dept") }, handler: runCmd });
+export const deactivate = expose({ guards: { access: access.requires("update:dept") }, handler: runCmd });
+export const create = expose({ guards: { access: access.requires("create:dept") }, handler: runCmd });
+export const watchA = expose({ guards: { access: streamGuard("watch:act", Audience.Coordinator) }, handler: runCmd });
+export const watchB = expose({ guards: { access: streamGuard("watch:act", Audience.Coordinator) }, handler: runCmd });
+export const watchAny = expose({ guards: { access: streamGuard("watch:act", null) }, handler: runCmd });
+runApplication(defineApplication({ inputs: [activate, deactivate, create, watchA, watchB, watchAny] }));
+`,
+  });
+  const result = (await applicationGraph(root)).structuredContent;
+  assert.ok("descriptionGraph" in result);
+  const graph = result.descriptionGraph as Graph;
+  assert.deepEqual(graph.problems, []);
+  const guards = graph.definitions.filter((d) => d.kind === "guard");
+  assert.deepEqual(guards.map((g) => g.names).sort(), [
+    ["access.requires.create:dept"],
+    ["access.requires.update:dept"],
+    ["stream.watch:act/any"],
+    ["stream.watch:act/coordinator"],
+  ]);
+  const guardIdOf = (exposeName: string) =>
+    graph.definitions
+      .find((d) => d.kind === "expose" && d.names.includes(exposeName))!
+      .sections!.find((s) => s.name === "guards")!.entries[0]!.id;
+  // Same key shares the same guard node; different keys create distinct guard nodes.
+  assert.equal(guardIdOf("activate"), guardIdOf("deactivate"));
+  assert.notEqual(guardIdOf("activate"), guardIdOf("create"));
+  assert.equal(guardIdOf("watchA"), guardIdOf("watchB"));
+  assert.notEqual(guardIdOf("watchA"), guardIdOf("watchAny"));
+});
+
+test("what a factory returns is told apart by what its call is bound to, or by the call", async (t) => {
+  const root = await workspace(t, "studio-made-");
+  await files(root, {
+    "main.ts": `import { success } from "@openknot-ts/behavior";
+import { command, expose, guard, query, reader } from "@openknot-ts/flow";
+import { defineApplication, runApplication } from "@openknot-ts/wire";
+declare const strict: { level: number };
+const byId = (permission: string, options?: unknown) => query()({ run: async () => success([permission, options]) });
+const cache = new Map<string, ReturnType<typeof guard>>();
+function requires(permission: string) {
+  const known = cache.get(permission);
+  if (known !== undefined) return known;
+  const made = guard({ run: async () => success() });
+  cache.set(permission, made);
+  return made;
+}
+const wrapped = (permission: string) => requires(\`wrapped:\${permission}\`);
+const tagged = (tag: string) => guard({ tag, run: async () => success() });
+const admin = requires("admin");
+const ports = (() => { const inner = query()({ run: async () => success() }); return { inner }; })();
+export const a = expose({ guards: { access: requires("read") }, handler: byId("a", strict) });
+export const b = expose({ guards: { access: admin }, handler: byId("b", { level: 1 }) });
+export const c = expose({ guards: { access: tagged("policy") }, handler: ports.inner });
+export const d = expose({ guards: { access: wrapped("read") }, handler: byId("d") });
+runApplication(defineApplication({ inputs: [a, b, c, d] }));
+`,
+  });
+  const graph = await applicationOf(root, "main.ts");
+  assert.deepEqual(graph.problems, []);
+  const shown = (kind: string) =>
+    graph.definitions
+      .filter((node) => node.kind === kind)
+      .map(shownName)
+      .sort();
+  assert.deepEqual(shown("guard"), ["admin", "policy", 'requires("read")', 'wrapped("read")']);
+  // A constant of a factory that is no more than a part of what it returns keeps its name.
+  assert.deepEqual(shown("query"), ['byId("a", strict)', 'byId("b", …)', 'byId("d")', "inner"]);
+});
+
+for (const [given, shared] of [
+  ["first", true],
+  ["second", false],
+] as const) {
+  test(`a memoized guard that two files ask for is ${shared ? "one when both give the same" : "unresolved when they differ in what is not its key"}`, async (t) => {
+    const root = await workspace(t, "studio-cache-files-");
+    await files(root, {
+      "policy.ts": `import { guard } from "@openknot-ts/flow";
+const cache = new Map<string, ReturnType<typeof guard>>();
+export function policy(key: string, tag: string) {
+  const result = cache.get(key) ?? guard({ tag, run: async () => true });
+  cache.set(key, result);
+  return result;
+}`,
+      "one.ts": `import { policy } from "./policy.ts";\nexport const one = policy("read", "first");`,
+      "two.ts": `import { policy } from "./policy.ts";\nexport const two = policy("read", "${given}");`,
+      "main.ts":
+        exposureFixture +
+        `import { one } from "./one.ts";
+import { two } from "./two.ts";
+const endpoint = expose({ handler, guards: { one, two } });
+runApplication(defineApplication({ inputs: [endpoint] }));`,
+    });
+    const graph = await applicationOf(root, "main.ts");
+    const ids = graph.definitions
+      .find(({ kind }) => kind === "expose")!
+      .sections!.find(({ name }) => name === "guards")!
+      .entries.map(({ id }) => id);
+    if (shared) {
+      assert.deepEqual(graph.problems, []);
+      assert.equal(ids[0], ids[1]);
+    } else {
+      // Which file runs first is not known, so what one of the calls gets is not either.
+      assert.ok(graph.problems.some((problem) => problem.includes('policy("read"')));
+      assert.equal(ids.filter((id) => id === undefined).length, 1);
+    }
+  });
+}
+
+test("memoized Map factory with a non-static key stays unresolved instead of guessing", async (t) => {
+  const root = await workspace(t, "studio-memoized-dynamic-");
+  await files(root, {
+    "main.ts": `import { success } from "@openknot-ts/behavior";
+import { command, expose, guard } from "@openknot-ts/flow";
+import { defineApplication, runApplication } from "@openknot-ts/wire";
+declare const dynamicPerm: string;
+const cache = new Map<string, ReturnType<typeof guard>>();
+function requires(permission: string) {
+  const known = cache.get(permission) ?? guard({ run: async () => success() });
+  cache.set(permission, known);
+  return known;
+}
+const runCmd = command<void, void>()({ run: async () => success(undefined) });
+export const endpoint = expose({ guards: { access: requires(dynamicPerm) }, handler: runCmd });
+runApplication(defineApplication({ inputs: [endpoint] }));
+`,
+  });
+  const result = (await applicationGraph(root)).structuredContent;
+  assert.ok("descriptionGraph" in result);
+  const graph = result.descriptionGraph as Graph;
+  assert.equal(graph.definitions.filter((d) => d.kind === "guard").length, 0);
+  assert.ok(graph.problems.some((p) => p.includes("requires(dynamicPerm)")));
+});
+
+test("destructured and property-accessed .members on compose() factories resolve their member ports", async (t) => {
+  const root = await workspace(t, "studio-compose-members-");
+  await files(root, {
+    "main.ts": `import { reader, success } from "@openknot-ts/behavior";
+import { command, expose, query } from "@openknot-ts/flow";
+import { defineApplication, runApplication } from "@openknot-ts/wire";
+
+function createPorts() {
+  const findOne = reader<(id: string) => Promise<string>>()();
+  const findMany = reader<(ids: string[]) => Promise<string[]>>()();
+  return { readers: reader.compose({ findOne, findMany }) };
+}
+
+function createFlow() {
+  const ports = createPorts();
+  const { findOne } = ports.readers.members;
+  const load = query<string, string>()({
+    requirements: { findOne, findMany: ports.readers.members.findMany },
+    run: async (id) => success(id),
+  });
+  return { load };
+}
+
+const flow = createFlow();
+const run = command<string, string>()({ requirements: { load: flow.load }, run: async (id) => success(id) });
+export const api = expose({ handler: run });
+runApplication(defineApplication({ inputs: [api] }));
+`,
+  });
+  const result = (await applicationGraph(root)).structuredContent;
+  assert.ok("descriptionGraph" in result);
+  const graph = result.descriptionGraph as Graph;
+  assert.deepEqual(graph.problems, []);
+  const load = graph.definitions.find((d) => d.kind === "query" && d.names.includes("load"))!;
+  const reqNames = load
+    .sections!.find((s) => s.name === "requirements")!
+    .entries.map((e) => [e.name, e.id !== undefined]);
+  assert.deepEqual(reqNames, [
+    ["findOne", true],
+    ["findMany", true],
+  ]);
+});
+
+test("Flow namespaces expose runtime definitions without reporting exported interfaces or types as missing ports", async (t) => {
+  const root = await workspace(t, "studio-flow-types-");
+  await files(root, {
+    "ports.ts": `import { publisher } from "@openknot-ts/flow";
+export interface Message { readonly text: string }
+export type Batch = readonly Message[];
+export const messages = publisher<Message>();`,
+    "main.ts": `import { provideFlow } from "@openknot-ts/flow/wire";
+import * as ports from "./ports.ts";
+export const flow = provideFlow([ports]);`,
+  });
+  const { graph } = (await staticTargets(root))[0]!;
+  assert.deepEqual(graph.problems, []);
+  assert.deepEqual(
+    graph.definitions.map(({ kind, names }) => [kind, names]),
+    [["publisher", ["messages"]]],
+  );
+});
+
+test("a guard factory reading and writing different keys cannot establish a shared guard", async (t) => {
+  const root = await workspace(t, "studio-unmatched-cache-");
+  await files(root, {
+    "main.ts":
+      exposureFixture +
+      `import { guard } from "@openknot-ts/flow";
+const cache = new Map<string, ReturnType<typeof guard>>();
+function requires(permission: string) {
+  const known = cache.get(permission) ?? guard({ tag: permission, run: async () => true });
+  cache.set("last", known);
+  return known;
+}
+const endpoint = expose({ guards: { access: requires("read") }, handler });
+runApplication(defineApplication({ inputs: [endpoint] }));`,
+  });
+  const graph = await applicationOf(root, "main.ts");
+  assert.ok(graph.problems.some((problem) => problem.includes('requires("read")')));
+  assert.ok(!graph.definitions.some(({ kind }) => kind === "guard"));
+});
+
+test("memoized guards follow initialization order and delete only the matching key", async (t) => {
+  const root = await workspace(t, "studio-cache-order-");
+  await files(root, {
+    "main.ts":
+      exposureFixture +
+      `import { guard } from "@openknot-ts/flow";
+const cache = new Map<string, ReturnType<typeof guard>>();
+function policy(key: string, tag: string) {
+  const result = cache.get(key) ?? guard({ tag, run: async () => true });
+  cache.set(key, result);
+  return result;
+}
+const initial = policy;
+initial("read", "original");
+const other = policy("write", "other");
+const second = policy("read", "duplicate");
+cache.delete("read");
+const third = policy("read", "replacement");
+const fourth = policy("write", "wrong");
+const endpoint = expose({handler, guards: {fourth, third, second, other}});
+runApplication(defineApplication({ inputs: [endpoint] }));`,
+  });
+  const graph = await applicationOf(root, "main.ts");
+  assert.deepEqual(graph.problems, []);
+  assert.deepEqual(
+    graph.definitions
+      .filter((n) => n.kind === "guard")
+      .map((n) => n.names[0])
+      .sort(),
+    ["original", "other", "replacement"],
+  );
+});
+
+test("an exposure forwarding a reader uses the default query unit of work", async (t) => {
+  const root = await workspace(t, "studio-reader-scope-");
+  await files(root, {
+    "main.ts":
+      exposureFixture +
+      `import { reader } from "@openknot-ts/behavior";
+const load = reader<() => Promise<string>>();
+const endpoint = expose({handler:load});
+runApplication(defineApplication({inputs:[endpoint]}));`,
+  });
+  const graph = await applicationOf(root, "main.ts");
+  const input = graph.definitions.find((n) => n.kind === "expose")!;
+  const unit = graph.definitions.find((n) => n.kind === "unit-of-work");
+  assert.ok(unit);
+  assert.equal(input.sections?.find((s) => s.name === "unitOfWork")?.entries[0]?.id, unit.id);
+});
+
+for (const mutation of [
+  "if (flag) cache.clear();",
+  "cache.delete(dynamicKey);",
+  "const alias = cache; alias.clear();",
+  "if (flag) policy('read', 'earlier');",
+  "flag && policy('read', 'earlier');",
+  "flag ? policy('read', 'earlier') : undefined;",
+  "const initial = policy; if (flag) initial('read', 'earlier');",
+]) {
+  test(`a memoized guard stays unresolved when the cache history is unknown: ${mutation}`, async (t) => {
+    const root = await workspace(t, "studio-unknown-cache-");
+    await files(root, {
+      "main.ts":
+        exposureFixture +
+        `import { guard } from "@openknot-ts/flow";
+declare const flag: boolean, dynamicKey: string;
+const cache = new Map<string, ReturnType<typeof guard>>();
+function policy(key: string, tag: string) {
+  const result = cache.get(key) ?? guard({ tag, run: async () => true });
+  cache.set(key, result);
+  return result;
+}
+${mutation}
+const endpoint = expose({handler, guards: {access: policy("read","latest")}});
+runApplication(defineApplication({inputs:[endpoint]}));`,
+    });
+    const graph = await applicationOf(root, "main.ts");
+    assert.ok(graph.problems.some((problem) => problem.includes('policy("read","latest")')));
+    assert.ok(!graph.definitions.some((n) => n.kind === "guard"));
+  });
+}

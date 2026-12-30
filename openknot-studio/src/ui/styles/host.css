@@ -1,23 +1,3 @@
-/* Studio host additions: the target picker, Refresh and the notice line sit with the Blueprint's own controls. */
-#application {
-  font: inherit;
-  font-size: 12px;
-  color: var(--text);
-  background: var(--bar);
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  height: 34px;
-  padding: 0 8px;
-  max-width: 220px;
-  cursor: pointer;
-}
-#application:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-#application:focus-visible {
-  outline: 1px solid var(--accent);
-}
 .notice {
   margin: 8px 0 0;
   max-width: 340px;
@@ -26,20 +6,64 @@
   color: var(--muted);
 }
 .notice.error {
-  color: var(--review-change);
+  color: var(--error);
 }
 .notice[hidden] {
   display: none;
 }
-@media (max-width: 1050px) {
-  #application {
-    max-width: 146px;
-  }
+
+.violations {
+  width: max-content;
+  max-width: min(320px, 42cqw);
+  max-height: 160px;
+  display: flex;
+  flex-direction: column;
+  color: var(--text);
+  background: var(--bar);
+  border: 1px solid var(--error-line);
+  border-radius: 6px;
+  font-size: 12px;
 }
-@media (max-width: 700px) {
-  #application {
-    max-width: 107px;
-    font-size: 10px;
-    padding: 0 4px;
-  }
+.violations[hidden] {
+  display: none;
+}
+.violations-title {
+  margin: 0;
+  padding: 7px 9px;
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--error);
+}
+.violations-list {
+  padding: 0 4px 4px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.violations-list h3 {
+  margin: 0;
+  padding: 3px 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.violations-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.violation {
+  display: block;
+  width: 100%;
+  padding: 4px 5px;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.violation:hover,
+.violation:focus-visible {
+  background: var(--hover);
 }

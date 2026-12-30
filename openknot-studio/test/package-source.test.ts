@@ -1,5 +1,5 @@
-import { applicationGraph } from "../src/application-graph.ts";
 import { blueprintDiff } from "../src/blueprint-diff.ts";
+import { flowGraph, applicationGraph } from "./fixtures/containers.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -199,14 +199,11 @@ for (const [kind, declarationMap] of [
     await writeFile(source, 'import { unit } from "@openknot-ts/wire";\nexport default unit({ factory: () => 1 });\n');
     await writeFile(
       join(app, "main.ts"),
-      'import { defineApplication, runApplication } from "@openknot-ts/wire";\nimport part from "studio-default";\nrunApplication(defineApplication({ modules: [part] }));\n',
+      'import { defineApplication, runApplication } from "@openknot-ts/wire";\nimport { expose } from "@openknot-ts/flow";\nimport part from "studio-default";\nconst entry = expose({});\nrunApplication(defineApplication({ inputs: [entry], modules: [part] }));\n',
     );
     await run(process.execPath, [tsc, "-p", join(lib, "tsconfig.json")]);
-    const definitions = (
-      (await applicationGraph(app)).structuredContent as {
-        descriptionGraph?: { definitions: { kind: string; location?: { file: string; line: number } }[] };
-      }
-    ).descriptionGraph?.definitions;
+    // The launch uses the Flow of its package, and the default export is a node of its container.
+    const definitions = (await flowGraph(app)).containers[0]?.graph.definitions;
     const unit = definitions?.find(({ kind }) => kind === "unit");
     assert.equal(unit?.location?.file, source);
     assert.equal(unit.location.line, 2);

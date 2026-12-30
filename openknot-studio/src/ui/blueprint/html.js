@@ -20,9 +20,3 @@ const icons = {
 export const svg = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[name] || icons.cube}</svg>`;
 
 export const arrow = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
-
-export const openIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4h7v7m0-7-7 7M20 14v6H4V4h6"/></svg>';
-
-export const leafIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/></svg>';
-
-export const selectedIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>';

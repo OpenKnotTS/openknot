@@ -1,6 +1,6 @@
-import { applicationGraph } from "../src/application-graph.ts";
 import type { Graph, GraphNode } from "../src/graph.ts";
 import { blueprintData } from "../src/ui/blueprint-data.ts";
+import { applicationGraph } from "./fixtures/containers.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -230,7 +230,7 @@ runApplication(defineApplication({ inputs: [finding] }));
     [raised?.type, raised?.expected, raised?.id, raised?.source?.file, raised?.source?.line],
     ["NotFound", true, node("notFound").id, join(root, "main.ts"), 4],
   );
-  // The Behavior view has one card of the error, which the node is: none of its own is made for the type.
+  // The Behavior view has one knot of the error, which the node is: none of its own is made for the type.
   const data = blueprintData(graph, { kind: "flow", name: "flow", file: "main.ts", line: 1 });
   assert.deepEqual(
     data.graphLayouts["behavior:error"]?.roots.map(({ id }) => id),
@@ -435,7 +435,7 @@ export function failInterfaceA() {
 });
 
 test("only what the result of run can fail with is raised, whatever the body gives to failure()", async (t) => {
-  const { node } = await graphOf(t, {
+  const { graph, node } = await graphOf(t, {
     "a.ts": `${header}
 export const other = error("Other", ${describing("other")}, { expected: true });
 export const first = error("First", ${describing("first")});
@@ -464,6 +464,16 @@ runApplication(defineApplication({ inputs: [recovered, mapped] }));
     node("mapped").raises?.map(({ type }) => type),
     ["Second"],
   );
+
+  // The errors that the knot of an operation shows are those of its outcome, which its return type declares: what its run gives to
+  // failure() and recovers from or maps is not shown, though the run has it.
+  const data = blueprintData(graph, { kind: "flow", name: "flow", file: "main.ts", line: 1 });
+  const errorsOf = (name: string) => {
+    const operation = data.graphLayouts["behavior:operation"]!.roots.find(({ id }) => data.N[id]!.name === name);
+    return operation!.children.filter(({ section }) => section === "raises").map(({ id }) => data.N[id]!.name);
+  };
+  assert.deepEqual(errorsOf("recovered"), []);
+  assert.deepEqual(errorsOf("mapped"), ["second"]);
 });
 
 test("a result that fails with a wide error type takes what the body fails with, which it is assignable to", async (t) => {

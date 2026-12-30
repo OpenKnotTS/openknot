@@ -3,7 +3,7 @@
   "version": "0.0.10-preview",
   "private": true,
   "type": "module",
-  "description": "Dev-only OpenKnot Studio: an MCP server whose card sends architecture notes to the chat that hosts it.",
+  "description": "Dev-only OpenKnot Studio for reviewing and planning changes on the architecture graph.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -17,11 +17,13 @@
   "scripts": {
     "build": "node scripts/build.ts",
     "check": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test --test-concurrency=2 --test-timeout=120000 test/*.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "catalog:",
     "@modelcontextprotocol/sdk": "catalog:",
+    "micromark": "^4.0.3",
+    "micromark-extension-gfm": "^3.0.0",
     "oxc-parser": "catalog:",
     "typescript": "catalog:",
     "zod": "catalog:"

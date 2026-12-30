@@ -1,6 +1,9 @@
 import type { ChangedPath, Inspection, Span } from "./blueprint-diff.ts";
 import { explicitModuleFormat, runtimeResolver, staticImportMode } from "./commonjs-snapshot.ts";
+import type { Binding, Graph } from "./graph.ts";
+import { internalDeclarationIdentity, placesOf } from "./identity.ts";
 import type { SourceInspection } from "./static-graph.ts";
+import { qualifiedDeclaration, singleVariableStatement } from "./syntax.ts";
 import { texts } from "./texts/index.ts";
 import { realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
@@ -117,15 +120,15 @@ export function patchRuns(patch: string, files: ChangedPath[]) {
   return { runs, bare, pairs };
 }
 
-/** What holds a character of a node: a node of a card, a node that a card links to, or any other node. */
-export type Holder = { key: string; standing: "card" | "wired" | "other"; span: Span };
+/** What holds a character of a node: a node of a knot, a node that a knot links to, or any other node. */
+export type Holder = { key: string; standing: "knot" | "wired" | "other"; span: Span };
 
 /** What the coverage of changed characters is asked from. */
 export type Coverage = {
   /** The innermost nodes whose declaration has the character at an offset of a file, and what holds it. */
   holders(side: Side, path: string, offset: number): Holder[];
-  /** Where the nodes of the cards are on a side. */
-  cards(side: Side): Span[];
+  /** Where the nodes of the knots are on a side. */
+  knots(side: Side): Span[];
   inspection(side: Side): Inspection;
 };
 
@@ -281,19 +284,31 @@ function difference(a: string[], b: string[]) {
   return { removed: slide(removed, a), inserted: slide(inserted, b) };
 }
 
+/** How far a diagonal got when it is outside the sequences: less than any place in them, and still less by a step. */
+const outside = -(2 ** 30);
+
+// On diagonal k at step d there have been (d - k) / 2 insertions and (d + k) / 2 removals.
+const firstDiagonal = (d: number, maxInsertions: number) => Math.max(-d, d - 2 * maxInsertions);
+const lastDiagonal = (d: number, maxRemovals: number) => Math.min(d, 2 * maxRemovals - d);
+
 /**
  * What step `d` of the way does to how far each diagonal got (`reach` has the diagonals around its middle); whether it
- * got to the end.
+ * got to the end. A diagonal that the way leaves the sequences on is `outside`: every place that `reach` has is in them.
  */
 function step(x: Int32Array, y: Int32Array, reach: Int32Array, d: number) {
   const middle = (reach.length - 2) >> 1;
   const n = x.length;
   const m = y.length;
-  for (let k = -d; k <= d; k += 2) {
+  const last = lastDiagonal(d, n);
+  for (let k = firstDiagonal(d, m); k <= last; k += 2) {
     const lower = reach[middle + k - 1]!;
     const upper = reach[middle + k + 1]!;
     let i = k === -d || (k !== d && lower < upper) ? upper : lower + 1;
     let j = i - k;
+    if (i < 0 || i > n || j < 0 || j > m) {
+      reach[middle + k] = outside;
+      continue;
+    }
     while (i < n && j < m && x[i] === y[j]) {
       i++;
       j++;
@@ -305,143 +320,15 @@ function step(x: Int32Array, y: Int32Array, reach: Int32Array, d: number) {
   }
   return false;
 }
-/**
- * The way that Myers' finds, found from the table of the distances (the number of elements that take two sequences
- * to be one another) instead of by its steps. How far a step of Myers' got on a diagonal is the furthest place of the
- * diagonal that is within the steps, with what is past the ends of the sequences as extra elements that equal nothing;
- * going back from the end by those, as Myers' does, is the way that it goes.
- *
- * The table is as large as the product of the two lengths, and is not kept. Its rows run along the longer sequence,
- * one in each `stride` is kept, and so are the last row and the last column, which is all that what is past the ends
- * needs. The way back reads the table on a diagonal, and next to it, and moves one diagonal at a time: a band of
- * `stride` diagonals to each side of it, for the rows that the diagonal is in, is made again from the row kept before
- * it, and is made again where the way back leaves it. The memory is that of the band and of the rows kept, and the time is
- * the product, and what the band is made again by.
- */
-function viaTable(x: Int32Array, y: Int32Array, from: number) {
-  const swapped = x.length < y.length;
-  const long = swapped ? y : x;
-  const short = swapped ? x : y;
-  const rows = long.length;
-  const columns = short.length;
-  const stride = Math.ceil(Math.sqrt(rows)) + 2;
-  /** The row `row` of the table, made from the row before it, which is `before`. */
-  const advance = (before: Int32Array, row: Int32Array, at: number) => {
-    row[0] = at;
-    for (let q = 1; q <= columns; q++) {
-      row[q] = long[at - 1] === short[q - 1] ? before[q - 1]! : 1 + Math.min(before[q]!, row[q - 1]!);
-    }
-  };
-  const kept: Int32Array[] = [];
-  const lastColumn = new Int32Array(rows + 1);
-  let current = Int32Array.from({ length: columns + 1 }, (_, q) => q);
-  let other = new Int32Array(columns + 1);
-  kept.push(current.slice());
-  lastColumn[0] = columns;
-  for (let at = 1; at <= rows; at++) {
-    advance(current, other, at);
-    [current, other] = [other, current];
-    if (at % stride === 0) {
-      kept.push(current.slice());
-    }
-    lastColumn[at] = current[columns]!;
-  }
-  const lastRow = current;
 
-  // The band: the rows `[first, end)` of the table, and for each the cells of the diagonals `[low, high]`.
-  let first = 0;
-  let end = 0;
-  let low = 1;
-  let high = 0;
-  let cells = new Int32Array(0);
-  const make = (diagonal: number) => {
-    low = diagonal - stride;
-    high = diagonal + stride;
-    first = Math.max(0, Math.max(0, diagonal) - stride);
-    end = Math.min(rows + 1, Math.min(rows, diagonal + columns) + stride + 1);
-    cells = new Int32Array((end - first) * (high - low + 1));
-    let at = Math.floor(first / stride) * stride;
-    let row = kept[at / stride]!.slice();
-    let next = new Int32Array(columns + 1);
-    for (;;) {
-      if (at >= first) {
-        for (let each = low; each <= high; each++) {
-          const q = at - each;
-          if (q >= 0 && q <= columns) {
-            cells[(at - first) * (high - low + 1) + each - low] = row[q]!;
-          }
-        }
-      }
-      if (at + 1 >= end) {
-        break;
-      }
-      advance(row, next, ++at);
-      [row, next] = [next, row];
-    }
-  };
-  /** Have the band made for a diagonal, where it is not. */
-  const near = (diagonal: number) => {
-    const top = Math.max(0, diagonal);
-    const bottom = Math.min(rows, diagonal + columns);
-    if (top <= bottom && !(diagonal >= low && diagonal <= high && top >= first && bottom < end)) {
-      make(diagonal);
-    }
-  };
-  /** The distance at a place of the table, which has the extra elements past its ends. */
-  const distance = (i: number, j: number) => {
-    const [p, q] = swapped ? [j, i] : [i, j];
-    if (p > rows || q > columns) {
-      return p > rows
-        ? q > columns
-          ? lastRow[columns]! + (p - rows) + (q - columns)
-          : lastRow[q]! + (p - rows)
-        : lastColumn[p]! + (q - columns);
-    }
-    return cells[(p - first) * (high - low + 1) + (p - q) - low]!;
-  };
-  const n = x.length;
-  const m = y.length;
-  /** How far along the first sequence the furthest place of a diagonal that is within `d` steps is. */
-  const reach = (d: number, k: number) => {
-    near(swapped ? -k : k);
-    let lower = Math.max(0, k);
-    let upper = n + m + d + Math.abs(k);
-    while (lower < upper) {
-      const middle = (lower + upper + 1) >> 1;
-      if (distance(middle, middle - k) <= d) {
-        lower = middle;
-      } else {
-        upper = middle - 1;
-      }
-    }
-    return lower;
-  };
-  const removed: number[] = [];
-  const inserted: number[] = [];
-  let i = n;
-  let j = m;
-  for (let d = lastRow[columns]!; d > 0; d--) {
-    const k = i - j;
-    const down = k === -d || (k !== d && reach(d - 1, k - 1) < reach(d - 1, k + 1));
-    const previous = down ? k + 1 : k - 1;
-    i = reach(d - 1, previous);
-    j = i - previous;
-    if (down) {
-      inserted.push(from + j);
-    } else {
-      removed.push(from + i);
-    }
-  }
-  return { removed, inserted };
-}
+/** How many steps of a way are kept of how far each diagonal got: the steps between are done again where the way back needs them. */
+const stride = 256;
 
 /**
  * The positions of what two sequences do not share: what is taken out of the first and what is put into the second,
- * by the shortest way from one to the other (Myers), after the part that they begin and end with together. The way back
- * from the end needs how far each step got, which is too much to keep for a long way: it is kept every `stride` steps,
- * and the steps between are done again where the way back needs them.
+ * by the shortest way from one to the other (Myers; bounded, see `maxCost`), after the part that they begin and end with
+ * together.
  */
-const stride = 256;
 export function shortest(a: string[], b: string[]) {
   let from = 0;
   while (from < a.length && from < b.length && a[from] === b[from]) {
@@ -470,24 +357,50 @@ export function shortest(a: string[], b: string[]) {
   const number = (element: string) => numbers.get(element) ?? (numbers.set(element, numbers.size), numbers.size - 1);
   const x = Int32Array.from(a.slice(from, toA), number);
   const y = Int32Array.from(b.slice(from, toB), number);
-  // A way that is long because one is much longer than the other is found from the table of the distances, whose time
-  // is about the product of the two (and what the band is made again by); Myers' way costs about the square of the
-  // difference at the least.
-  const longer = Math.max(x.length, y.length);
-  const shorter = Math.min(x.length, y.length);
-  if (
-    longer * shorter + (longer + shorter) * (3 * shorter + shorter ** 2 / Math.sqrt(longer)) <
-    (longer - shorter) ** 2
-  ) {
-    return viaTable(x, y, from);
+  // Myers' costs about the product of the length and the distance, which is the square of the length when what is not shared
+  // is most of it. As GNU diff and Git do, the search is bounded: when a way of `maxCost` steps has not got to the end, the
+  // way that got the furthest is taken, and the rest is found from where it got to. The way is then not always the shortest,
+  // and is still a way from one sequence to the other: what is not in it is shared.
+  let atX = 0;
+  let atY = 0;
+  for (let rest = true; rest;) {
+    const stopped = myers(x.subarray(atX), y.subarray(atY), from + atX, from + atY, removed, inserted);
+    rest = stopped !== undefined;
+    atX += stopped?.i ?? 0;
+    atY += stopped?.j ?? 0;
   }
-  const max = x.length + y.length;
-  const at = (k: number) => k + max;
+  return { removed, inserted };
+}
+
+/**
+ * The most steps that a way is searched for before the furthest of the ways is taken. Of the order of what a person changes
+ * in one place, and well above the differences of two versions of a unit; the time of a way is about its square.
+ */
+const maxCost = 1024;
+
+/**
+ * Myers' way from the start of two sequences, which are numbers, to the end of them or, when it is more than `maxCost` steps
+ * long, to the furthest place that a way of that many steps got to. The positions of what the way takes out of the first and
+ * puts into the second are told, from `atX` and `atY`, which are where the sequences are in those that they are of. What is told
+ * is where the way stopped, and nothing when it got to the end. The way back from the end needs how far each step got, which is
+ * too much to keep for a long way: it is kept every `stride` steps.
+ */
+function myers(
+  x: Int32Array,
+  y: Int32Array,
+  atX: number,
+  atY: number,
+  removed: number[],
+  inserted: number[],
+): { i: number; j: number } | undefined {
+  const bound = Math.min(x.length + y.length, maxCost);
+  const at = (k: number) => k + bound;
   /** What step `d` does to how far each diagonal got; whether it got to the end. */
-  const reach = new Int32Array(2 * max + 2);
+  const reach = new Int32Array(2 * bound + 2);
   // What `reach` is before step `d`, for the diagonals that `d - 1` differences reach, every `stride` steps.
   const kept: Int32Array[] = [];
   let found = 0;
+  let stopped: { i: number; j: number } | undefined;
   for (let d = 0; ; d++) {
     if (d % stride === 0) {
       kept.push(reach.slice(at(-d), at(d) + 1));
@@ -496,9 +409,23 @@ export function shortest(a: string[], b: string[]) {
       found = d;
       break;
     }
+    if (d === bound) {
+      // The furthest place that this many steps got to.
+      let furthest = -1;
+      const last = lastDiagonal(d, x.length);
+      for (let k = firstDiagonal(d, y.length); k <= last; k += 2) {
+        const i = reach[at(k)]!;
+        if (i >= 0 && i + i - k > furthest) {
+          furthest = i + i - k;
+          stopped = { i, j: i - k };
+        }
+      }
+      found = d;
+      break;
+    }
   }
-  let i = x.length;
-  let j = y.length;
+  let i = stopped?.i ?? x.length;
+  let j = stopped?.j ?? y.length;
   for (let segment = Math.floor(found / stride); segment >= 0; segment--) {
     const first = segment * stride;
     const last = Math.min(found, first + stride - 1);
@@ -506,7 +433,7 @@ export function shortest(a: string[], b: string[]) {
     reach.set(kept[segment]!, at(-first));
     const trace: Int32Array[] = [];
     for (let d = first; d <= last; d++) {
-      trace.push(reach.slice(at(-d), at(d) + 1));
+      trace.push(reach.slice(at(firstDiagonal(d - 1, y.length)), at(lastDiagonal(d - 1, x.length)) + 1));
       if (d < last) {
         step(x, y, reach, d);
       }
@@ -514,19 +441,20 @@ export function shortest(a: string[], b: string[]) {
     for (let d = last; d >= Math.max(first, 1); d--) {
       const before = trace[d - first]!;
       const k = i - j;
-      const down = k === -d || (k !== d && before[k - 1 + d]! < before[k + 1 + d]!);
+      const firstK = firstDiagonal(d - 1, y.length);
+      const down = k === -d || (k !== d && before[k - 1 - firstK]! < before[k + 1 - firstK]!);
       const previous = down ? k + 1 : k - 1;
-      i = before[previous + d]!;
+      i = before[previous - firstK]!;
       j = i - previous;
       // One step: along the second sequence puts an element in, along the first takes one out.
       if (down) {
-        inserted.push(from + j);
+        inserted.push(atY + j);
       } else {
-        removed.push(from + i);
+        removed.push(atX + i);
       }
     }
   }
-  return { removed, inserted };
+  return stopped;
 }
 
 /**
@@ -581,6 +509,22 @@ function lowerBound(sorted: number[], value: number) {
 /** The line, counted from 1, that an offset is on, by the offsets at which the lines of a text start. */
 const lineAt = (starts: number[], offset: number) => lowerBound(starts, offset + 1);
 
+function compareTokens(base: SourceFile | undefined, preview: SourceFile | undefined) {
+  const written = !!base && !!preview && treeKey(base) === treeKey(preview);
+  const kept = (source: SourceFile | undefined) =>
+    source ? tokens(source).filter(({ kind }) => !(written && spacing.has(kind))) : [];
+  const before = kept(base);
+  const after = kept(preview);
+  return {
+    before,
+    after,
+    ...difference(
+      before.map(({ key }) => key),
+      after.map(({ key }) => key),
+    ),
+  };
+}
+
 /**
  * The characters that a patch changes, a space and a line break included. What changes is found in the two sides of a
  * file as the scanner reads them: a token that is taken out or put in, or that is the same text of another kind (a
@@ -601,15 +545,7 @@ export function changedCharacters(
   for (const pair of patch.pairs) {
     const base = open("base", pair.base);
     const preview = open("preview", pair.preview);
-    const written = !!base && !!preview && treeKey(base) === treeKey(preview);
-    const kept = (source: SourceFile | undefined) =>
-      source ? tokens(source).filter(({ kind }) => !(written && spacing.has(kind))) : [];
-    const before = kept(base);
-    const after = kept(preview);
-    const { removed, inserted } = difference(
-      before.map(({ key }) => key),
-      after.map(({ key }) => key),
-    );
+    const { before, after, removed, inserted } = compareTokens(base, preview);
     for (const [side, path, source, list, positions, other] of [
       ["base", pair.base, base, before, removed, preview],
       ["preview", pair.preview, preview, after, inserted, base],
@@ -661,17 +597,17 @@ export function changedCharacters(
 }
 
 /**
- * The changed lines that no card covers. Each changed character is judged by itself. It is covered when it is in the
- * declaration of a node of a card. Otherwise it is read from the syntax tree of its file, where each name is what the
+ * The changed lines that no knot covers. Each changed character is judged by itself. It is covered when it is in the
+ * declaration of a node of a knot. Otherwise it is read from the syntax tree of its file, where each name is what the
  * compiler binds it to, and a construct covers it only when each part of it is of a form that does nothing besides put
- * a node of a card in its place:
+ * a node of a knot in its place:
  *
- * - in a node that a card links to: a reference to a node of a card that is an element of an array, the value of a
+ * - in a node that a knot links to: a reference to a node of a knot that is an element of an array, the value of a
  *   property, or an argument of the call that defines the node, where those are the arguments and the objects and
  *   arrays in them, with its key, its colon and the commas that set it apart;
  * - at the module level: an `import`, an `export { … }` or an `export default name` of a module, or a
  *   `const … = require("…")` or an `exports.name = name` / `module.exports = { name }` statement of a CommonJS file,
- *   where each name that it binds is a node of a card, or is used by the code of one and comes from a package.
+ *   where each name that it binds is a node of a knot, or is used by the code of one and comes from a package.
  *
  * A space or a line break is covered when what is on each side of it is covered. Comments, strings, other code and
  * any other statement are not covered, even on the same line.
@@ -696,28 +632,307 @@ export function uncoveredLines(characters: ChangedCharacter[], world: Coverage):
   return [...lines.values()];
 }
 
-/**
- * The names that the code of a file refers to, as the compiler binds them: an identifier that is not where it is
- * declared, and not the name of a property. A name of a global is one, as is one that is imported.
- */
-export function referencedNames(inspect: SourceInspection, source: SourceFile): Set<string> {
-  const names = new Set<string>();
-  const visit = (node: Node) => {
-    const { parent } = node;
-    if (
-      isIdentifier(node) &&
-      !(isPropertyAccessExpression(parent) && parent.name === node) &&
-      !(isPropertyAssignment(parent) && parent.name === node) &&
-      !inspect
-        .binding(node)
-        .declared.some((declaration) => declaration.getStart() <= node.getStart() && node.end <= declaration.end)
-    ) {
-      names.add(node.text);
+/** A declaration of the workspace and the graph nodes that use it, regardless of how it is named at a use. */
+export type InternalDeclaration = {
+  identity: string;
+  name: string;
+  spans: Span[];
+  readers: number[];
+  lexicalNames: string[];
+  usedOutsideNodes: boolean;
+  typeOnly: boolean;
+};
+
+export type ReferenceSnapshot = { reserved: string[]; declarations: InternalDeclaration[] };
+
+export function indexReferences({ reserved, declarations }: ReferenceSnapshot) {
+  const byIdentity = new Map(declarations.map((declaration) => [declaration.identity, declaration]));
+  const byName = new Map<string, InternalDeclaration[]>();
+  for (const declaration of declarations) {
+    for (const name of declaration.lexicalNames) {
+      const holders = byName.get(name) ?? [];
+      holders.push(declaration);
+      byName.set(name, holders);
     }
-    node.forEachChild(visit);
+  }
+  return { reserved: new Set(reserved), byIdentity, byName };
+}
+
+const declarationName = (node: Node) => {
+  const name = (node as Node & { name?: Node }).name;
+  return name && isIdentifier(name) ? name : undefined;
+};
+
+const declarationKinds = new Set([
+  SyntaxKind.TypeAliasDeclaration,
+  SyntaxKind.InterfaceDeclaration,
+  SyntaxKind.EnumDeclaration,
+  SyntaxKind.ClassDeclaration,
+  SyntaxKind.ClassExpression,
+  SyntaxKind.FunctionDeclaration,
+  SyntaxKind.FunctionExpression,
+  SyntaxKind.VariableDeclaration,
+  SyntaxKind.BindingElement,
+  SyntaxKind.ModuleDeclaration,
+  SyntaxKind.Parameter,
+  SyntaxKind.TypeParameter,
+]);
+
+function declarationSpan(node: Node, source: SourceFile, path: string): Span {
+  const bounds = singleVariableStatement(node) ?? node;
+  const startOffset = bounds.getStart(source);
+  const endOffset = bounds.end;
+  return {
+    path,
+    start: source.getLineAndCharacterOfPosition(startOffset).line + 1,
+    end: source.getLineAndCharacterOfPosition(endOffset).line + 1,
+    startOffset,
+    endOffset,
   };
-  visit(source);
-  return names;
+}
+
+function declarationsOf(source: SourceFile, visit: (node: Node) => void) {
+  const walk = (node: Node) => {
+    if (declarationKinds.has(node.kind) && declarationName(node)) {
+      visit(node);
+    }
+    node.forEachChild(walk);
+  };
+  walk(source);
+}
+
+/**
+ * Locate the preview declaration in the region bounded by the base declaration's surrounding matched tokens.
+ * Its own matched tokens must stay inside it. Ambiguous regions give no preview span.
+ */
+export function projectDeclarations(
+  pairs: Run["files"][],
+  inspection: (side: Side) => Inspection,
+  spans: readonly Span[],
+): Map<Span, Span> {
+  const projected = new Map<Span, Span>();
+  const byPath = new Map<string, Span[]>();
+  for (const span of spans) {
+    const group = byPath.get(span.path) ?? [];
+    group.push(span);
+    byPath.set(span.path, group);
+  }
+  for (const pair of pairs) {
+    if (pair.base === undefined || pair.preview === undefined) {
+      continue;
+    }
+    const group = byPath.get(pair.base);
+    if (!group) {
+      continue;
+    }
+    const baseSide = inspection("base");
+    const previewSide = inspection("preview");
+    const base = baseSide.inspect.sourceFile(join(baseSide.root, pair.base));
+    const preview = previewSide.inspect.sourceFile(join(previewSide.root, pair.preview));
+    if (!base || !preview) {
+      continue;
+    }
+    const { before, after, removed, inserted } = compareTokens(base, preview);
+    const out = new Set(removed);
+    const put = new Set(inserted);
+    const matches: { base: Token; preview: Token }[] = [];
+    let j = 0;
+    for (const [i, token] of before.entries()) {
+      if (!out.has(i)) {
+        while (put.has(j)) {
+          j++;
+        }
+        const peer = after[j++]!;
+        if (!spacing.has(token.kind)) {
+          matches.push({ base: token, preview: peer });
+        }
+      }
+    }
+    const kinds = new Map<string, SyntaxKind>();
+    const rangeKey = ({ startOffset, endOffset }: Span) => `${startOffset}:${endOffset}`;
+    declarationsOf(base, (node) => kinds.set(rangeKey(declarationSpan(node, base, pair.base!)), node.kind));
+    const candidates: { kind: SyntaxKind; span: Span }[] = [];
+    declarationsOf(preview, (node) =>
+      candidates.push({ kind: node.kind, span: declarationSpan(node, preview, pair.preview!) }),
+    );
+    const starts = matches.map(({ base }) => base.start);
+    const ends = matches.map(({ base }) => base.end);
+    for (const span of group) {
+      const first = lowerBound(starts, span.startOffset);
+      const next = lowerBound(ends, span.endOffset + 1);
+      const lo = matches[first - 1]?.preview.end ?? 0;
+      const hi = matches[next]?.preview.start ?? preview.end;
+      const found = candidates.filter(
+        ({ kind, span: item }) =>
+          kind === kinds.get(rangeKey(span)) &&
+          lo <= item.startOffset &&
+          item.endOffset <= hi &&
+          (first >= next ||
+            (item.startOffset <= matches[first]!.preview.start && matches[next - 1]!.preview.end <= item.endOffset)),
+      );
+      if (found.length === 1) {
+        projected.set(span, found[0]!.span);
+      }
+    }
+  }
+  return projected;
+}
+
+/** Collect declaration subjects; reserve unresolved and external names and module-scope bindings without knot readers. */
+export function collectReferences(graph: Graph, inspect: SourceInspection): ReferenceSnapshot {
+  const root = graph.root ?? "";
+  const locations = new Map<string, (Pick<Binding, "offset" | "endOffset"> & { id: number })[]>();
+  for (const node of [graph.app, ...graph.definitions]) {
+    for (const place of node ? placesOf(node) : []) {
+      const at = locations.get(place.file) ?? [];
+      at.push({ ...place, id: node!.id });
+      locations.set(place.file, at);
+    }
+  }
+  const owners = (file: string, start: number, end: number) => {
+    const found = (locations.get(file) ?? []).filter(
+      (at) => at.offset !== undefined && at.endOffset !== undefined && at.offset <= start && end <= at.endOffset,
+    );
+    const size = (at: (typeof found)[number]) => at.endOffset! - at.offset!;
+    const smallest = Math.min(...found.map(size));
+    return found.filter((at) => size(at) === smallest).map(({ id }) => id);
+  };
+
+  const subjects = new Map<string, InternalDeclaration>();
+  type Component = { identity: string; name: string; span: Span };
+  const components = new Map<SourceFile, { byNode: Map<Node, Component>; counts: Map<string, number> }>();
+  const componentsIn = (source: SourceFile) => {
+    const known = components.get(source);
+    if (known) {
+      return known;
+    }
+    const found = { byNode: new Map<Node, Component>(), counts: new Map<string, number>() };
+    components.set(source, found);
+    const path = relative(root, source.fileName);
+    declarationsOf(source, (node) => {
+      const name = declarationName(node)!;
+      if (!owners(source.fileName, name.getStart(source), name.end).length) {
+        const identity = internalDeclarationIdentity(path, qualifiedDeclaration(node));
+        found.counts.set(identity, (found.counts.get(identity) ?? 0) + 1);
+        found.byNode.set(node, {
+          identity,
+          name: name.text,
+          span: declarationSpan(node, source, path),
+        });
+      }
+    });
+    return found;
+  };
+  const subjectOf = (resolved: Node[]) => {
+    const parts = resolved
+      .flatMap((node) => {
+        const part = inspect.inWorkspace(node) && componentsIn(node.getSourceFile()).byNode.get(node);
+        return part ? [part] : [];
+      })
+      .sort((a, b) => a.identity.localeCompare(b.identity));
+    const first = parts[0];
+    if (!first) {
+      return undefined;
+    }
+    // Equal qualified paths can occur in unnamed scopes. Only one compiler binding may claim a path.
+    const counts = new Map<string, number>();
+    for (const { identity } of parts) {
+      counts.set(identity, (counts.get(identity) ?? 0) + 1);
+    }
+    if (
+      resolved.some((node) => {
+        const file = components.get(node.getSourceFile());
+        const part = file?.byNode.get(node);
+        return part && counts.get(part.identity) !== file?.counts.get(part.identity);
+      })
+    ) {
+      return undefined;
+    }
+    let subject = subjects.get(first.identity);
+    if (!subject) {
+      subject = {
+        identity: first.identity,
+        name: first.name,
+        spans: [...new Map(parts.map(({ span }) => [JSON.stringify(span), span])).values()],
+        typeOnly: resolved.every(
+          (node) => node.kind === SyntaxKind.TypeAliasDeclaration || node.kind === SyntaxKind.InterfaceDeclaration,
+        ),
+        readers: [],
+        lexicalNames: [],
+        usedOutsideNodes: false,
+      };
+      subjects.set(first.identity, subject);
+    }
+    return subject;
+  };
+  const reserved = new Set<string>();
+  const lexicalUses = new Map<InternalDeclaration, Map<string, boolean>>();
+  const scan = (source: SourceFile) => {
+    const path = relative(root, source.fileName);
+    const visit = (node: Node) => {
+      // An import specifier names a member of a module for its alias: it is the code that uses the alias that uses it.
+      if (isIdentifier(node) && !isImportSpecifier(node.parent)) {
+        const { declared, resolved, lexical, moduleLevel } = inspect.binding(node, true);
+        const origins = [...new Set(resolved.map(inspect.declarationOrigin))];
+        if (declared.some((declaration) => declarationName(declaration) === node)) {
+          return;
+        }
+        const readers = owners(source.fileName, node.getStart(source), node.end);
+        const subject = subjectOf(origins);
+        if (
+          subject &&
+          !subject.spans.some(
+            (span) => span.path === path && span.startOffset <= node.getStart(source) && node.end <= span.endOffset,
+          )
+        ) {
+          subject.readers.push(...readers);
+          subject.usedOutsideNodes ||= !readers.length;
+        }
+        if (lexical) {
+          if (subject) {
+            const names = lexicalUses.get(subject) ?? new Map<string, boolean>();
+            names.set(node.text, !!names.get(node.text) || moduleLevel);
+            lexicalUses.set(subject, names);
+          }
+          const external = origins.some((declaration) => !inspect.inWorkspace(declaration));
+          if (external || !origins.length || (!subject && moduleLevel)) {
+            reserved.add(node.text);
+          }
+        }
+      }
+      node.forEachChild(visit);
+    };
+    visit(source);
+  };
+  let incomplete = false;
+  for (const file of locations.keys()) {
+    const source = inspect.sourceFile(file);
+    if (source) {
+      scan(source);
+    } else {
+      incomplete = true;
+    }
+  }
+  for (const [declaration, names] of lexicalUses) {
+    if (declaration.readers.length) {
+      declaration.lexicalNames = [...names.keys()].sort();
+    } else {
+      for (const [name, moduleLevel] of names) {
+        if (moduleLevel) {
+          reserved.add(name);
+        }
+      }
+    }
+  }
+  const declarations = [...subjects.values()].filter(({ readers }) => readers.length);
+  for (const declaration of declarations) {
+    declaration.readers = [...new Set(declaration.readers)].sort((a, b) => a - b);
+    declaration.usedOutsideNodes ||= incomplete;
+  }
+  return {
+    reserved: [...reserved].sort(),
+    declarations: declarations.sort((a, b) => a.identity.localeCompare(b.identity)),
+  };
 }
 
 type Range = [start: number, end: number];
@@ -749,7 +964,7 @@ const ownThis = new Set([
 ]);
 const identifiers = new WeakMap<SourceFile, Map<string, Node[]>>();
 
-/** A source file of a side, as the compiler parsed it, and what in it a card covers. */
+/** A source file of a side, as the compiler parsed it, and what in it a knot covers. */
 class FileView {
   readonly #source: SourceFile;
   readonly #side: Side;
@@ -781,8 +996,9 @@ class FileView {
     if (this.#captors().some(([start, end]) => start <= offset && offset < end)) {
       return false;
     }
+    // The nodes that have the character are the uses of one declaration, which have its span: it is covered when any of them is.
     const holders = this.#world.holders(this.#side, this.#path, offset);
-    if (holders.length > 0 && holders.every(({ standing }) => standing === "card")) {
+    if (holders.some(({ standing }) => standing === "knot")) {
       return true;
     }
     const { text } = this.#source;
@@ -842,47 +1058,50 @@ class FileView {
     return found && offset < found.end ? found : undefined;
   }
 
-  /** Whether a character that is no space is covered, in a node that a card links to or at the module level. */
+  /** Whether a character that is no space is covered, in a node that a knot links to or at the module level. */
   #solid(offset: number): boolean {
     const holders = this.#world.holders(this.#side, this.#path, offset);
-    if (holders.length > 0 && holders.every(({ standing }) => standing === "card")) {
+    if (holders.some(({ standing }) => standing === "knot")) {
       return true;
     }
-    if (!holders.every(({ standing }) => standing !== "other")) {
+    // A node that a knot does not cover and does not link to has the character, as no other node that has it does either.
+    if (holders.length > 0 && holders.every(({ standing }) => standing === "other")) {
       return false;
     }
-    return holders.length ? holders.some(({ span }) => this.#wires(span, offset)) : this.#insideModules(offset);
+    return holders.length
+      ? holders.some(({ standing, span }) => standing !== "other" && this.#wires(span, offset))
+      : this.#insideModules(offset);
   }
 
   #key(declaration: Node) {
     return `${declaration.getSourceFile().fileName}\0${declaration.getStart()}`;
   }
 
-  /** Whether a declaration is in the declaration of a node of a card, of a side. */
-  #isCard(declaration: Node, side: Side = this.#side) {
+  /** Whether a declaration is in the declaration of a node of a knot, of a side. */
+  #isKnot(declaration: Node, side: Side = this.#side) {
     const { root } = this.#world.inspection(side);
     const path = relative(root, declaration.getSourceFile().fileName);
     const at = declaration.getStart();
-    return this.#world.cards(side).some((span) => span.path === path && span.startOffset <= at && at < span.endOffset);
+    return this.#world.knots(side).some((span) => span.path === path && span.startOffset <= at && at < span.endOffset);
   }
 
   #inspect() {
     return this.#world.inspection(this.#side).inspect;
   }
 
-  /** The declarations of nodes of cards that an identifier is bound to. */
-  #cardsOf(identifier: Node) {
+  /** The declarations of nodes of knots that an identifier is bound to. */
+  #knotsOf(identifier: Node) {
     return this.#inspect()
       .binding(identifier)
-      .resolved.filter((node) => this.#isCard(node));
+      .resolved.filter((node) => this.#isKnot(node));
   }
 
-  #resolvesToCard(identifier: Node) {
-    return this.#cardsOf(identifier).length > 0;
+  #resolvesToKnot(identifier: Node) {
+    return this.#knotsOf(identifier).length > 0;
   }
 
-  /** The keys of the declarations that the code of the nodes of the cards in this file uses. */
-  #usedByCards() {
+  /** The keys of the declarations that the code of the nodes of the knots in this file uses. */
+  #usedByKnots() {
     if (!this.#used) {
       const used = new Set<string>();
       const visit = (node: Node, from: number, to: number) => {
@@ -898,7 +1117,7 @@ class FileView {
           visit(child, from, to);
         });
       };
-      for (const span of this.#world.cards(this.#side)) {
+      for (const span of this.#world.knots(this.#side)) {
         if (span.path === this.#path) {
           visit(this.#source, span.startOffset, span.endOffset);
         }
@@ -942,17 +1161,17 @@ class FileView {
   }
 
   /**
-   * A binding is acceptable when it is a node of a card and the specifier that it is taken from leads to the file that
+   * A binding is acceptable when it is a node of a knot and the specifier that it is taken from leads to the file that
    * declares the node (a module that re-exports it runs its own code first), or when it is used by the code of a node of
-   * a card and is taken from a package.
+   * a knot and is taken from a package.
    */
   #acceptable({ name, from }: Bound, mode: "import" | "require") {
-    const cards = this.#cardsOf(name);
-    if (cards.length) {
-      return !from || cards.some((node) => this.#leadsTo(from, mode, node.getSourceFile().fileName));
+    const knots = this.#knotsOf(name);
+    if (knots.length) {
+      return !from || knots.some((node) => this.#leadsTo(from, mode, node.getSourceFile().fileName));
     }
     const { declared } = this.#inspect().binding(name);
-    return !!from && this.#package(from, mode) && declared.some((node) => this.#usedByCards().has(this.#key(node)));
+    return !!from && this.#package(from, mode) && declared.some((node) => this.#usedByKnots().has(this.#key(node)));
   }
 
   /**
@@ -1134,7 +1353,7 @@ class FileView {
     const where = this.#where(declaration.getSourceFile().fileName, side);
     return aliases.has(declaration.kind)
       ? `${where}\0${declaration.kind}\0${declaration.getText()}`
-      : `${where}\0${this.#isCard(declaration, side) ? "card" : declaration.kind}\0${(declaration as Node & { name?: Node }).name?.getText() ?? ""}`;
+      : `${where}\0${this.#isKnot(declaration, side) ? "knot" : declaration.kind}\0${(declaration as Node & { name?: Node }).name?.getText() ?? ""}`;
   }
 
   /** The two sides of this file, each with the source that it has of it, and the exports that the compiler sees in it. */
@@ -1151,13 +1370,13 @@ class FileView {
 
   /**
    * Whether what the module exports is, on the two sides, the same declarations under the same names, but for the
-   * nodes of cards: a name that is a node of a card on the base side may change or go, and a name that is new is a node
-   * of a card. What an `export *`, a rename, a duplicate or any other form of export makes of a name is the compiler's.
+   * nodes of knots: a name that is a node of a knot on the base side may change or go, and a name that is new is a node
+   * of a knot. What an `export *`, a rename, a duplicate or any other form of export makes of a name is the compiler's.
    */
   #exportsStable() {
     this.#stable ??= (() => {
       const [before, after] = this.#sides();
-      const cards = (view: SideView, found: Node[]) => found.every((node) => this.#isCard(node, view.side));
+      const knots = (view: SideView, found: Node[]) => found.every((node) => this.#isKnot(node, view.side));
       const identities = (view: SideView, found: Node[]) =>
         new Set(found.map((node) => this.#identity(node, view.side)));
       if (after.exports.conflicts.some((conflict) => !before.exports.conflicts.includes(conflict))) {
@@ -1169,10 +1388,10 @@ class FileView {
         const [first, second] = was && is ? [identities(before, was), identities(after, is)] : [];
         const same = !!first && !!second && first.size === second.size && [...first].every((each) => second.has(each));
         const allowed = !was
-          ? cards(after, is!)
+          ? knots(after, is!)
           : !is
-            ? cards(before, was)
-            : same || (cards(before, was) && cards(after, is));
+            ? knots(before, was)
+            : same || (knots(before, was) && knots(after, is));
         if (!allowed) {
           return false;
         }
@@ -1184,36 +1403,43 @@ class FileView {
 
   /** The identifiers of a source file, by their text. */
   #identifiers(source: SourceFile) {
-    let found = identifiers.get(source);
-    if (!found) {
-      found = new Map();
-      const visit = (node: Node) => {
-        if (isIdentifier(node)) {
-          found!.set(node.text, [...(found!.get(node.text) ?? []), node]);
-        }
-        node.forEachChild(visit);
-      };
-      visit(source);
-      identifiers.set(source, found);
+    const known = identifiers.get(source);
+    if (known) {
+      return known;
     }
+    const found = new Map<string, Node[]>();
+    const visit = (node: Node) => {
+      if (isIdentifier(node)) {
+        const occurrences = found.get(node.text);
+        if (occurrences) {
+          occurrences.push(node);
+        } else {
+          found.set(node.text, [node]);
+        }
+      } else {
+        node.forEachChild(visit);
+      }
+    };
+    visit(source);
+    identifiers.set(source, found);
     return found;
   }
 
   /**
-   * What the references to a name resolve to, outside the nodes of cards, in a side of this file: the declarations by
+   * What the references to a name resolve to, outside the nodes of knots, in a side of this file: the declarations by
    * their identities. A reference is not the place that declares its name.
    */
   #resolutions(side: Side, source: SourceFile | undefined, name: string) {
-    const found = new Map<string, Node[]>();
+    const found = new Map<string, Set<Node>>();
     if (!source) {
       return found;
     }
     const { root, inspect } = this.#world.inspection(side);
     const path = relative(root, source.fileName);
-    const cards = this.#world.cards(side).filter((span) => span.path === path);
+    const knots = this.#world.knots(side).filter((span) => span.path === path);
     for (const identifier of this.#identifiers(source).get(name) ?? []) {
       const at = identifier.getStart();
-      if (cards.some((span) => span.startOffset <= at && at < span.endOffset)) {
+      if (knots.some((span) => span.startOffset <= at && at < span.endOffset)) {
         continue;
       }
       const { declared, resolved } = inspect.binding(identifier);
@@ -1224,13 +1450,16 @@ class FileView {
       const bound = resolved.length ? resolved : declared;
       for (const declaration of bound) {
         const identity = this.#identity(declaration, side);
-        found.set(identity, [
-          ...(found.get(identity) ?? []),
-          ...declared.filter((node) => node.getSourceFile() === source),
-        ]);
+        const declarations = found.get(identity) ?? new Set<Node>();
+        for (const node of declared) {
+          if (node.getSourceFile() === source) {
+            declarations.add(node);
+          }
+        }
+        found.set(identity, declarations);
       }
       if (!bound.length) {
-        found.set("", []);
+        found.set("", new Set());
       }
     }
     return found;
@@ -1238,9 +1467,9 @@ class FileView {
 
   /**
    * The declarations of this side of the file that take references from what they were bound to on the other side. A
-   * name that the code of no card refers to, on both sides, must mean on the two the same declaration: where it
-   * does not, what declares it on the side that is not as it was (an import, a node of a card, anything) is what
-   * changes the meaning of the code that no card is of.
+   * name that the code of no knot refers to, on both sides, must mean on the two the same declaration: where it
+   * does not, what declares it on the side that is not as it was (an import, a node of a knot, anything) is what
+   * changes the meaning of the code that no knot is of.
    */
   #captors(): Range[] {
     this.#captured ??= (() => {
@@ -1323,11 +1552,11 @@ class FileView {
     return this.#statements;
   }
 
-  /** Whether an offset is in a reference to a node of a card that stands where only a reference stands, or in what puts it there. */
+  /** Whether an offset is in a reference to a node of a knot that stands where only a reference stands, or in what puts it there. */
   #wires(span: Span, offset: number): boolean {
     return this.#definition(span).references.some((element) => {
       const reference = this.#reference(element);
-      if (!reference || !this.#resolvesToCard(reference)) {
+      if (!reference || !this.#resolvesToKnot(reference)) {
         return false;
       }
       const [start, end] = this.#placed(element);

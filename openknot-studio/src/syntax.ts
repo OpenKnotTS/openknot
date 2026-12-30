@@ -3,7 +3,9 @@ import {
   isDeleteExpression,
   isForInStatement,
   isForOfStatement,
+  isVariableDeclaration,
   isVariableDeclarationList,
+  isVariableStatement,
   isPrefixUnaryExpression,
   isPostfixUnaryExpression,
   isArrayLiteralExpression,
@@ -25,6 +27,33 @@ import {
   SyntaxKind,
 } from "typescript/unstable/ast";
 import type { Node } from "typescript/unstable/ast";
+
+/** The declaration kind and qualified name, from the module down. */
+export function qualifiedDeclaration(node: Node): string[] {
+  const segments: string[] = [];
+  for (
+    let current: Node | undefined = node;
+    current && current.kind !== SyntaxKind.SourceFile;
+    current = current.parent
+  ) {
+    const name = (current as Node & { name?: Node }).name;
+    if (name && (isIdentifier(name) || isStringLiteral(name))) {
+      segments.unshift(name.text);
+    }
+  }
+  return [SyntaxKind[node.kind]!, ...segments];
+}
+
+/** The statement that declares a variable, when it declares only that variable. */
+export function singleVariableStatement(declaration: Node | undefined) {
+  if (!declaration || !isVariableDeclaration(declaration)) {
+    return undefined;
+  }
+  const list = declaration.parent;
+  return isVariableDeclarationList(list) && list.declarations.length === 1 && isVariableStatement(list.parent)
+    ? list.parent
+    : undefined;
+}
 
 /** A string whose value is known without evaluating a module. */
 export function staticString(node: Node | undefined): string | undefined {

@@ -6,12 +6,12 @@
   overflow: hidden;
 }
 .top {
-  height: 64px;
-  flex: 0 0 64px;
+  flex: none;
+  gap: 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 25px;
+  padding: 10px 16px;
   border-bottom: 1px solid var(--line);
   background: var(--bar);
   z-index: 10;
@@ -19,47 +19,27 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 7px;
 }
 .brand > svg {
-  height: 30px;
-  width: 30px;
+  height: 24px;
+  width: 24px;
   color: var(--text);
   stroke-width: 1.2;
 }
-.brand strong {
-  font-size: 16px;
-  font-weight: 650;
-  letter-spacing: -0.4px;
-}
-.brand .sub {
-  font-size: 11px;
-  color: var(--muted);
-  margin-top: 3px;
-}
-.brand-divider {
-  width: 1px;
-  height: 27px;
-  background: var(--line);
-  margin: 0 10px;
-}
-.brand-section {
-  font-size: 13px;
-  color: var(--muted);
-  white-space: nowrap;
-}
 .top-actions {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 7px;
 }
-.tag {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 10px;
-  letter-spacing: 0.1em;
-  color: var(--muted);
-  margin-right: 12px;
-  white-space: nowrap;
+#back:disabled {
+  display: none;
+}
+#plan-toggle[aria-expanded="true"] {
+  background: var(--surface);
+  border-color: var(--accent);
 }
 .btn {
   height: 34px;
@@ -82,15 +62,28 @@
   justify-content: center;
   padding: 0;
 }
+.studio-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.studio-body > .workspace {
+  min-width: 0;
+}
 .workspace {
+  container-type: size;
   flex: 1;
   min-height: 0;
   position: relative;
   isolation: isolate;
 }
+/* The knots are layered by their depth, in numbers that run to the hundreds: the stage keeps them to itself, so that every panel of the page is over them. */
 .stage {
   position: absolute;
   inset: 0;
+  background: var(--stage-background);
+  isolation: isolate;
   overflow: hidden;
   touch-action: none;
   cursor: grab;

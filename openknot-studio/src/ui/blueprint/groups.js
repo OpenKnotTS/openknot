@@ -1,89 +1,46 @@
-import { texts } from "../../texts/index.ts";
-import { rootPoint } from "../layout-grid.ts";
-import { FRAME_MARGIN, frameBoxes, lensBox } from "./details.js";
-import { lensExpandedOffset } from "./lenses.js";
-import { cardType, graphKey, kindOfType } from "./model.js";
+import { byKind, overviewLayout, rootPoints } from "../layout-grid.ts";
+import { arrange, blockOf } from "./kind-blocks.js";
+import { hierarchy, pathKeys } from "./model.js";
 import { S } from "./state.js";
 
-// The cards of a kind that lie together are one card when the zoom that fits them in the view is below this share of the
-// maximum zoom, which is the zoom of the nearest distance that the camera frames a card from.
-export const GROUP_MIN_ZOOM = 0.5;
-
-/** The zoom that fits the boxes in the view, as a share of the maximum zoom. */
-function fitZoom(boxes, z) {
-  const { distance } = frameBoxes(boxes, z, 0);
-  return S.focusDist / (distance + FRAME_MARGIN);
+/**
+ * The roots of a view, laid out: the knots of a kind together, in a block of their own, and in pages when there are too many; the
+ * knots that nothing in the target wires are the blocks that come last.
+ */
+export function groupedRoots(lens) {
+  const roots = byKind(lens.roots, blockOf),
+    points = rootPoints(roots.map(blockOf), S.layoutAspect, !lens.childless);
+  return roots.map((root, i) => ({ ...root, p: points[i] }));
 }
 
 /**
- * The siblings, with the cards of each kind that would not fit the view replaced by one group card that holds them. Where
- * the cards of a kind would lie is told by `point(i, n)`, as the `i`th of `n`, on the plane at depth `z`.
+ * What the views have as their layout now: where their roots lie, and where the knots of the overview lie; nothing when no
+ * view is. The aspect of the view is not in it: it changes with every size, and the scene is built again only when what lies
+ * where it says is another.
  */
-function collapseGroups(mode, parentKey, siblings, point, z) {
-  const kinds = new Map();
-  for (const ref of siblings) {
-    const type = S.N[ref.id]?.type;
-    kinds.set(type, [...(kinds.get(type) ?? []), ref]);
-  }
-  const groups = new Map();
-  for (const [type, members] of kinds) {
-    const kind = kindOfType(type);
-    if (kind === undefined || members.length < 2) {
-      continue;
-    }
-    const boxes = members.map((_, i) => lensBox(point(i, members.length)));
-    if (fitZoom(boxes, z) >= GROUP_MIN_ZOOM) {
-      continue;
-    }
-    const id = ["group", mode, parentKey ?? "", kind].join(":"),
-      plural = texts.blueprint.plural[kind];
-    S.N[id] = {
-      name: texts.engine.group.name(plural, members.length),
-      type: cardType.group,
-      icon: "layers",
-      detail: texts.engine.group.members(members.length),
-      summary: texts.engine.group.summary(plural, members.length),
-      children: members.map((member) => member.id),
-    };
-    groups.set(type, { ref: { id, children: [], members }, placed: false });
-  }
-  return siblings.flatMap((ref) => {
-    const group = groups.get(S.N[ref.id]?.type);
-    if (!group) {
-      return [ref];
-    }
-    const first = !group.placed;
-    group.placed = true;
-    return first ? [group.ref] : [];
-  });
-}
+export const layoutOf = (roots) =>
+  !Object.keys(roots).length
+    ? ""
+    : [
+        overviewLayout(S.rootLayout.columns, S.layoutAspect)
+          .columns.flatMap(({ nodes }) => nodes.map(({ p }) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`))
+          .join(";"),
+        Object.values(roots)
+          .flat()
+          .map(({ id, p }) => `${id}:${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+          .join(";"),
+      ].join("|");
 
-// A card of a view with the groups below it, where `key` is the occurrence that it will be.
-function grouped(mode, key, ref) {
-  const children = collapseGroups(mode, key, ref.children, lensExpandedOffset, 0).map((child) =>
-    grouped(mode, `${key}/${child.id}`, child),
-  );
-  const members = ref.members?.map((member) => grouped(mode, `${key}/${member.id}`, member));
-  return { ...ref, children, ...(members ? { members } : {}) };
-}
-
-/** The roots of a view, with the cards of a kind that would not fit it as one group, and the roots that are left laid out again. */
-export function groupedRoots(mode, lens) {
-  const roots = collapseGroups(mode, null, lens.roots, (i, n) => rootPoint(i, n, lens.z), lens.z);
-  return roots.map((root, i) =>
-    grouped(mode, graphKey(mode, root.id), { ...root, p: rootPoint(i, roots.length, lens.z) }),
-  );
-}
-
-/** The groups that the views have now, by the occurrence that holds them. */
-export function groupsOf(roots) {
-  const found = [];
-  const walk = (ref) => {
-    if (ref.members) {
-      found.push(ref.id);
-    }
-    [...ref.children, ...(ref.members ?? [])].forEach(walk);
-  };
-  Object.values(roots).flat().forEach(walk);
-  return found.sort().join("|");
-}
+/**
+ * Where the knots lie below the knot that is open, and below every knot that holds it, as the aspect of the view says: they lie
+ * in a row, or in blocks of rows by kind, and the blocks are as many columns wide as the aspect has room for. It is what a scene
+ * that lays them out has to be laid out again for, when the view changes size and the roots of the views stay where they were.
+ */
+export const openLayoutOf = () =>
+  (S.current.key ? [...pathKeys(S.current.key)] : [])
+    .flatMap((key) =>
+      [...arrange(hierarchy.get(key).children, key)].map(
+        ([child, { x, y }]) => `${child}:${x.toFixed(1)},${y.toFixed(1)}`,
+      ),
+    )
+    .join(";");

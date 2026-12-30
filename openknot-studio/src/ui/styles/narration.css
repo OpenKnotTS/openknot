@@ -1,0 +1,128 @@
+/*
+ * What is told of a step of a flow: a small panel that floats next to the knot that it is of. Where it is is set by the script (`left`
+ * and `top`), which keeps it beside the knot, inside the stage and below the HUD. It is drawn as the graph is: the line around it is
+ * the one of a guarded knot, what is behind it is blurred, as behind a knot, and nothing in it has a box of its own.
+ */
+.workspace > .narration {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 7;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(320px, 40%);
+  max-height: min(340px, 55%, var(--narration-space, 100%));
+  min-height: 0;
+  padding: 10px 14px;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 12px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  backdrop-filter: blur(8px);
+  overflow: hidden;
+}
+.workspace > .narration[hidden] {
+  display: none;
+}
+.narration-head,
+.narration-steps {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted);
+}
+.narration-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The buttons are words of the panel, with a hit area that is larger than they are. */
+.narration button {
+  flex: none;
+  margin: -4px -6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+}
+.narration button:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--hover);
+}
+.narration button:focus-visible {
+  outline-offset: -2px;
+}
+.narration-close {
+  font-size: 14px;
+}
+.narration-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  line-height: 1.5;
+  user-select: text;
+}
+.narration-step {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.narration #narration-next {
+  font-weight: 700;
+  color: var(--text);
+}
+/*
+ * A knot that the flow has come to has the number of its step for a marker, and each of them when the flow came to it more than once:
+ * it grows to the left, away from the name.
+ */
+.node.told .node-icon {
+  position: relative;
+}
+.node.told .node-icon::before {
+  --number: max(var(--dot), 1.5 * var(--compact-name, 0px));
+  content: var(--told);
+  position: absolute;
+  right: 0;
+  top: 50%;
+  translate: 0 -50%;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: var(--number);
+  height: var(--number);
+  padding: 0 calc(var(--number) / 5);
+  border: 1.5px solid var(--marker);
+  border-radius: calc(var(--number) / 2);
+  clip-path: none;
+  font-size: calc(var(--number) * 0.6);
+  line-height: calc(var(--number) - 3px);
+  font-weight: 700;
+  text-align: center;
+  color: var(--marker);
+  background: var(--bg);
+}
+.node.told .node-icon svg {
+  display: none;
+}
+/* The one that is told now is filled, with a line around the knot. */
+.node.telling .node-icon::before {
+  color: var(--bg);
+  background: var(--marker);
+}
+.node.telling::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: 0 auto 0 0;
+  width: min(100%, var(--content-width, 100%));
+  border: 2px solid var(--marker);
+  border-radius: 12px;
+  box-shadow: 0 0 18px color-mix(in srgb, var(--marker) 45%, transparent);
+}

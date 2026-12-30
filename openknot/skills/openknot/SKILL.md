@@ -6,7 +6,7 @@ license: MIT
 
 # From a business to an OpenKnot application
 
-One procedure for whatever arrives: a specification, one sentence on a knot, a new application, an edit. **A** decouples the behavior, **B** writes the sheet, **C** places the parts, **D** makes create and edit the same, **E** works in the code. Finish A before B and B before C.
+One procedure for whatever arrives: a specification, one sentence on a knot, a new application, an edit. **A** decouples the behavior, **B** writes the sheet, **C** places the parts, **D** makes create and edit the same, **E** plans on the graph and works in the code. Finish A before B and B before C.
 
 ## A. Decouple the behavior
 
@@ -151,6 +151,8 @@ Each line of the sheet has one place. Nothing is decided again here; if a line f
 | delivery of a `topic` or `broadcast` | `@openknot-ts/knot-pubsub` in one instance, `@openknot-ts/redis-pubsub` across them |
 | tRPC, REST, who calls | `@openknot-ts/trpc-router`, `@openknot-ts/knot-rest`, `@openknot-ts/auth0-actor` |
 
+**Is a part needed?** Judge a part that exists, and a question about one, as if you made it today. Read the README and the `src` of the OpenKnot package for its need, and put two paths side by side: the one in the code, and the shortest one from what OpenKnot already gives. What the second path does without is not needed, and that is the answer, with the path that replaces it. What stays names the current requirement that OpenKnot does not cover. That the application does not start without a part says that it is wired, not that it is needed.
+
 **A primitive is chosen by what it does, not by what is shortest to write.** Each of these compiles and is wrong, because the graph, the lifecycle or the validation no longer sees it:
 
 | Instead of | Write |
@@ -167,15 +169,15 @@ A setting that a library takes while it is defined is no reason to read the envi
 
 **Areas.** OpenKnot has no construct for an area and modules do not isolate. An area is a folder inside `behavior`, `flow` and `plugs`, or packages of its own; only a package's `exports` keep others out. Between areas: a fact is an event and the other side's listener; a question is a `reader` declared by the side that asks; a thing is its id. No area imports another's models, operations or handlers.
 
-**What the compiler does not see.** An operation accepts only readers, operations and `logger`. Flow's `requirements` accept anything: a raw database there bypasses the Unit of Work. A `query` can write and publish, and it may take effect. A guard runs outside the Unit of Work and only on the exposure that names it: listeners, schedulers and other handlers of the same command are not guarded. An inline `run` of an `expose`, `listener` or `scheduler` has no Unit of Work. Plugs throw and never return an `Outcome`. A port missing from `inputs` may still run when a router or plug reaches it: list it.
+**What the compiler does not see.** An operation accepts only readers, operations and `logger`. Flow's `requirements` accept anything: a raw database there bypasses the Unit of Work. A `query` can write and publish, and it may take effect. A guard runs outside the Unit of Work and only on the exposure that names it: listeners, schedulers and other handlers of the same command are not guarded. An inline `run` of an `expose`, `listener` or `scheduler` has no Unit of Work. Plugs throw and never return an `Outcome`. A port missing from `inputs` may still run when a router or plug reaches it: list it. Every port and operation is scoped, whatever its plug needs, and a `unit`, a `resource` and an `actorResolver()` are built once: one that requires a `reader` compiles, and the application stops at startup with *shorter lifetime*. It requires an `expose` of the reader, which opens an execution for each call, and `inputs` lists it.
 
 Read [references/guarantees.md](references/guarantees.md) for every *later*, *outside* and *all of a kind*: what is lost, repeated or raced.
 
 ## D. Create and edit are one
 
-1. **Sheet of what exists.** Create: empty. Edit: read the parts the request touches, and what is together with them, back through the table of C from right to left. Start with the selected Flow or Behavior. Follow relations to handlers, operations, models and ports, and each event to its listeners. A declaration can exist without activation; wiring it into a container is a Container-level change. Say each definition in one business sentence. A graph that is given as a list has one line for each reference, however many nodes it stands for: its reference (`#12`), its kind and name, what it does in quotes, and each relation that it has with the references of what it leads to (`models:#3,#4`). What nothing in the target wires begins its quotes with `Unused.` (a model or an error) or `Not wired.` (any other kind): reuse that node rather than adding a twin. A kind, a name or a relation that is not a plain word is written as a JSON string. A reference names its node wherever the sheet names it: in a change, a link, a flow. For an internal declaration, use `{"status":"modify","identities":["<identity from the finding>"],"does":"Describe what changes in the declaration."}`. Copy the exact identity from the correction finding.
+1. **Sheet of what exists.** Create: empty. Edit: read the parts the request touches, and what is together with them, back through the table of C from right to left. Start with the selected Flow or Behavior. Follow relations to handlers, operations, models and ports, and each event to its listeners. A declaration can exist without activation; wiring it into a container is a Container-level change. Say each definition in one business sentence. A graph that is given as a list (`blueprint_read`) has one line for each node: its reference (`#12`), its kind and name, where it is (`@file:line`), what it takes and gives (`input="…" output="…"`), and each relation that it has with the references of what it leads to (`models:#3,#4`). `"Not wired"` or `"Unused"` after its place says that nothing in the target wires it: reuse that node rather than adding a twin. A knot of the plan also has `new`, `modify`, `rename` (its name is all that changes) or `remove` after its reference, `=>` and the new name after its name when it gets one, what changes in quotes, and `+` or `-` before a relation that comes or goes. A kind, a name or a relation that is not a plain word is written as a JSON string. A reference names its node wherever the plan names it: in a decision, a link, a flow. For an internal declaration, use `{"status":"modify","identities":["<identity from the finding>"],"does":"Describe what changes in the declaration."}`. Copy the exact identity from the correction finding.
 2. **Decouple** the old statements and the new ones together. Treat the request as a current requirement. Check the existing cut against the present cases and nearby changes in A. If it needs a new path or coupling, show which current rule requires it or propose a cleaner cut and show what the change costs.
-3. **Place** old and new sheet. The difference between the two placements is the change, nothing else. A part that changes is given whole as it is after the change: every relation it keeps and none that it loses; a relation that no line of the new sheet explains is gone, as a part that no line explains is removed.
+3. **Place** old and new sheet. The difference between the two placements is the change, nothing else. The proposal gives a part that changes whole, as it is after the change: every relation it keeps and none that it loses; a relation that no line of the new sheet explains is gone, as a part that no line explains is removed.
 
 ### Proposal
 
@@ -197,10 +199,6 @@ A changed, replaced or removed guard needs an explicit yes; a new restriction is
 
 **Change no file before the proposal is approved**, unless the user said to implement directly.
 
-### Studio approved plan
-
-Approve -> Implement -> user Applies. Studio starts a session of its own in a copy of the workspace, and what it tells that session is the implementation contract: follow it as written. It is defined in `texts.implement` in `openknot-studio/src/texts/en.ts` and is not repeated here.
-
 Names, folders and APIs: as the application has them; look APIs up in `node_modules/@openknot-ts/<name>/README.md` and `src/` (behind `@openknot-ts/core`, next to its `realpath`). Say that a package does not exist only after you searched the workspace and `node_modules/@openknot-ts` by what it does, not by one name.
 
 The worked example is [references/example.md](references/example.md).
@@ -211,6 +209,33 @@ Code that the sheet cannot explain is a finding, not a precedent and not your jo
 Findings     code that contradicts the sheet, with a recommendation
 ```
 
+### Plan on the graph
+
+When the chat has the tools of OpenKnot Studio (`blueprint_read`), the open graph shows the plan, and each decision goes there as soon as it is made. Without them, the proposal of D is the plan.
+
+Give every tool `directory`, the absolute path of the folder that you work in (the root of the project, or of its worktree), and `planId`, the plan of this chat, from the moment that a tool answers with it. When the user wants the graph, open it with `graph` and pass on the `planId` that it answers with: that page follows this plan alone, so a decision without it is not seen there.
+
+1. **Read** with `blueprint_read`: the whole graph once, then with `around` for what you touch. Do A and B in the chat. It tells the plans of the folder that are not done: when the request goes on with one, open `graph` with its `planId`.
+2. **One layer after the other**: Behavior and Flow, then Plugs, then Composition. `blueprint_plan_submit` takes what is decided and answers with each layer and what it lacks. A new knot says its contract, the types that it takes and gives, and a knot that exists says only what changes.
+3. **Stop at the layer with an open decision.** Give the question to `questions`, with its layer and your recommendation, and say in the chat what is missing and that the later layers are not planned yet. A layer that lacks something is not finished, and what the user would have to decide is not decided by you.
+4. **Show** with `blueprint_show` when you explain how something runs or what changes in a flow: a step for each knot in the order that it runs, with what happens there and why, in one or two sentences. One knot, or a list, needs no flow.
+5. The graph already has *Add*, *Change* and *Remove*: the chat says the cut, the guards, what comes together or later, and what is pending.
+
 ### Implement and verify
 
-Behavior, Flow, plugs, container, with 1 to 3 lines of JSDoc in the words of the sheet on each definition. Test rules and actions without infrastructure as in [references/testing.md](references/testing.md), run the typecheck and the tests, then compare the diff with the proposal: every definition in one is in the other. Read the diff once more against [the right primitive](#the-right-primitive): nothing in it is of the left column. `describeApplication(application)` lists definitions and `problems` without starting anything.
+The user's word to go on is the approval. The order is **wire -> code -> test -> graph review**, and a step that has no work is skipped.
+
+| Step | What you do | Done when |
+| --- | --- | --- |
+| **wire** | `blueprint_plan_start`, then every declaration with its contract, its links and its place in the composition. A body that is not written yet throws `new Error("Not implemented: <name of its knot>")`: the graph tells by it which knots are left. | the typecheck passes and `blueprint_plan_compare` with `wire` agrees |
+| **code** | The bodies and their tests. Each depends on the contracts alone, so write them side by side, until no placeholder is left: by subagents when you have them and the work is large, each on files of its own, with the contracts of its knots and the lines of the sheet. | every body is written |
+| **test** | The typecheck and the tests of the project, once, for all of it. | they pass |
+| **graph review** | `blueprint_plan_compare` with `end`: the final graph and its contracts are those that were agreed. It reviews no code. | it agrees |
+
+- The contracts are locked at *wire*. A body that needs another one is a change of the plan: stop, say why, and submit it.
+- Correct what is missing, unexpected or in conflict. Tell the user of the guards that changed and of the code that changed outside the knots.
+- *Only the Flow*, or any part of the layers: `blueprint_plan_start` with `through`. The rest stays pending: say so, and do not call the plan finished.
+- When several chats write at the same time, each works in a Git worktree of its own. A plan that was made in another folder keeps that `directory`, and `blueprint_plan_start` takes the path of the worktree as `worktree`.
+- Without Studio the steps are the same, and you compare the diff with the proposal: every definition in one is in the other. `describeApplication(application)` lists definitions and `problems` without starting anything.
+
+Each definition has 1 to 3 lines of JSDoc in the words of the sheet. Test rules and actions without infrastructure as in [references/testing.md](references/testing.md). Before the graph review, read the diff once more against [the right primitive](#the-right-primitive): nothing in it is of the left column.

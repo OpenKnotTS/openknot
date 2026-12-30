@@ -16,6 +16,7 @@
     "test:postgres": "pnpm build && pnpm -r --if-present test:postgres",
     "test:broker": "pnpm build && pnpm -r --if-present test:broker",
     "test:redis": "pnpm build && pnpm -r --if-present test:redis",
+    "violations": "node openknot-studio/src/violations.ts",
     "example:quickstart": "pnpm build && pnpm --filter @quick-start/app start",
     "example:modular": "pnpm build && pnpm --filter @modular/container start"
   },

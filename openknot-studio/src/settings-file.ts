@@ -1,4 +1,4 @@
-import { changed, defaultSettings, settingsChangeSchema } from "./settings.ts";
+import { changed, defaultSettings, settingsFileSchema } from "./settings.ts";
 import type { Settings, SettingsChange } from "./settings.ts";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -17,7 +17,10 @@ function configDirectory() {
   return process.platform === "darwin" ? join(homedir(), "Library", "Application Support") : join(homedir(), ".config");
 }
 
-export const settingsPath = () => join(configDirectory(), "openknot-studio", "settings.json");
+/** The directory of Studio in the configuration of the user, where what it keeps for the user is: its settings, and the Plans. */
+export const studioDirectory = () => join(configDirectory(), "openknot-studio");
+
+export const settingsPath = () => join(studioDirectory(), "settings.json");
 
 /** The settings that are in the file: the defaults for the rows that it lacks, and the defaults when there is no file. */
 export async function readSettings(path = settingsPath()): Promise<Settings> {
@@ -36,7 +39,7 @@ export async function readSettings(path = settingsPath()): Promise<Settings> {
   } catch (error) {
     throw new Error(`${path} is not JSON: ${(error as Error).message}`);
   }
-  const parsed = settingsChangeSchema.safeParse(json);
+  const parsed = settingsFileSchema.safeParse(json);
   if (!parsed.success) {
     throw new Error(`${path} is not valid settings: ${parsed.error.message}`);
   }

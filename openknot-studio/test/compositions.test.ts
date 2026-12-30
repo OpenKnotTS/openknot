@@ -1,4 +1,5 @@
 import type { Graph, GraphNode } from "../src/graph.ts";
+import { unusedNames } from "./fixtures/graph.ts";
 import { staticTargets, temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { symlink, writeFile } from "node:fs/promises";
@@ -164,13 +165,14 @@ const membersOf = (graph: Graph, name: string) =>
     ?.members?.map((id) => graph.definitions.find((node) => node.id === id)?.names[0])
     .sort();
 
-test("a composition is kept under the selections of a module, with the members that the selection keeps", async (t) => {
+test("a composition holds all of its members under the selections of a module, and what a selection takes out is unused", async (t) => {
+  // `foreign` is declared and listed by nothing, so it is unused whatever the selection is.
   const exclusions = {
-    "m.exclude([three])": ["one", "two"],
-    "m.exclude([])": ["one", "two"],
-    "m.includeOnly([one])": ["one"],
+    "m.exclude([three])": ["foreign", "three"],
+    "m.exclude([])": ["foreign"],
+    "m.includeOnly([one])": ["foreign", "three", "two"],
   } as const;
-  for (const [selection, members] of Object.entries(exclusions)) {
+  for (const [selection, taken] of Object.entries(exclusions)) {
     const graph = await graphOf(
       t,
       `${wireHeader}
@@ -178,7 +180,8 @@ const m = provideFlow([g, three]);
 runApplication(defineApplication({ modules: [${selection}] }));
 `,
     );
-    assert.deepEqual(membersOf(graph, "g"), [...members], selection);
+    assert.deepEqual(membersOf(graph, "g"), ["one", "two"], selection);
+    assert.deepEqual(unusedNames(graph).sort(), [...taken], selection);
   }
 });
 
@@ -216,15 +219,18 @@ runApplication(defineApplication({ modules: ${modules} }));
   }
 });
 
-test("a composition has no member that the module excluded, and is none without members", async (t) => {
+test("a composition retains its declared members and remains present without members", async (t) => {
   const graph = await graphOf(
     t,
     `${wireHeader}
 runApplication(defineApplication({ inputs: [g], modules: [composeModule({ providers: { one } }).exclude([one])] }));
 `,
   );
-  assert.deepEqual(membersOf(graph, "g"), ["two"]);
+  assert.deepEqual(membersOf(graph, "g"), ["one", "two"]);
+  assert.ok(unusedNames(graph).includes("one"));
+  assert.ok(!unusedNames(graph).includes("two"));
 
+  // A composition of the member that was taken out is as its members are: it has it, and nothing wires it.
   const emptied = await graphOf(
     t,
     `${wireHeader}
@@ -232,10 +238,93 @@ const only = expose.compose({ one });
 runApplication(defineApplication({ inputs: [only], modules: [composeModule({ providers: { one } }).exclude([one])] }));
 `,
   );
-  assert.equal(
-    emptied.definitions.some(({ kind }) => kind === "composition"),
-    false,
+  assert.deepEqual(membersOf(emptied, "only"), ["one"]);
+  assert.ok(unusedNames(emptied).includes("one"));
+  assert.ok(!unusedNames(emptied).includes("only"), "a composition is wired by none");
+
+  const none = await graphOf(
+    t,
+    `${wireHeader}
+const nothing = expose.compose({});
+runApplication(defineApplication({ inputs: [nothing] }));
+`,
   );
+  assert.deepEqual(membersOf(none, "nothing"), []);
+  const nothing = none.definitions.find((node) => node.kind === "composition" && node.names.includes("nothing"));
+  assert.ok(nothing);
+  assert.ok(none.declaredInputs?.includes(nothing.id));
+});
+
+test("an empty composition remains declared through module selections", async (t) => {
+  for (const selection of ["m.includeOnly([nothing])", "m.exclude([])"]) {
+    const graph = await graphOf(
+      t,
+      `${wireHeader}
+const nothing = expose.compose({});
+const m = provideFlow([nothing]);
+runApplication(defineApplication({ modules: [${selection}] }));
+`,
+    );
+    const nothing = graph.definitions.find((node) => node.kind === "composition" && node.names.includes("nothing"));
+    assert.ok(nothing, selection);
+    assert.deepEqual(nothing.members, [], selection);
+    assert.ok(graph.declaredInputs?.includes(nothing.id), selection);
+  }
+});
+
+test("an empty composition is declared by the selections that take it and by no other, as is a composition with members", async (t) => {
+  // The application lists `three`, so each selection filters the inputs of the module.
+  const selections = {
+    "m.includeOnly([nothing])": { nothing: true, held: false },
+    "m.includeOnly([one])": { nothing: false, held: false },
+    "m.exclude([])": { nothing: true, held: true },
+    "m.exclude([one])": { nothing: true, held: true },
+    "m.when(true)": { nothing: true, held: true },
+    "m.when(false)": { nothing: false, held: false },
+  } as const;
+  for (const [selection, declared] of Object.entries(selections)) {
+    const graph = await graphOf(
+      t,
+      `${wireHeader}
+const nothing = expose.compose({});
+const held = expose.compose({ two });
+const m = provideFlow([nothing, held, one]);
+runApplication(defineApplication({ inputs: [three], modules: [${selection}] }));
+`,
+    );
+    for (const name of ["nothing", "held"] as const) {
+      const node = graph.definitions.find((entry) => entry.kind === "composition" && entry.names.includes(name));
+      assert.ok(node, `${selection}: ${name} is a node`);
+      assert.equal(graph.declaredInputs?.includes(node.id) ?? false, declared[name], `${selection}: ${name}`);
+    }
+    assert.deepEqual(membersOf(graph, "nothing"), [], selection);
+  }
+});
+
+test("a group of readers or of writers that a module provides is no input of the Application", async (t) => {
+  const graph = await graphOf(
+    t,
+    `import { defineApplication, runApplication } from "@openknot-ts/wire";
+import { command, expose, writer } from "@openknot-ts/flow";
+import { provideFlow } from "@openknot-ts/flow/wire";
+import { reader } from "@openknot-ts/behavior";
+const handler = command()({ run: () => {} });
+const one = expose({ handler });
+const readOne = reader<() => Promise<number>>();
+const saveOne = writer<() => Promise<void>>();
+const readers = reader.compose({ readOne });
+const writers = writer.compose({ saveOne });
+const m = provideFlow([readers, writers, one]);
+runApplication(defineApplication({ inputs: [one], modules: [m] }));
+`,
+  );
+
+  const declared = (graph.declaredInputs ?? graph.inputs ?? []).map(
+    (id) => graph.definitions.find((node) => node.id === id)?.names[0],
+  );
+  assert.deepEqual(declared, ["one"]);
+  assert.deepEqual(membersOf(graph, "readers"), ["readOne"]);
+  assert.deepEqual(membersOf(graph, "writers"), ["saveOne"]);
 });
 
 test("a member that a composition names twice is one member of it", async (t) => {
@@ -252,5 +341,6 @@ runApplication(defineApplication({ inputs: [twice, named, two] }));
   // The node is one, whatever the keys that name it: the composition holds it once.
   assert.equal(membersOf(graph, "twice")?.length, 1);
   assert.equal(membersOf(graph, "named")?.length, 1);
-  assert.equal(graph.definitions.filter(({ kind }) => kind === "expose").length, 2);
+  // `three` is declared and listed by nothing: it is a node beside them.
+  assert.equal(graph.definitions.filter(({ kind }) => kind === "expose").length, 3);
 });

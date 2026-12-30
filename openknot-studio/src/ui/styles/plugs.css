@@ -10,15 +10,6 @@
   color: var(--text);
   text-decoration-style: solid;
 }
-.node.infrastructure .node-icon {
-  color: var(--muted);
-}
-.node.infrastructure:not(.selected) .node-name {
-  font-size: 14px;
-}
-.node.infrastructure.selected .node-icon {
-  color: var(--accent);
-}
 .legend .impl-sample {
   background: none;
   border-top: 1px dashed var(--accent);

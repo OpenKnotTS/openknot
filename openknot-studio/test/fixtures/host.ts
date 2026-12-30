@@ -12,6 +12,8 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 declare global {
   /** Provided by the test process; its result or rejection is the host's answer to ui/message. */
   function receiveLink(url: string): Promise<{ isError?: boolean }>;
+  /** Provided by a test that wants to know of the calls of a tool that the page cancelled, by the name of the tool. */
+  var receiveCancel: ((name: string) => Promise<void> | void) | undefined;
   function receiveMessage(params: McpUiMessageRequest["params"]): Promise<McpUiMessageResult>;
   function receiveContext(params: McpUiUpdateModelContextRequest["params"]): Promise<void>;
   function receiveDisplayMode(mode: McpUiRequestDisplayModeRequest["params"]["mode"]): Promise<void>;
@@ -29,6 +31,8 @@ declare global {
   /** The result of the tool, for a host that did not send it when the page connected. */
   var sendToolResult: (result: CallToolResult) => Promise<void>;
   var cancelTool: (reason: string) => Promise<void>;
+  /** The host takes the page away: it asks the page to tear down and waits for its answer. */
+  var teardownStudio: () => Promise<void>;
   var changeHostContext: (hostContext: McpUiHostContext) => Promise<void> | void;
 }
 
@@ -58,7 +62,15 @@ globalThis.openStudio = async (html, result, hostContext, capabilities, name = "
     void bridge.sendHostContextChange({ displayMode: mode });
     return { mode };
   };
-  bridge.oncalltool = (params) => receiveTool(params);
+  bridge.oncalltool = (params, extra) => {
+    // The page cancels a call that it does not wait for any more: a test that wants to know exposes `receiveCancel`.
+    extra.signal.addEventListener("abort", () => {
+      if (typeof receiveCancel === "function") {
+        void receiveCancel(params.name);
+      }
+    });
+    return receiveTool(params);
+  };
   bridge.oninitialized = async () => {
     await bridge.sendToolInput({ arguments: {} });
     if (result) {
@@ -67,9 +79,12 @@ globalThis.openStudio = async (html, result, hostContext, capabilities, name = "
   };
   globalThis.sendToolResult = (result) => bridge.sendToolResult(result);
   globalThis.cancelTool = (reason) => bridge.sendToolCancelled({ reason });
+  globalThis.teardownStudio = async () => {
+    await bridge.teardownResource({});
+  };
   globalThis.changeHostContext = (change) => bridge.sendHostContextChange(change);
 
   const view = frame.contentWindow!;
   await bridge.connect(new PostMessageTransport(view, view));
-  frame.srcdoc = html.replace("<head>", (head) => head + policy);
+  frame.srcdoc = html.replace("<head>", (head) => head + policy + '<meta name="openknot-scene-snapshots">');
 };

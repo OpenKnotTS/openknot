@@ -1,0 +1,216 @@
+import { snapshot, withChanges } from "../src/snapshots.ts";
+import type { Changes } from "../src/snapshots.ts";
+import { texts } from "../src/texts/index.ts";
+import { checkout, source } from "./fixtures/app.ts";
+import { git } from "./fixtures/conformance.ts";
+import { temporaryWorkspace } from "./fixtures/workspace.ts";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { access, chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { suite, test } from "node:test";
+import type { TestContext } from "node:test";
+
+/** What the checkout keeps that a snapshot must not touch: its index, and the names of its objects. */
+const kept = async (root: string) => ({
+  index: createHash("sha256")
+    .update(await readFile(join(root, ".git/index")))
+    .digest("hex"),
+  objects: (await readdir(join(root, ".git/objects"), { recursive: true })).sort(),
+});
+
+/** What `work` does to a checkout, told as a change of it, with `look` to look at both folders while they are there. */
+async function changed(
+  t: TestContext,
+  root: string,
+  work: () => Promise<unknown>,
+  look: (changes: Changes) => Promise<unknown> = async () => undefined,
+) {
+  const folder = await temporaryWorkspace(t, "studio-kept-");
+  const before = await snapshot(root, join(folder, "git"));
+  await work();
+  return withChanges(root, before, async (changes) => {
+    await look(changes);
+    return { files: changes.files, patch: changes.patch };
+  });
+}
+const edit = async (
+  root: string,
+  change: (text: string) => string = (text) => text.replace("return 1;", "return 2;"),
+) => {
+  const path = join(root, "app.ts");
+  await writeFile(path, change(await readFile(path, "utf8")));
+};
+const crlf = (text: string) => (text.match(/\r\n/g) ?? []).length;
+
+suite("A workspace beside what it was", () => {
+  test("the change is of the files as they are on disk, and the checkout keeps its index and its objects", async (t) => {
+    const { root } = await checkout(t);
+    // What is not committed when the snapshot is taken is no change, and nor is what the user's Git is told not to look at.
+    await writeFile(join(root, "notes.md"), "before\n");
+    await edit(root, (text) => text.replace("return true;", "return Date.now() > 0;"));
+    git(root, "update-index", "--assume-unchanged", "app.ts");
+    const before = await kept(root);
+    const { files, patch } = await changed(
+      t,
+      root,
+      async () => {
+        await edit(root);
+        await writeFile(join(root, "added.ts"), "export const added = 1;\n");
+        await rm(join(root, "notes.md"));
+      },
+      async ({ base, preview }) => {
+        assert.match(await readFile(join(base, "app.ts"), "utf8"), /Date\.now\(\) > 0.*\n[\s\S]*return 1;/);
+        assert.match(await readFile(join(preview, "app.ts"), "utf8"), /return 2;/);
+        assert.equal(await readFile(join(base, "notes.md"), "utf8"), "before\n");
+      },
+    );
+    assert.deepEqual(files, [
+      { status: "A", path: "added.ts" },
+      { status: "M", path: "app.ts" },
+      { status: "D", path: "notes.md" },
+    ]);
+    assert.doesNotMatch(patch, /^[-+].*Date\.now/m);
+    assert.deepEqual(await kept(root), before);
+  });
+
+  test("what the workspace commits in the meantime is still a change of it", async (t) => {
+    const { root } = await checkout(t);
+    const { files } = await changed(t, root, async () => {
+      await edit(root);
+      git(root, "commit", "--quiet", "-am", "The work");
+    });
+    assert.deepEqual(files, [{ status: "M", path: "app.ts" }]);
+  });
+
+  test("line ends that the user's Git converts are no change, wherever it is told to", async (t) => {
+    const attributes = "*.ts text eol=crlf\n";
+    for (const [name, setup] of [
+      ["the attributes of the checkout", (root: string) => writeFile(join(root, ".gitattributes"), attributes)],
+      ["its own attributes", (root: string) => writeFile(join(root, ".git/info/attributes"), attributes)],
+      ["core.autocrlf", async (root: string) => git(root, "config", "core.autocrlf", "true")],
+    ] as const) {
+      const { root } = await checkout(t);
+      await setup(root);
+      await rm(join(root, "app.ts"));
+      git(root, "checkout", "--", "app.ts");
+      assert.equal(crlf(await readFile(join(root, "app.ts"), "utf8")), 10, name);
+      const { patch } = await changed(
+        t,
+        root,
+        () => edit(root),
+        async ({ base, preview }) => {
+          for (const folder of [base, preview]) {
+            assert.equal(crlf(await readFile(join(folder, "app.ts"), "utf8")), 10, name);
+          }
+        },
+      );
+      assert.equal(patch.split("\n").filter((line) => /^[-+][^-+]/.test(line)).length, 2, name);
+    }
+  });
+
+  test("what Git ignores is no change, and is where the analysis reads it", async (t) => {
+    const { root } = await checkout(t);
+    await writeFile(join(root, ".git/my-ignore"), "local/\n");
+    git(root, "config", "core.excludesFile", join(root, ".git/my-ignore"));
+    await mkdir(join(root, "local"));
+    await writeFile(join(root, "local/mine.ts"), "export const mine = 1;\n");
+    const { files } = await changed(
+      t,
+      root,
+      async () => {
+        await edit(root);
+        await writeFile(join(root, "local/mine.ts"), "export const mine = 2;\n");
+      },
+      async ({ preview }) =>
+        assert.equal(await readFile(join(preview, "local/mine.ts"), "utf8"), "export const mine = 2;\n"),
+    );
+    assert.deepEqual(files, [{ status: "M", path: "app.ts" }]);
+  });
+
+  test("a mode that the user's Git does not track is no change", async (t) => {
+    const { root } = await checkout(t);
+    git(root, "config", "core.fileMode", "false");
+    const { files } = await changed(t, root, () => chmod(join(root, "app.ts"), 0o755));
+    assert.deepEqual(files, []);
+  });
+
+  test("the settings of the user do not change how a change is told", async (t) => {
+    const { root } = await checkout(t);
+    for (const [name, value] of [
+      ["diff.noprefix", "true"],
+      ["diff.mnemonicPrefix", "true"],
+      ["color.ui", "always"],
+      ["core.abbrev", "4"],
+      ["diff.renames", "false"],
+    ] as const) {
+      git(root, "config", name, value);
+    }
+    const { files, patch } = await changed(t, root, async () => {
+      git(root, "mv", "app.ts", "main.ts");
+    });
+    assert.deepEqual(files, [{ status: "R", from: "app.ts", path: "main.ts" }]);
+    assert.match(patch, /^diff --git a\/app\.ts b\/main\.ts\n/);
+    assert.ok(!patch.includes("\u001b"));
+  });
+
+  test("no program of the user's Git runs, and a file that one would convert is read as it is", async (t) => {
+    const { root } = await checkout(t);
+    const home = await temporaryWorkspace(t, "studio-home-");
+    const ran = join(home, "ran");
+    for (const [name, sed] of [
+      ["clean", "s/payload/POINTER/"],
+      ["smudge", "s/POINTER/payload/"],
+    ] as const) {
+      git(root, "config", `filter.probe.${name}`, `sh -c 'touch ${ran}; sed ${sed}'`);
+    }
+    await writeFile(join(root, ".gitattributes"), "*.dat filter=probe -text\n");
+    await writeFile(join(root, "data.dat"), "payload\n");
+    await changed(
+      t,
+      root,
+      () => edit(root),
+      async ({ base, preview }) => {
+        assert.equal(await readFile(join(base, "data.dat"), "utf8"), "payload\n");
+        assert.equal(await readFile(join(preview, "data.dat"), "utf8"), "payload\n");
+      },
+    );
+    await assert.rejects(access(ran), /ENOENT/);
+  });
+
+  test("a submodule is not touched", async (t) => {
+    const sub = await temporaryWorkspace(t, "studio-sub-");
+    await writeFile(join(sub, "s.ts"), "export const s = 1;\n");
+    git(sub, "init", "--quiet");
+    git(sub, "add", ".");
+    git(sub, "commit", "--quiet", "-m", "Sub");
+    const { root } = await checkout(t);
+    git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "vendor");
+    git(root, "commit", "--quiet", "-m", "A submodule");
+    const index = () => readFile(join(root, ".git/modules/vendor/index"), "base64");
+    const before = await index();
+    const { files } = await changed(t, root, () => edit(root));
+    assert.deepEqual(files, [{ status: "M", path: "app.ts" }]);
+    assert.equal(await index(), before);
+  });
+
+  test("a folder that is no root of a checkout with a commit, and one with conflicts, say why", async (t) => {
+    const plain = await temporaryWorkspace(t, "studio-plain-");
+    const kept = join(await temporaryWorkspace(t, "studio-kept-"), "git");
+    await assert.rejects(snapshot(plain, kept), { message: texts.snapshots.noCheckout });
+    git(plain, "init", "--quiet");
+    await assert.rejects(snapshot(plain, kept), { message: texts.snapshots.noCommit });
+    await mkdir(join(plain, "inside"));
+    await assert.rejects(snapshot(join(plain, "inside"), kept), { message: texts.snapshots.notRoot });
+
+    const { root } = await checkout(t);
+    git(root, "checkout", "--quiet", "-b", "other");
+    await writeFile(join(root, "app.ts"), source.replace("return 1;", "return 3;"));
+    git(root, "commit", "--quiet", "-am", "Other");
+    git(root, "checkout", "--quiet", "-");
+    await edit(root);
+    git(root, "commit", "--quiet", "-am", "Main");
+    assert.throws(() => git(root, "merge", "other"));
+    await assert.rejects(snapshot(root, kept), { message: texts.snapshots.unresolved("app.ts") });
+  });
+});

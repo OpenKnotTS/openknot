@@ -1,0 +1,66 @@
+import { hookPhases, inputKinds, inputPortKinds, outputPortKinds, undecorated } from "./graph.ts";
+
+/** A relation that the primitives of OpenKnot declare: what a node of the kinds `from` says of a node of the kinds `to`. */
+type RelationRule = {
+  relation: string;
+  from: readonly string[];
+  to: readonly string[];
+  /** The graph that a patch makes does not hold the relation between two nodes, so that conformance does not ask for it. */
+  unobserved?: true;
+};
+
+const handlers = ["command", "query"];
+/** What Wire resolves as a requirement. */
+const injectable = [
+  ...new Set([...inputKinds, ...outputPortKinds]),
+  ...handlers,
+  "guard",
+  "flow-hook",
+  "operation",
+  "capability",
+  "unit",
+  "resource",
+  "config",
+  "hook",
+  "plug",
+];
+
+/**
+ * The relations that an application can declare, as the packages of OpenKnot type them and the analysis names them. They are of the
+ * framework, and not of what one application has: a plan can add the first event, publisher or guard of an application.
+ */
+export const relationRules: readonly RelationRule[] = [
+  { relation: "inputs", from: ["app"], to: [...inputKinds, "composition"] },
+  { relation: "providers", from: ["app"], to: [...injectable, "decoration"], unobserved: true },
+  { relation: "resourceOrder", from: ["app"], to: injectable, unobserved: true },
+  { relation: "startupTasks", from: ["app"], to: ["hook"], unobserved: true },
+  { relation: "shutdownTasks", from: ["app"], to: ["hook"], unobserved: true },
+  { relation: "members", from: ["composition"], to: ["expose", "writer", "operation", "reader"] },
+  { relation: "guards", from: ["expose", "topic", "broadcast"], to: ["guard"] },
+  { relation: "handler", from: ["expose"], to: [...handlers, "reader"] },
+  { relation: "handler", from: ["listener", "scheduler"], to: handlers },
+  { relation: "view", from: ["expose"], to: ["query"] },
+  { relation: "unitOfWork", from: ["expose", ...handlers], to: ["unit-of-work"] },
+  ...hookPhases.map((phase) => ({ relation: `hooks.${phase}`, from: ["unit-of-work"], to: ["flow-hook"] })),
+  {
+    relation: "requirements",
+    from: [...inputPortKinds, ...handlers, "guard", "flow-hook", "unit", "resource", "hook", "plug", "decoration"],
+    to: injectable,
+  },
+  // The logger, which is the one requirement of an operation that is no reader or operation, is a unit.
+  { relation: "requirements", from: ["operation"], to: ["reader", "operation", "unit"] },
+  { relation: "publishes", from: ["operation", "publisher"], to: ["event"], unobserved: true },
+  { relation: "listens", from: ["listener"], to: ["event"], unobserved: true },
+  { relation: "raises", from: ["operation"], to: ["error"], unobserved: true },
+  { relation: "errors", from: [...inputPortKinds, ...handlers, "guard", "flow-hook", "operation"], to: ["error"] },
+  { relation: "models", from: ["operation"], to: ["model"] },
+  { relation: "returns", from: ["operation"], to: ["model"], unobserved: true },
+  { relation: "model", from: ["writer"], to: ["model"] },
+  { relation: "capabilities", from: ["model"], to: ["capability"] },
+  { relation: "port", from: ["plug"], to: [...new Set([...inputPortKinds, ...outputPortKinds])] },
+  { relation: "target", from: ["decoration"], to: injectable.filter((kind) => !undecorated.has(kind)) },
+];
+
+/** The rule by which a node of a kind has a relation with a node of another, none when OpenKnot has no such relation. */
+export const relationRule = (from: string, relation: string, to: string) =>
+  relationRules.find((rule) => rule.relation === relation && rule.from.includes(from) && rule.to.includes(to));

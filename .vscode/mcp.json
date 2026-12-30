@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "openknot-studio": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${workspaceFolder}/openknot-studio/src/server.ts"]
+    }
+  }
+}

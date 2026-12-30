@@ -1,50 +1,64 @@
 import { texts } from "../../texts/index.ts";
-import { categories, hasPicker, modeOf } from "../categories.ts";
-import { fitDistance, fitTarget } from "./details.js";
+import { categories, categoryOf, defaultKind, hasPicker, modeOf } from "../categories.ts";
+import { closeFileView } from "./file-view.js";
+import { focusLeft } from "./focus-view.js";
+import { focusMode } from "./focus.js";
+import { clearPages, settlePages } from "./frame-pager.js";
 import { openImplementation } from "./lenses.js";
-import { V, clamp } from "./math.js";
 import { closeNodeMenu } from "./menu.js";
-import { categoryOfMode, graphTitle, hierarchy, isUow, kindOfMode } from "./model.js";
-import { marking } from "./review.js";
-import { applyScene, project, requestDraw } from "./scene.js";
+import { categoryOfMode, graphTitle, hierarchy, isUow, kindOfType, occurrences, ofView, pickOfMode } from "./model.js";
+import { mountPicker, showPicks } from "./picker.js";
+import { revealPlanKnot, syncReview } from "./review.js";
+import {
+  applyFilter,
+  applyScene,
+  cameraNow,
+  clearFrameFocus,
+  fitView,
+  fitted,
+  returnTo,
+  unfocusFrame,
+} from "./scene/index.js";
+import { describeView } from "./scene/layout.js";
 import { S } from "./state.js";
 
 export function architectureKey(id) {
-  if (hierarchy.has(id) && !hierarchy.get(id).alternate && !hierarchy.get(id).reference) {
+  if (hierarchy.has(id) && !hierarchy.get(id).alternate) {
     return id;
   }
-  const choices = [...hierarchy.values()].filter((o) => !o.alternate && !o.reference && o.id === id);
+  const choices = (occurrences.get(id) ?? []).filter((o) => !o.alternate);
   // Prefer the original architecture occurrence, not a Unit of Work scope copy.
   return choices.find((o) => !isUow(o.root))?.key || choices[0]?.key;
 }
 
-/** The picker of the kinds of the category that is shown: only a category that has kinds to pick shows it. */
+/** The picker of the kinds of the category that is shown: only a category that has any to pick shows it. */
 export function syncCategory() {
-  const category = categoryOfMode(S.graphMode),
-    kind = kindOfMode(S.graphMode),
-    picker = document.getElementById("kind-picker"),
-    kinds = S.pickers[category] ?? [];
+  const category = categoryOfMode(S.graphMode);
   document.getElementById("graph-view").value = category;
-  picker.replaceChildren(
-    ...[{ kind: "", label: texts.blueprint.picker.all }, ...kinds].map(({ kind: value, label }) => {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = label;
-      return option;
-    }),
-  );
-  picker.value = kind ?? "";
-  picker.hidden = !hasPicker(category);
+  showPicks(S.pickers[category], pickOfMode(S.graphMode) ?? "");
+  document.getElementById("kind-picker").hidden = !hasPicker(category);
+  const grouping = document.getElementById("operation-grouping");
+  grouping.hidden = pickOfMode(S.graphMode) !== "operation";
+  if (!grouping.hidden) {
+    grouping.querySelector("input").checked = S.graphMode === modeOf("behavior", "operation:grouped");
+  }
 }
 
-/** Show a category, and one kind of it when it has a picker; a card of it is opened when there is one. */
-export function openCategory(category, kind = null, focusId = null) {
-  switchGraph(modeOf(category, kind), focusId);
+/** Resolve the pages for a navigation target before laying out its scene. */
+export function applyNavigation(options = {}) {
+  const view = describeView();
+  settlePages(view.subject);
+  applyScene({ ...options, view });
+}
+
+/** Show a category, and one kind of it when it has a picker; a knot of it is opened when there is one. */
+export function openCategory(category, pick = null, focusId = null) {
+  const grouped = pick === "operation" && document.getElementById("group-by-model").checked;
+  switchGraph(modeOf(category, grouped ? "operation:grouped" : pick), focusId);
 }
 
 export function mountCategories() {
-  const view = document.getElementById("graph-view"),
-    picker = document.getElementById("kind-picker");
+  const view = document.getElementById("graph-view");
   view.replaceChildren(
     ...categories.map((category) => {
       const option = document.createElement("option");
@@ -55,23 +69,31 @@ export function mountCategories() {
   );
   view.setAttribute("aria-label", texts.blueprint.picker.category);
   view.title = texts.blueprint.picker.categoryTitle;
-  picker.setAttribute("aria-label", texts.blueprint.picker.label);
-  picker.title = texts.blueprint.picker.title;
-  view.addEventListener("change", () => openCategory(view.value));
-  picker.addEventListener("change", () => openCategory(categoryOfMode(S.graphMode), picker.value || null));
+  // A category opens on its default kind when the graph has knots of it: a view of a kind that no knot has is not built.
+  view.addEventListener("change", () => {
+    const kind = defaultKind[view.value];
+    openCategory(view.value, S.pickers[view.value].some((choice) => choice.pick === kind) ? kind : null);
+  });
+  document.querySelector("#operation-grouping span").textContent = texts.blueprint.groupByModel;
+  document.getElementById("group-by-model").addEventListener("change", () => {
+    const current = S.N[S.current.id];
+    openCategory("behavior", "operation", current?.type === texts.blueprint.kinds.operation ? S.current.id : null);
+  });
+  mountPicker((pick) => openCategory(categoryOfMode(S.graphMode), pick || null));
   syncCategory();
 }
 
-// The occurrence of a card that a row of another leads to: below it when it has one there, else anywhere in the view that is
-// shown, else in the architecture, else in the first of the other views that has the card, in the order that they are built
-// in. Nothing when no view has it: a row that leads nowhere is not a link.
+// Keep a requirement in its current view or category before crossing into the Application.
 export function linkedKey(fromKey, id) {
-  const here = [...hierarchy.values()].filter((o) => o.id === id && (o.alternate ?? "architecture") === S.graphMode);
+  const choices = occurrences.get(id);
+  const category = categoryOfMode(S.graphMode);
+  const kind = kindOfType(S.N[id]?.type);
   return (
-    here.find((o) => o.parent === fromKey)?.key ??
-    here[0]?.key ??
+    hierarchy.get(fromKey)?.children.find((key) => hierarchy.get(key).id === id) ??
+    choices?.find(ofView)?.key ??
+    (categoryOf(kind) === category ? occurrenceIn(modeOf(category, kind), id)?.key : undefined) ??
     architectureKey(id) ??
-    [...hierarchy.values()].find((o) => o.id === id && o.alternate)?.key
+    choices?.find((o) => o.alternate && !o.reference)?.key
   );
 }
 
@@ -82,56 +104,65 @@ export function openLinked(fromKey, id) {
   }
 }
 
-// The first occurrence of a card in a view: the root that shows it, or the card that holds it.
-export const occurrenceIn = (mode, id) => [...hierarchy.values()].find((o) => o.alternate === mode && o.id === id);
+// The first occurrence of a knot in a view: the root that shows it, or the knot that holds it. A knot that is only referred to
+// is not an occurrence of the knot.
+export const occurrenceIn = (mode, id) => occurrences.get(id)?.find((o) => o.alternate === mode && !o.reference);
 
-// The cards above an occurrence of a view, from its root, which are the way back from it.
+// The knots above an occurrence of a view, from its root, which are the way back from it.
 export const ancestorsOf = (o) => {
   const chain = [];
   for (let a = o.parent ? hierarchy.get(o.parent) : null; a; a = a.parent ? hierarchy.get(a.parent) : null) {
-    chain.unshift({ id: a.id, key: a.key, anchor: { ...a.home } });
+    chain.unshift({ id: a.id, key: a.key, view: a.alternate || "architecture" });
   }
   return chain;
 };
 
-// Open an occurrence of a view, which is the card that the view has now, with the way back to what it was.
+/** The step of the way back to where the view is now: the knot that is open, and the camera that it has there. */
+export const here = () => ({ ...S.current, view: S.graphMode, camera: cameraNow() });
+
+// Open an occurrence of a view, which is the knot that the view has now, with the way back to what it was.
 export function openOccurrence(o) {
-  S.history.push({ ...S.current }, ...ancestorsOf(o));
-  S.current = { id: o.id, key: o.key, anchor: { ...o.home } };
+  S.history.push(here(), ...ancestorsOf(o));
+  clearFrameFocus();
+  S.current = { id: o.id, key: o.key };
 }
 
-export function switchGraph(mode, focusId = null) {
-  if (S.reviewMode && mode !== "architecture") {
-    return;
-  }
+// A step is usable only while its view and its occurrence are still in the graph.
+export const liveStep = (step) => !!graphTitle(step.view) && (!step.key || hierarchy.has(step.key));
+
+export function switchGraph(mode, focusId = null, { preserveHistory = false, draw = true, restore = true } = {}) {
   if (!graphTitle(mode)) {
-    return;
+    return false;
   }
   if (S.graphMode === mode && !focusId) {
     resetOverview();
-    return;
+    return true;
   }
   closeNodeMenu();
+  closeFileView();
+  clearFrameFocus();
+  const leftFocus = S.graphMode === focusMode;
   if (S.graphMode === "architecture" && mode !== "architecture") {
-    S.savedArchitecture = {
-      current: { ...S.current, anchor: { ...S.current.anchor } },
-      history: S.history.map((h) => ({ ...h, anchor: { ...h.anchor } })),
-      goal: { ...S.goal, target: { ...S.goal.target } },
-    };
+    S.savedArchitecture = { current: { ...S.current }, history: [...S.history], camera: cameraNow() };
   }
   S.graphMode = mode;
+  clearPages();
   document.body.classList.toggle("alternate-graph", mode !== "architecture");
   syncCategory();
-  let restoreCamera = false;
-  if (mode === "architecture" && S.savedArchitecture) {
-    S.current = S.savedArchitecture.current;
-    S.history = S.savedArchitecture.history;
-    S.goal = S.savedArchitecture.goal;
-    restoreCamera = true;
-    S.savedArchitecture = null;
+  const saved = mode === "architecture" ? S.savedArchitecture : null;
+  if (saved && restore) {
+    S.current = saved.current;
+    S.history = saved.history.filter(liveStep);
+    S.view = saved.camera.view;
   } else {
-    S.current = { id: null, key: null, anchor: V() };
-    S.history = [];
+    S.current = { id: null, key: null };
+    if (!preserveHistory) {
+      S.history = [];
+    }
+    S.view = fitted();
+  }
+  if (mode === "architecture") {
+    S.savedArchitecture = null;
   }
   if (focusId && mode !== "architecture") {
     const o = occurrenceIn(mode, focusId);
@@ -139,16 +170,36 @@ export function switchGraph(mode, focusId = null) {
       openOccurrence(o);
     }
   }
-  applyScene(false, restoreCamera);
+  syncReview();
+  if (leftFocus) {
+    focusLeft();
+  }
+  if (draw) {
+    applyNavigation(saved && restore ? returnTo(saved.camera) : {});
+  }
+  return true;
+}
+
+/** Enter a step only after its view accepts the switch; history changes only after that succeeds. */
+export function enterStep(step, updateHistory = () => {}, { restore = false, preserveCamera = false } = {}) {
+  if (!liveStep(step)) {
+    return false;
+  }
+  if (step.view !== S.graphMode && !switchGraph(step.view, null, { preserveHistory: true, draw: false, restore })) {
+    return false;
+  }
+  updateHistory();
+  S.history = S.history.filter(liveStep);
+  const { view: _view, camera, ...current } = step;
+  S.current = current;
+  applyNavigation(camera ? returnTo(camera) : { preserveCamera });
+  return true;
 }
 
 export function openInArchitecture(id, implementation = false) {
   const key = architectureKey(id);
   if (!key) {
     return;
-  }
-  if (S.graphMode !== "architecture") {
-    switchGraph("architecture");
   }
   if (implementation && S.plugByPort[id]) {
     openImplementation(key);
@@ -157,33 +208,59 @@ export function openInArchitecture(id, implementation = false) {
   }
 }
 
+/**
+ * Select a knot by its ID, or one of the knots that are the same subject, where the user is: the one that the view that is shown
+ * has, and else the first that the architecture has, or that the first of the other views that has it has, which is then shown.
+ * A knot that is a reference to another is not the knot. Nothing when no view has any of them.
+ */
+export function focusKnot(ids) {
+  const here =
+    S.graphMode === "architecture" ? undefined : ids.map((id) => occurrenceIn(S.graphMode, id)?.key).find(Boolean);
+  const key =
+    here ??
+    ids.map(architectureKey).find(Boolean) ??
+    ids.map((id) => occurrences.get(id)?.find((o) => o.alternate && !o.reference)?.key).find(Boolean);
+  if (key) {
+    if (revealPlanKnot(hierarchy.get(key).id) && S.current.key === key) {
+      applyFilter();
+    } else {
+      select(key);
+    }
+  }
+}
+
+/** The occurrence in the scene that a key names, which a knot or a result of the search has: its own key, or its knot's. */
+const occurrenceOf = (key) => hierarchy.get(key) || hierarchy.get(architectureKey(key));
+
 export function select(key, bindingKey = null) {
-  const o = S.sceneNodes.get(key) || S.sceneNodes.get(architectureKey(key));
+  const o = occurrenceOf(key);
   if (!o) {
     return;
   }
   key = o.key;
   if (o.reference) {
+    // A knot of a view that is only referred to is opened where the view has it, or else in the view of its kind.
+    const kind = kindOfType(S.N[o.id].type),
+      category = categoryOf(kind);
+    const home =
+      o.alternate && (occurrenceIn(o.alternate, o.id) ?? (category && occurrenceIn(modeOf(category, kind), o.id)));
+    if (home) {
+      select(home.key, bindingKey);
+      return;
+    }
     const target = architectureKey(o.id);
     if (target && target !== key) {
       select(target, bindingKey);
       return;
     }
-    const alt = [...hierarchy.values()].find((x) => x.id === o.id && x.alternate);
-    if (alt && !S.reviewMode) {
+    const alt = occurrences.get(o.id)?.find((x) => x.alternate && !x.reference);
+    if (alt) {
       select(alt.key);
       return;
     }
     // A reference to an unexpanded contract can still be inspected in place.
   }
-  if (o.alternate && S.graphMode !== o.alternate) {
-    switchGraph(o.alternate, o.id);
-    return;
-  }
-  if (!o.alternate && S.graphMode !== "architecture") {
-    openInArchitecture(o.id);
-    return;
-  }
+  const mode = o.alternate || "architecture";
   if (
     S.bindingByUnit[o.id] &&
     !bindingKey &&
@@ -192,31 +269,55 @@ export function select(key, bindingKey = null) {
   ) {
     bindingKey = S.current.bindingKey;
   }
-  if (S.current.key === key && (S.current.bindingKey || null) === (bindingKey || null)) {
+  if (S.graphMode === mode && S.current.key === key && (S.current.bindingKey || null) === (bindingKey || null)) {
     return;
   }
-  S.reviewPicked = null;
-  S.history.push({ ...S.current, anchor: { ...S.current.anchor } });
-  S.current = { id: o.id, key, anchor: { ...o.end }, bindingKey };
-  applyScene();
+  const previous = here();
+  const crossing = S.graphMode !== mode;
+  enterStep(
+    { id: o.id, key, bindingKey, view: mode },
+    () => {
+      const known = new Set([S.current.key, ...S.history.map((step) => step.key), previous.key]);
+      if (crossing && mode === "architecture" && S.current.key !== previous.key) {
+        S.history.push(here());
+      }
+      if (liveStep(previous)) {
+        S.history.push(previous);
+      }
+      // A knot that the open knot has brought to its side is reached from it, which is the way back: no knot above it is.
+      const brought = hierarchy.get(key).joiners?.some((joiner) => joiner.key === previous.key);
+      S.history.push(
+        ...(brought
+          ? []
+          : ancestorsOf(hierarchy.get(key)).filter((above) => above.view === previous.view && !known.has(above.key))),
+      );
+      clearFrameFocus();
+    },
+    { restore: crossing && mode === "architecture" },
+  );
 }
 
 export function resetOverview() {
   if (!S.current.id) {
-    fit();
+    fitView();
     return;
   }
+  clearFrameFocus();
   S.history = [];
-  S.current = { id: null, key: null, anchor: V() };
-  applyScene();
+  S.current = { id: null, key: null };
+  applyNavigation();
 }
 
+/** Back first takes the camera off a frame that is focused, to the framing that it had, and then goes back a knot. */
 export function goBack() {
-  if (!S.current.id) {
+  if (unfocusFrame() || !S.current.id) {
     return;
   }
-  S.current = S.history.pop() || { id: null, key: null, anchor: V() };
-  applyScene();
+  const target = S.history.at(-1) || { id: null, key: null, view: S.graphMode };
+  const history = S.history.slice(0, -1);
+  enterStep(target, () => {
+    S.history = history;
+  });
 }
 
 export function goHistory(i) {
@@ -225,53 +326,9 @@ export function goHistory(i) {
   if (!target) {
     return;
   }
-  const at = S.history.indexOf(target);
-  S.history = S.history.slice(0, at);
-  S.current = target;
-  applyScene();
-}
-
-export function fit() {
-  S.goal = { target: fitTarget(), distance: fitDistance(), yaw: 0, pitch: 0 };
-  requestDraw();
-}
-
-export function zoomBy(f) {
-  S.goal.distance = clamp(S.goal.distance * f, fitDistance() * 0.58, fitDistance() * 1.85);
-  requestDraw();
-}
-
-export function setPosition(o) {
-  const p = project(o.p);
-  if (!p || o.alpha < 0.008) {
-    if (o.el) {
-      o.el.style.opacity = 0;
-    }
-    o.rect = null;
-    return;
-  }
-  const u = isUow(o.id) && !o.reference,
-    width = u ? 238 : 224,
-    height = o.el ? o.height : u ? 135 : 91,
-    worldWidth = u ? 5.7 : 5.2;
-  const scale = clamp(((S.focal / p.z) * worldWidth) / width, 0.13, 2.1),
-    w = width * scale,
-    h = height * scale,
-    x = p.x - w / 2,
-    y = p.y - h / 2;
-  o.rect = { x, y, w, h, cx: p.x, cy: p.y, z: p.z, scale };
-  if (o.el) {
-    const transform = `translate3d(${x.toFixed(2)}px,${y.toFixed(2)}px,0) scale(${scale.toFixed(4)})`,
-      opacity = (S.reviewHoverKey === o.key && marking() ? 1 : o.alpha * o.domMix).toFixed(3),
-      z = String(Math.round(500 - p.z * 5) + (o.key === S.current.key ? 150 : 0));
-    if (o.el.style.transform !== transform) {
-      o.el.style.transform = transform;
-    }
-    if (o.el.style.opacity !== opacity) {
-      o.el.style.opacity = opacity;
-    }
-    if (o.el.style.zIndex !== z) {
-      o.el.style.zIndex = z;
-    }
-  }
+  const history = S.history.slice(0, S.history.indexOf(target));
+  enterStep(target, () => {
+    clearFrameFocus();
+    S.history = history;
+  });
 }

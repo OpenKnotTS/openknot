@@ -39,12 +39,11 @@ test("the settings are the defaults until the user changes one, and reading them
   assert.deepEqual(read.structuredContent, defaultSettings);
   assert.deepEqual(defaultSettings, {
     appearance: {
-      graphLight: "light",
-      graphDark: "dark",
       codeLight: "default",
       codeDark: "default",
       syncWithHost: true,
       mode: "dark",
+      panelFontSize: 12,
     },
   });
   await assert.rejects(readFile(file, "utf8"), { code: "ENOENT" });
@@ -54,11 +53,19 @@ test("the settings are the defaults until the user changes one, and reading them
 test("a change is written as JSON whole and in one step, and the next reader has it, whichever server it reads from", async (t) => {
   const { client, file, start } = await connect(t);
 
-  const first = await call(client, "studio_settings_set", { appearance: { graphLight: "blueprint" } });
-  const second = await call(client, "studio_settings_set", { appearance: { syncWithHost: false, mode: "light" } });
+  const first = await call(client, "studio_settings_set", { appearance: { panelFontSize: 11 } });
+  const second = await call(client, "studio_settings_set", {
+    appearance: { syncWithHost: false, mode: "light", panelFontSize: 16 },
+  });
 
   const expected = {
-    appearance: { ...defaultSettings.appearance, graphLight: "blueprint", syncWithHost: false, mode: "light" },
+    ...defaultSettings,
+    appearance: {
+      ...defaultSettings.appearance,
+      syncWithHost: false,
+      mode: "light",
+      panelFontSize: 16,
+    },
   };
   assert.equal(first.isError, undefined);
   assert.deepEqual(second.structuredContent, expected);
@@ -74,17 +81,24 @@ test("a change that is not settings is refused and writes nothing", async (t) =>
   const { client, file } = await connect(t);
 
   for (const appearance of [
-    { graphLight: "dark" },
-    { graphDark: "light" },
+    { graphLight: "light" },
     { codeLight: "other" },
     { mode: "blueprint" },
+    { panelFontSize: "huge" },
+    { panelFontSize: 9 },
+    { panelFontSize: 25 },
+    { panelFontSize: 12.5 },
     { syncWithHost: "yes" },
     { unknown: 1 },
   ]) {
     const refused = await call(client, "studio_settings_set", { appearance });
     assert.equal(refused.isError, true, JSON.stringify(appearance));
   }
-  assert.equal((await call(client, "studio_settings_set", { other: {} })).isError, true);
+  // A key that is no row is refused, alone or beside a row, and so is a change that names no row.
+  for (const change of [{ other: {} }, {}, { appearance: { mode: "light" }, other: 1 }]) {
+    const refused = await call(client, "studio_settings_set", change);
+    assert.equal(refused.isError, true, JSON.stringify(change));
+  }
 
   await assert.rejects(readFile(file, "utf8"), { code: "ENOENT" });
 });
@@ -95,8 +109,8 @@ test("a file that is not valid settings is an error that names it, and nothing r
 
   for (const text of [
     "{ not json",
-    JSON.stringify({ appearance: { graphLight: "dark" } }),
-    JSON.stringify({ other: 1 }),
+    JSON.stringify({ appearance: { mode: "blueprint" } }),
+    JSON.stringify({ appearance: { panelFontSize: "medium" } }),
   ]) {
     await writeFile(file, text);
     for (const [name, args] of [
@@ -110,8 +124,8 @@ test("a file that is not valid settings is an error that names it, and nothing r
     assert.equal(await readFile(file, "utf8"), text);
   }
 
-  // The file of the user may name only the rows that it changes.
-  await writeFile(file, JSON.stringify({ appearance: { mode: "light" } }));
+  // What is no row of the settings is ignored where it is read, and what is a row still applies.
+  await writeFile(file, JSON.stringify({ appearance: { mode: "light", other: "dark" }, planning: { model: "opus" } }));
   assert.deepEqual((await call(client, "studio_settings_get")).structuredContent, {
     appearance: { ...defaultSettings.appearance, mode: "light" },
   });
@@ -150,19 +164,8 @@ test("the file is in the configuration directory of the user", () => {
 });
 
 test("the mode is the host's when it is followed and the host says it, and the themes are those of the mode", () => {
-  const settings = { ...defaultSettings.appearance, graphLight: "blueprint", graphDark: "blueprint" } as const;
-
-  assert.deepEqual(appearanceOf(settings, "light"), { mode: "light", graph: "blueprint", code: "default-light" });
-  assert.deepEqual(appearanceOf(defaultSettings.appearance, "light"), {
-    mode: "light",
-    graph: "light",
-    code: "default-light",
-  });
-  assert.deepEqual(appearanceOf(defaultSettings.appearance, "dark"), {
-    mode: "dark",
-    graph: "dark",
-    code: "default-dark",
-  });
+  assert.deepEqual(appearanceOf(defaultSettings.appearance, "light"), { mode: "light", code: "default-light" });
+  assert.deepEqual(appearanceOf(defaultSettings.appearance, "dark"), { mode: "dark", code: "default-dark" });
   // Not followed, the host does not decide; and a host that does not say its theme leaves the user's mode.
   assert.equal(
     appearanceOf({ ...defaultSettings.appearance, syncWithHost: false, mode: "light" }, "dark").mode,
@@ -178,13 +181,14 @@ test("writes of one file made at once are made one after the other, and every ch
     await writeSettings({ appearance: {} }, path);
 
     const written = await Promise.all([
-      writeSettings({ appearance: { graphLight: "blueprint" } }, path),
+      writeSettings({ appearance: { panelFontSize: 16 } }, path),
       writeSettings({ appearance: { syncWithHost: false } }, path),
       writeSettings({ appearance: { mode: "light" } }, path),
     ]);
 
     const expected = {
-      appearance: { ...defaultSettings.appearance, graphLight: "blueprint", syncWithHost: false, mode: "light" },
+      ...defaultSettings,
+      appearance: { ...defaultSettings.appearance, panelFontSize: 16, syncWithHost: false, mode: "light" },
     };
     assert.deepEqual(await readSettings(path), expected, `round ${round}`);
     assert.deepEqual(written[2], expected);

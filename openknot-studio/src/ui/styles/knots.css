@@ -1,0 +1,513 @@
+.node {
+  /*
+   * The marker of a knot: its size (markerPixels in knot-size.ts), and the space between it and what is said beside it, which what is
+   * said below it is aligned with. The height of the knot is the sum that knot-size.ts gives, of the lines that are fixed here.
+   */
+  --dot: var(--plain-marker);
+  --dot-gap: var(--knot-marker-gap);
+  --marker: var(--text);
+  --raised-z-index: 1000;
+  position: absolute;
+  left: 0;
+  top: 0;
+  text-align: left;
+  pointer-events: auto;
+  transform-origin: 0 0;
+  background: none;
+  border: 0;
+  width: var(--plain-width);
+  min-height: var(--knot-height, var(--plain-height));
+  padding: var(--plain-padding-top) var(--plain-padding-inline) var(--plain-padding-bottom);
+  cursor: pointer;
+  overflow: visible;
+  user-select: none;
+  color: var(--text);
+}
+/* Fade only the backdrop around the visible rows. The knot keeps its original hit area. */
+.node:not([inert])::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  inset: -18px auto -18px -24px;
+  width: calc(min(100%, var(--content-width, 100%)) + 48px);
+  backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--bg) 26%, transparent);
+  mask-image: radial-gradient(ellipse closest-side, black 44%, rgb(0 0 0 / 90%) 58%, transparent 100%);
+}
+/* A knot is kept on a layer of its own only while the scene moves: at rest it is drawn at the size that it has on the screen. */
+#nodes.moving .node {
+  will-change: transform, opacity;
+}
+.node:hover:where(
+    body:not(.review-has-plan) .node,
+    .review-ok,
+    .review-change,
+    .review-rename,
+    .review-new,
+    .review-remove
+  ) {
+  z-index: var(--raised-z-index) !important;
+}
+.node:hover:where(
+    body:not(.review-has-plan) .node,
+    .review-ok,
+    .review-change,
+    .review-rename,
+    .review-new,
+    .review-remove
+  )
+  .node-name,
+.node:focus-visible .node-name {
+  color: var(--accent);
+}
+/* A knot of the background that the pointer is on is shown over every other, a focused one too. */
+.node.peek {
+  --raised-z-index: 1100;
+  z-index: var(--raised-z-index) !important;
+}
+/* The focus is a ring around the marker: a status colours the marker and the name, and strikes the name through, and does not touch it. */
+.node:focus-visible {
+  outline: none;
+}
+.node:focus-visible .node-icon {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+/* What the knot is, above its name: it is aligned with the name, and not with the marker that lies before it. */
+.node-type {
+  font-size: 11px;
+  line-height: var(--knot-kind-line);
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  margin-bottom: var(--plain-kind-gap);
+  padding-left: calc(var(--dot) + var(--dot-gap));
+}
+.node-output {
+  display: block;
+  margin-top: var(--knot-path-gap);
+  font-size: 12px;
+  line-height: var(--knot-path-line);
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.node:not([inert]):focus-visible:has(.node-output) {
+  z-index: var(--raised-z-index) !important;
+}
+.node:not([inert]):is(:hover, :focus-visible) .node-output {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.node-detail .full-path,
+.node-detail[title]:hover > span > :first-child {
+  display: none;
+}
+.node-detail[title]:hover .full-path {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.node-type,
+.node-body,
+.node-extra {
+  width: fit-content;
+  max-width: 100%;
+}
+.node-extra {
+  max-width: calc(100% - var(--dot) - var(--dot-gap));
+}
+.node-body {
+  display: flex;
+  align-items: center;
+  gap: var(--dot-gap);
+}
+/*
+ * The marker: a round dot, dark, and the accent where the knot is open. A knot of infrastructure has a hexagon that has its kind in it.
+ * The box of the marker is round and is only what the focus ring surrounds; the shape that is seen is drawn by its ::before, so that
+ * a clipped shape does not clip the ring.
+ */
+.node-icon {
+  width: var(--dot);
+  height: var(--dot);
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--bg);
+}
+.node-icon::before {
+  content: "";
+  grid-area: 1 / 1;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--marker);
+}
+.node-icon svg {
+  display: none;
+  grid-area: 1 / 1;
+}
+.node.infrastructure .node-icon::before,
+.node.style-metadata .node-icon::before {
+  border-radius: 0;
+  clip-path: polygon(50% 0, 93% 25%, 93% 75%, 50% 100%, 7% 75%, 7% 25%);
+}
+.node.infrastructure .node-icon svg,
+.node.style-metadata .node-icon svg {
+  display: block;
+  width: calc(var(--dot) * 0.55);
+  height: calc(var(--dot) * 0.55);
+}
+.node-name {
+  font-size: 14px;
+  line-height: var(--plain-name-line);
+  font-weight: 700;
+  letter-spacing: -0.25px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 0.18s;
+}
+.node-detail {
+  font-size: 11px;
+  line-height: var(--knot-path-line);
+  margin-top: var(--knot-path-gap);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/*
+ * What the open knot is for, in its own words, under its path: it is in the column of the name. It has the room that knot-size.ts
+ * keeps for it (descriptionPixels). On hover or keyboard focus, longer text grows past the reserved height.
+ */
+.node-description {
+  --description-clamp: var(--description-lines);
+  margin: var(--description-gap) 0 0 calc(var(--dot) + var(--dot-gap));
+  min-height: var(--description-height);
+  font-size: 11px;
+  line-height: var(--description-line);
+  color: var(--muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--description-clamp);
+  line-clamp: var(--description-clamp);
+}
+.node:not([inert]):is(:hover, :focus-visible):has(> .node-description) {
+  z-index: var(--raised-z-index) !important;
+  > .node-description {
+    --description-clamp: none;
+    display: block;
+  }
+}
+.node-copy {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+/* What a knot declares and no knot says: a line for each, as high as knot-size.ts says, as its label and what it declares, below the name. */
+.node-extra {
+  margin: var(--detail-gap) 0 0 calc(var(--dot) + var(--dot-gap));
+}
+.node.style-metadata {
+  display: flex;
+  align-items: center;
+  cursor: text;
+  user-select: text;
+}
+.node-details {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: calc(var(--knot-height) - var(--plain-padding-top) - var(--plain-padding-bottom));
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+.node-detail-row {
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.node-detail-row + .node-detail-row {
+  margin-top: 6px;
+}
+.node-detail-row span {
+  font-size: 11px;
+  line-height: var(--detail-row);
+  color: var(--muted);
+  font-weight: 500;
+  letter-spacing: normal;
+}
+.node-detail-row strong {
+  white-space: pre-line;
+  font-size: 12px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--text);
+}
+/* What a knot says that it is besides its kind: it has decorations, which the open knot lists. */
+.node-decorated {
+  --badge-border: 1px;
+  flex: none;
+  padding: 0 4px;
+  line-height: calc(var(--knot-kind-line) - 2 * var(--badge-border));
+  border: var(--badge-border) solid var(--line);
+  border-radius: 3px;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+}
+/*
+ * The guards of a knot wrap it: a line around what it says, with a seal on its lower edge, clear of the label and the pages of a
+ * frame. The seal names the only guard, or says how many they are, and opens downward to the names of all under the pointer.
+ */
+.node:has(.node-guarded) {
+  --seal: var(--guard-seal);
+  padding-bottom: calc(var(--plain-padding-bottom) + var(--seal) / 2);
+}
+.node-guarded {
+  position: absolute;
+  pointer-events: none;
+  inset: 0 auto 0 0;
+  width: min(100%, var(--content-width, 100%));
+  border: 1.5px solid color-mix(in srgb, var(--marker) 45%, transparent);
+  border-radius: 12px;
+}
+.guard-seal {
+  position: absolute;
+  pointer-events: auto;
+  top: calc(100% - var(--seal) / 2);
+  right: 10px;
+  max-width: calc(100% - 20px);
+  display: flex;
+  gap: 0.4em;
+  padding: 0 0.8em 0 0.5em;
+  border-radius: calc(var(--seal) / 2);
+  font-size: calc(var(--seal) / 1.8);
+  line-height: var(--seal);
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--bg);
+  background: var(--marker);
+}
+.guard-seal svg {
+  flex: none;
+  width: 1.2em;
+  height: var(--seal);
+}
+.guard-label {
+  display: flex;
+  min-width: 0;
+}
+/* A name that has no room gives up its beginning first, and keeps the part that tells it from the others. */
+.guard-label span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.guard-label span:last-child {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+.guard-list,
+.node:is(:hover, :focus-visible) .guard-label {
+  display: none;
+}
+.node:is(:hover, :focus-visible) .guard-seal {
+  max-width: none;
+}
+.node:is(:hover, :focus-visible) .guard-list {
+  display: grid;
+}
+/* What a knot lists is opened and closed by a link in it, and its rows are as high as a row of what it declares, and scroll. */
+.node-expand {
+  height: var(--detail-row);
+  line-height: var(--detail-row);
+  font-size: 11px;
+  color: var(--muted);
+  width: fit-content;
+  white-space: nowrap;
+}
+[data-expand]::after {
+  content: "";
+  display: inline-block;
+  width: 0.4em;
+  height: 0.4em;
+  margin: 0 0.35em 0.12em 0.5em;
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+[aria-expanded="true"] [data-expand]::after {
+  transform: rotate(135deg);
+}
+.node-expand:hover {
+  color: var(--accent);
+}
+.node-list {
+  max-height: var(--list-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+/* The browser takes a finger on a list to scroll it, also one that shows all that it has: that one leaves the finger to the view. */
+:is(.node-details, .node-list, .knot-sections):not(.scrolled) {
+  touch-action: none;
+}
+.node-list-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  height: var(--detail-row);
+  min-width: 0;
+  line-height: var(--detail-row);
+  white-space: nowrap;
+}
+.node-list-row strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text);
+}
+.node-list-row span {
+  flex: none;
+  font-size: 9px;
+  color: var(--muted);
+}
+.node-list-row[data-knot-link] {
+  cursor: pointer;
+}
+.node-list-row[data-knot-link]:hover strong {
+  color: var(--accent);
+}
+/* The relations that a Plan takes away are said as removed knots are: in their colour, struck through; the Removed filter hides them. */
+.node-list-row.review-remove strong {
+  color: var(--review-status);
+  text-decoration: line-through;
+}
+.review-hide-remove .node-list-row.review-remove {
+  display: none;
+}
+.node.style-errors {
+  --marker: var(--muted);
+}
+.detail-fields {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 3px 8px;
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.detail-fields dt {
+  font-weight: 600;
+  color: var(--text);
+}
+.detail-fields dt.field-part {
+  grid-column: 1 / -1;
+}
+.detail-fields dd {
+  margin: 0;
+  color: var(--muted);
+}
+.node.selected {
+  --marker: var(--accent);
+}
+.node.uow {
+  /* The marker of a Unit of Work (markerPixels in knot-size.ts). */
+  --dot: var(--uow-marker);
+  width: var(--uow-width);
+  padding: var(--uow-padding-top) var(--uow-padding-inline) var(--uow-padding-bottom);
+  min-height: var(--knot-height, var(--uow-height));
+}
+.node.uow .node-type {
+  margin-bottom: var(--uow-kind-gap);
+}
+.node.uow .node-name {
+  font-size: 17px;
+  line-height: var(--uow-name-line);
+  letter-spacing: -0.5px;
+}
+.node.selected .node-type {
+  color: var(--accent);
+}
+.node.selected .node-name {
+  font-size: 15px;
+}
+.node.uow.selected .node-name {
+  font-size: 17px;
+}
+/* Keep actions reachable when only the name is readable at the fitted distance. */
+.node.compact:not(.style-metadata) .node-name {
+  font-size: var(--compact-name);
+  line-height: max(var(--plain-name-line), 1.1em);
+}
+.node.compact:not(.passive) .node-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.node.compact .node-list-row strong,
+.node.compact .node-detail-row span,
+.node.compact .node-detail-row strong {
+  font-size: min(14px, 0.8 * var(--compact-name));
+}
+.node.compact .detail-fields {
+  font-size: min(14px, 0.72 * var(--compact-name));
+}
+.node.style-metadata:has(.detail-fields):is(:hover, :focus-within) {
+  z-index: var(--raised-z-index) !important;
+  width: max-content;
+  max-width: calc(2 * var(--plain-width));
+}
+.node.style-metadata:is(:hover, :focus-within) .node-details:has(.detail-fields) {
+  max-height: calc(2 * var(--knot-height));
+}
+.node.compact:has(.node-guarded) {
+  --seal: max(var(--guard-seal), 1.2 * var(--compact-name));
+}
+.node.compact .node-output {
+  font-size: min(16px, 0.8 * var(--compact-name));
+  line-height: 1.15;
+}
+.node.compact .node-detail:not(:has(.plug-link)),
+.node.compact .node-type:not(:has(.review-state, .node-decorated)) {
+  display: none;
+}
+.node.compact .node-expand {
+  font-size: min(15px, 0.85 * var(--compact-name));
+  line-height: 1.15;
+  height: auto;
+}
+.floating-label {
+  position: absolute;
+  pointer-events: none;
+  font-size: 11px;
+  line-height: var(--label-line);
+  white-space: nowrap;
+  color: var(--muted);
+  transform: translate(-50%, -50%);
+}
+.floating-label span {
+  color: var(--faint);
+  margin-left: var(--label-count-gap);
+}
+/* The pager of the frame in pages that the camera is on alone is as bright as the frame is. */
+.frame-pager.focused {
+  color: var(--accent);
+}
+.frame-pager.focused .btn {
+  border-color: var(--accent);
+}

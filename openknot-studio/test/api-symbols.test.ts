@@ -1,21 +1,101 @@
-import { openKnotApi } from "../src/api-symbols.ts";
-import { analysisSnapshot } from "../src/commonjs-snapshot.ts";
+import { declaredApi, indexCallSymbols, openKnotApi, symbolAt } from "../src/api-symbols.ts";
+import { analysisSnapshot, commonjsModule } from "../src/commonjs-snapshot.ts";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isCallExpression } from "typescript/unstable/ast";
-import type { Node } from "typescript/unstable/ast";
+import type { CallExpression, Node } from "typescript/unstable/ast";
 
-async function installWire(root: string) {
+async function installWire(root: string, types = "export declare function runApplication(value: unknown): void;") {
   const pkg = join(root, "node_modules/@openknot-ts/wire");
   await mkdir(pkg, { recursive: true });
   await writeFile(join(pkg, "package.json"), JSON.stringify({ name: "@openknot-ts/wire", types: "index.d.ts" }));
-  await writeFile(join(pkg, "index.d.ts"), "export declare function runApplication(value: unknown): void;");
+  await writeFile(join(pkg, "index.d.ts"), types);
   await writeFile(join(pkg, "index.js"), "exports.runApplication = function runApplication() {};");
 }
+
+test("call lookups share one batch and retain missing symbols and shadowed bindings", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "studio-api-calls-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "main.ts");
+  await writeFile(
+    file,
+    `const run = () => 1;
+const api = { run };
+run(); missing(); api.run(); api["run"]();
+{ const run = () => 2; run(); }`,
+  );
+  const { api, projectForFile } = analysisSnapshot([file]);
+  try {
+    const project = projectForFile(file)!;
+    const calls: CallExpression[] = [];
+    const visit = (node: Node): void => {
+      if (isCallExpression(node)) {
+        calls.push(node);
+      }
+      node.forEachChild(visit);
+    };
+    visit(project.program.getSourceFile(file)!);
+    const expected = calls.map((call) => project.checker.getSymbolAtLocation(call.expression));
+    const lookup = t.mock.method(project.checker, "getSymbolAtLocation");
+    indexCallSymbols(project, calls);
+    indexCallSymbols(project, calls);
+    const symbols = calls.map((call) => symbolAt(project, call.expression));
+    assert.deepEqual(symbols, expected);
+    assert.equal(symbols[1], undefined);
+    assert.notEqual(symbols[0], symbols[4]);
+    assert.equal(lookup.mock.callCount(), 1);
+  } finally {
+    api.close();
+  }
+});
+
+test("only potential definition factories require call inference, including overloads and generic returns", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "studio-api-signatures-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await installWire(root, 'export interface Unit { readonly kind: "unit" }');
+  await writeFile(
+    join(root, "factory.d.ts"),
+    `import type { Unit } from "@openknot-ts/wire";
+interface Box<T> { value: T }
+export declare function box<T>(value: T): Box<T>;
+export declare function select(value: false): Box<number>;
+export declare function select(value: true): Unit;
+export declare function choose<T extends boolean>(value: T): T extends true ? Unit : Box<number>;
+export declare function identity<T>(value: T): T;
+export declare const unit: Unit;`,
+  );
+  const file = join(root, "main.ts");
+  await writeFile(
+    file,
+    `import { box, select, choose, identity, unit } from "./factory";
+function local() { return unit; }
+local(); box(1); box(unit); select(false); select(true); choose(false); choose(true); identity(1); identity(unit);`,
+  );
+  const { api, projectForFile } = analysisSnapshot([file]);
+  try {
+    const project = projectForFile(file)!;
+    const inference = t.mock.method(project.checker, "getResolvedSignature");
+    const units: string[] = [];
+    const visit = (node: Node): void => {
+      if (isCallExpression(node) && declaredApi(project, node)?.name === "unit") {
+        units.push(node.getText());
+      }
+      node.forEachChild(visit);
+    };
+    visit(project.program.getSourceFile(file)!);
+    assert.deepEqual(units, ["select(true)", "choose(true)", "identity(unit)"]);
+    assert.deepEqual(
+      inference.mock.calls.map(({ arguments: [call] }) => call.getText()),
+      ["select(false)", "select(true)", "choose(false)", "choose(true)", "identity(1)", "identity(unit)"],
+    );
+  } finally {
+    api.close();
+  }
+});
 
 test("resolves API symbols through aliases and re-exports, excluding shadows", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-api-symbols-"));
@@ -316,6 +396,41 @@ test("ambient custom require is not treated as the module system require", async
   }
 });
 
+test("CommonJS lookups preserve the importing project and resolve in any order", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "studio-api-projects-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const files = [];
+  for (const name of ["configured", "inferred"]) {
+    const dir = join(root, name);
+    await mkdir(dir);
+    if (name === "configured") {
+      await writeFile(
+        join(dir, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { allowJs: true }, files: ["main.cts"] }),
+      );
+    }
+    const file = join(dir, "main.cts");
+    await writeFile(file, 'require("./first.cjs"); require("./missing"); require("./last.cjs");');
+    await writeFile(join(dir, "first.cjs"), "exports.first = 1;");
+    await writeFile(join(dir, "last.cjs"), "exports.last = 2;");
+    files.push(file);
+  }
+  const { api, projectForFile } = analysisSnapshot(files);
+  try {
+    for (const file of files) {
+      const project = projectForFile(file)!;
+      const lookup = (name: string) => commonjsModule(project, file, name);
+      const last = lookup("./last.cjs");
+      assert.equal(last?.runtime, join(dirname(file), "last.cjs"));
+      assert.equal(lookup("./missing"), undefined);
+      assert.equal(lookup("./first.cjs")?.runtime, join(dirname(file), "first.cjs"));
+      assert.equal(lookup("./last.cjs"), last);
+    }
+  } finally {
+    api.close();
+  }
+});
+
 test("unshadowed CommonJS require resolves an OpenKnot package", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-api-cjs-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -337,6 +452,37 @@ test("unshadowed CommonJS require resolves an OpenKnot package", async (t) => {
     };
     visit(project.program.getSourceFile(file)!);
     assert.deepEqual(found, [{ package: "@openknot-ts/wire", name: "runApplication" }]);
+  } finally {
+    snapshot.dispose();
+    api.close();
+  }
+});
+
+test("a rest element of a destructuring is no member of what it destructures", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "studio-api-rest-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await installWire(root);
+  const file = join(root, "main.ts");
+  await writeFile(
+    file,
+    'import * as wire from "@openknot-ts/wire";\nconst { runApplication: named } = wire; const { ...runApplication } = wire;\nnamed({}); (runApplication as unknown as typeof named)({});',
+  );
+  await writeFile(
+    join(root, "tsconfig.json"),
+    JSON.stringify({ compilerOptions: { moduleResolution: "bundler", module: "esnext" }, include: ["*.ts"] }),
+  );
+  const { api, snapshot } = analysisSnapshot([file]);
+  try {
+    const project = snapshot.getDefaultProjectForFile(file)!;
+    const calls: boolean[] = [];
+    const visit = (node: Node): void => {
+      if (isCallExpression(node)) {
+        calls.push(!!openKnotApi(project, node.expression));
+      }
+      node.forEachChild(visit);
+    };
+    visit(project.program.getSourceFile(file)!);
+    assert.deepEqual(calls, [true, false]);
   } finally {
     snapshot.dispose();
     api.close();

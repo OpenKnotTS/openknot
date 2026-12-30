@@ -1,29 +1,30 @@
 import { texts } from "../../texts/index.ts";
 import { stage } from "./dom.js";
+import { goesOn } from "./flow.js";
 import { clamp } from "./math.js";
 import { goBack } from "./navigation.js";
 import { selectedCode, sourceCodeView } from "./source.js";
 import { S } from "./state.js";
 
 // Right-click on the canvas background navigates back one level.
-// Right-click on a card opens what can be attached to it, without changing the current focus.
-// Right-click on code that is selected in the source preview opens what can be attached to that code.
+// Right-click on a knot opens what the chat can be asked of it, without changing the current focus.
+// Right-click on code that is selected in the source preview opens what the chat can be asked of that code.
 const nodeMenu = document.getElementById("node-menu");
-
-const commentForm = document.getElementById("menu-comment"),
-  commentInput = document.getElementById("menu-comment-input");
-
 const actions = [...nodeMenu.querySelectorAll("[data-context-action]")];
+/** The field that takes the place of the actions when a question is asked, and what it says that the question is of. */
+const ask = document.getElementById("ask"),
+  askAbout = document.getElementById("ask-about"),
+  question = document.getElementById("ask-question");
 
-// What the menu is about: a card, by what names it.
-function cardSubject(id) {
-  const d = S.N[id];
-  return {
-    kind: "card",
-    type: d.type,
-    name: d.name,
-    ...(d.source ? { place: `${d.source.path}:${d.source.line}` } : {}),
-  };
+/** What the menu is opened on, a knot of the graph by its id or code, what had the focus before it, and the point that it is at. */
+let target = null,
+  invoker = null,
+  at = { x: 0, y: 0 };
+
+/** Put the menu at its point, or as near to it as the page has room for what it holds. */
+function place() {
+  nodeMenu.style.left = clamp(at.x, 6, Math.max(6, innerWidth - nodeMenu.offsetWidth - 6)) + "px";
+  nodeMenu.style.top = clamp(at.y, 6, Math.max(6, innerHeight - nodeMenu.offsetHeight - 6)) + "px";
 }
 
 export function closeNodeMenu(restoreFocus = false) {
@@ -31,56 +32,73 @@ export function closeNodeMenu(restoreFocus = false) {
     return;
   }
   nodeMenu.hidden = true;
-  commentForm.hidden = true;
-  S.contextTarget = null;
-  if (restoreFocus && S.contextInvoker?.isConnected) {
-    S.contextInvoker.focus({ preventScroll: true });
+  if (restoreFocus && invoker?.isConnected) {
+    invoker.focus({ preventScroll: true });
   }
-  S.contextInvoker = null;
+  target = invoker = null;
 }
 
-function openNodeMenu(e, subject, invoker) {
+function openNodeMenu(e, subject, opener) {
   e.preventDefault();
-  S.contextTarget = subject;
-  S.contextInvoker = invoker;
+  target = subject;
+  invoker = opener;
   nodeMenu.hidden = false;
-  commentForm.hidden = true;
-  const available = S.host.attachments.available();
+  nodeMenu.role = "menu";
+  ask.hidden = true;
+  const unsaid = S.host.unsendable();
   for (const button of actions) {
-    const action = button.dataset.contextAction;
-    // What is asked of code is to be explained or commented, and not to be analyzed.
-    button.hidden = action === "analyze" && subject.kind === "code";
-    button.disabled = !available;
-    button.title = available ? "" : texts.attachments.unavailable;
+    button.hidden =
+      button.dataset.contextAction === "narrate" &&
+      (subject.kind !== "knot" || !goesOn(S.N, S.graphLayouts, subject.id));
+    button.disabled = !!unsaid;
+    button.title = unsaid;
   }
   nodeMenu.setAttribute(
     "aria-label",
-    subject.kind === "card" ? texts.attachments.menuCard : texts.attachments.menuCode,
+    subject.kind === "knot" ? texts.attachments.menuKnot : texts.attachments.menuCode,
   );
   const r = invoker.getBoundingClientRect();
   const keyboard = e.clientX === 0 && e.clientY === 0;
-  const x = keyboard ? r.right : e.clientX,
-    y = keyboard ? r.top : e.clientY;
-  nodeMenu.style.left = clamp(x, 6, Math.max(6, innerWidth - nodeMenu.offsetWidth - 6)) + "px";
-  nodeMenu.style.top = clamp(y, 6, Math.max(6, innerHeight - nodeMenu.offsetHeight - 6)) + "px";
+  at = keyboard ? { x: r.right, y: r.top } : { x: e.clientX, y: e.clientY };
+  place();
   (actions.find((button) => !button.disabled && !button.hidden) ?? nodeMenu).focus({ preventScroll: true });
 }
+
+/** The question is written where the menu is, which says what it is of. */
+function openAsk() {
+  for (const button of actions) {
+    button.hidden = true;
+  }
+  askAbout.textContent = texts.attachments.askAbout(
+    target.kind === "knot" ? S.N[target.id].name : `${target.path}:${target.line}`,
+  );
+  nodeMenu.role = "dialog";
+  nodeMenu.setAttribute("aria-label", askAbout.textContent);
+  question.value = "";
+  ask.hidden = false;
+  place();
+  question.focus({ preventScroll: true });
+}
+
+/** Say in the chat what was chosen, of what the menu was opened on. */
+function say(said) {
+  const asked = { ...said, target };
+  closeNodeMenu(true);
+  S.host.say(asked);
+}
+/** Take what the menu was opened on to the chat with a question of it, or with none: then the user writes there what they want of it. */
+const add = (written) => say({ action: "ask", question: written });
+const addQuestion = () => add(question.value.trim());
 
 export function mountMenu() {
   stage.addEventListener("contextmenu", (e) => {
     e.preventDefault();
-    const card = e.target.closest(".node:not(.inactive), .group-panel .member");
-    if (card && S.N[card.dataset.id]) {
-      openNodeMenu(e, cardSubject(card.dataset.id), card);
+    const knot = e.target.closest(".node:not(.inactive)");
+    if (knot && S.N[knot.dataset.id]) {
+      openNodeMenu(e, { kind: "knot", id: knot.dataset.id }, knot);
     } else {
       closeNodeMenu();
       goBack();
-    }
-  });
-  document.getElementById("arch-nav").addEventListener("contextmenu", (e) => {
-    const card = e.target.closest("[data-nav]");
-    if (card && S.N[card.dataset.nav]) {
-      openNodeMenu(e, cardSubject(card.dataset.nav), card);
     }
   });
   sourceCodeView.addEventListener("contextmenu", (e) => {
@@ -89,17 +107,24 @@ export function mountMenu() {
       openNodeMenu(e, code, sourceCodeView);
     }
   });
-  const labels = texts.attachments;
   for (const button of actions) {
-    button.querySelector("span").textContent = labels[button.dataset.contextAction];
+    button.querySelector("span").textContent = texts.attachments[button.dataset.contextAction];
   }
-  commentInput.setAttribute("aria-label", labels.commentLabel);
-  commentInput.placeholder = labels.commentPlaceholder;
-  document.getElementById("menu-comment-add").textContent = labels.add;
+  question.placeholder = texts.attachments.askPlaceholder;
+  const button = document.getElementById("ask-add");
+  button.textContent = texts.attachments.add;
+  button.addEventListener("click", addQuestion);
+  // Enter takes the question to the chat, as it sends in one, and Shift+Enter is a new line; one that ends a composition is of it.
+  question.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      addQuestion();
+    }
+  });
   document.addEventListener(
     "pointerdown",
     (e) => {
-      if (!nodeMenu.hidden && !nodeMenu.contains(e.target)) {
+      if (!nodeMenu.contains(e.target)) {
         closeNodeMenu();
       }
     },
@@ -108,8 +133,8 @@ export function mountMenu() {
   window.addEventListener("resize", () => closeNodeMenu());
   stage.addEventListener("wheel", () => closeNodeMenu(), { passive: true });
   nodeMenu.addEventListener("keydown", (e) => {
-    // The keys that move among the items are the field's own where the user is writing: its caret goes by them.
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) || e.target.closest("input, textarea")) {
+    // In the field these keys are of the text.
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) || e.target === question) {
       return;
     }
     e.preventDefault();
@@ -125,41 +150,19 @@ export function mountMenu() {
   });
   nodeMenu.addEventListener("click", (e) => {
     const button = e.target.closest("[data-context-action]");
-    if (!button || !S.contextTarget) {
+    if (!button || !target) {
       return;
     }
-    if (button.dataset.contextAction === "comment") {
-      // The comment is written in the menu, and is added once it is said.
-      for (const item of actions) {
-        item.hidden = true;
-      }
-      commentForm.hidden = false;
-      commentInput.value = "";
-      commentInput.focus({ preventScroll: true });
-      return;
-    }
-    const attachment = { action: button.dataset.contextAction, subject: S.contextTarget };
-    closeNodeMenu();
-    void S.host.attachments.add(attachment);
-  });
-  // The page is a sandboxed frame, which submits no form: the comment is added by Enter or by its button.
-  const addComment = () => {
-    const comment = commentInput.value.trim();
-    if (!comment || !S.contextTarget) {
-      return;
-    }
-    const attachment = { action: "comment", subject: S.contextTarget, comment };
-    closeNodeMenu();
-    void S.host.attachments.add(attachment);
-  };
-  commentInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      addComment();
+    const action = button.dataset.contextAction;
+    if (action === "ask") {
+      openAsk();
+    } else if (action === "add") {
+      add("");
+    } else {
+      say({ action });
     }
   });
-  document.getElementById("menu-comment-add").addEventListener("click", addComment);
-  // Escape dismisses the menu/dialog first, without also navigating the graph.
+  // Escape dismisses the menu first, without also navigating the graph.
   document.addEventListener(
     "keydown",
     (e) => {

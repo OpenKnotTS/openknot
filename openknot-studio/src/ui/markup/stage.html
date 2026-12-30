@@ -2,9 +2,30 @@
   <canvas id="canvas"></canvas>
   <div id="nodes"></div>
   <div id="labels"></div>
-  <div class="group-panel" id="group-panel" role="region" hidden></div>
+  <div id="frame-pagers"></div>
 </div>
-<div class="hud">
+<section class="file-view" id="file-view" role="dialog" aria-modal="true" aria-labelledby="file-view-name" hidden>
+  <div class="file-view-head">
+    <button type="button" class="file-view-open" id="file-view-open"></button>
+    <span class="file-view-name" id="file-view-name"><bdi dir="ltr" id="file-view-path"></bdi></span>
+    <span class="file-view-lines" id="file-view-lines"></span>
+    <button type="button" class="file-view-close" id="file-view-close"></button>
+  </div>
+  <pre class="file-view-pre" id="file-view-pre" tabindex="0"><code id="file-view-code"></code></pre>
+</section>
+<section class="narration" id="narration" role="dialog" aria-modal="false" aria-labelledby="narration-title" hidden>
+  <div class="narration-head">
+    <span class="narration-title" id="narration-title"></span>
+    <button type="button" class="narration-close" id="narration-close">×</button>
+  </div>
+  <div class="narration-body markdown" id="narration-body" tabindex="0" aria-live="polite"></div>
+  <div class="narration-steps" id="narration-steps" role="group">
+    <button id="narration-previous" type="button"></button>
+    <span class="narration-step" id="narration-step" aria-live="polite"></span>
+    <button id="narration-next" type="button"></button>
+  </div>
+</section>
+<div class="hud" id="hud">
   <div class="hud-left">
     <div class="crumbs" id="crumbs"></div>
     <h1 class="headline" id="headline">Application architecture</h1>
@@ -16,43 +37,42 @@
       ><span id="source-toggle-text">Show code</span
       ><svg class="source-chevron" viewBox="0 0 24 24" aria-hidden="true">
         <path d="m6 9 6 6 6-6" />
-      </svg></button
-    ><button class="btn" id="open-architecture" hidden>Open in architecture</button>
-    <div class="leaf-info" id="leaf-info">This card has no connected units. Use Back to return.</div>
+      </svg>
+    </button>
+    <div class="leaf-info" id="leaf-info"></div>
   </div>
   <div class="hud-right">
-    <div class="status"><i></i><span id="status">OVERVIEW</span></div>
-    <select id="kind-picker" hidden></select>
-    <button class="btn attachments-badge" id="attachments-badge" type="button" aria-expanded="false" hidden></button>
-    <div class="attachments-list" id="attachments-list" role="region" hidden></div>
-    <select id="review-visibility" aria-label="Review visibility" title="Choose how to display unrelated units" hidden>
-      <option value="all">Show all</option>
-      <option value="blur" selected>Blur others</option>
-      <option value="hide">Hide others</option>
-    </select>
-    <div id="review-status-filters" role="group" aria-label="Review status visibility" hidden>
-      <label class="review-filter-label"
-        ><span><i class="filter-dot review-ok"></i>Success</span
-        ><input
-          class="review-switch"
-          type="checkbox"
-          role="switch"
-          data-review-status="ok"
-          aria-label="Success"
-          checked /></label
-      ><label class="review-filter-label"
-        ><span><i class="filter-dot review-change"></i>Errors</span
-        ><input
-          class="review-switch"
-          type="checkbox"
-          role="switch"
-          data-review-status="change"
-          aria-label="Errors"
-          checked /></label
-      ><label class="review-filter-label"
-        ><span><i class="filter-dot review-new"></i>New</span
-        ><input class="review-switch" type="checkbox" role="switch" data-review-status="new" aria-label="New" checked
-      /></label>
+    <label id="containers-control" hidden
+      ><span id="containers-label"></span
+      ><select id="containers"></select
+    ></label>
+    <section class="violations" id="violations" aria-labelledby="violations-title" hidden>
+      <h2 class="violations-title" id="violations-title"></h2>
+      <div class="violations-list" id="violations-list"></div>
+    </section>
+    <div id="kind-picker" class="picker" hidden>
+      <button
+        type="button"
+        class="picker-button"
+        aria-haspopup="listbox"
+        aria-expanded="false"
+        aria-controls="kind-picker-popover"
+      >
+        <span class="picker-label"></span>
+      </button>
+      <div class="picker-popover" id="kind-picker-popover" hidden>
+        <div class="picker-kinds" role="listbox"></div>
+      </div>
+    </div>
+    <label id="operation-grouping" hidden><input type="checkbox" id="group-by-model" /><span></span></label>
+    <button class="btn" id="review-options-toggle" popovertarget="review-options">Filters</button>
+    <div id="review-options" hidden>
+      <select id="review-visibility" aria-label="Review visibility" title="Choose how to display unrelated knots">
+        <option value="all">Show all</option>
+        <option value="blur" selected>Blur others</option>
+        <option value="hide">Hide others</option>
+      </select>
+      <div id="review-status-filters" role="group" aria-label="Review status visibility"></div>
     </div>
   </div>
 </div>

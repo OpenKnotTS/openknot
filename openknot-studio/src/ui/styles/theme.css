@@ -1,125 +1,77 @@
 /*
  * Every colour of the UI is a custom property of this file; the other files only use them.
- * The page has a graph theme (`data-theme` of the page: dark, light or blueprint) and a code theme for the source
- * preview (`data-code` of the page: default-dark or default-light). The Blueprint canvas and card sprites read the same properties
- * (see blueprint/scene.js and blueprint/cards.js).
+ * The page has a graph theme (`data-theme` of the page: dark or light) and a code theme for the source
+ * preview (`data-code` of the page: default-dark or default-light). The background is pure black in dark and pure white in
+ * light, and the stage of the Blueprint lies on a soft radial gradient from it to its edges (`--stage-background`). The Blueprint
+ * canvas reads the same properties (see blueprint/theme.js).
  */
 html[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #09090b;
-  --bar: #09090b;
-  --panel: #101114;
-  --surface: #15171b;
-  --line: #26292f;
-  --node-line: #525e69;
+  --bg: #000000;
+  --stage-background: radial-gradient(ellipse farthest-corner at 40% 40%, #191b1f 0%, #0a0b0d 45%, #000000 100%);
+  --bar: #000000;
+  --panel: #0b0c0e;
+  --surface: #131418;
+  --line: #2a2d33;
+  --node-line: #5a626c;
   --text: #f0f1f4;
   --muted: #9097a1;
-  --faint: #626a75;
-  --accent: #9dbed2;
-  --grid: #668ca5;
-  --hover: #181d23;
+  --faint: #6b727d;
+  --accent: #b6bec8;
+  --hover: #1a1c21;
   --shadow: rgba(0, 0, 0, 0.24);
-  --room-grid-alpha: 0.19;
-  --room-box-alpha: 0.52;
-  --room-axis-alpha: 0.2;
-  --cap-accent: #a69bb8;
-  --error-panel: var(--card-panel, var(--panel));
-  --error-line: #73575d;
-  --error-accent: #ce9a9f;
-  --review-ok: #79be94;
-  --review-ok-line: #579b75;
-  --review-ok-bg: #14241b;
-  --review-change: #e48b87;
-  --review-change-line: #bc6966;
-  --review-change-bg: #29191a;
-  --review-new-bg: #19212a;
+  --error: #e48b87;
+  --error-line: #bc6966;
   --switch-on-bg: #383b40;
   --switch-on-line: #626873;
   --switch-on-knob: #f0f1f4;
   --menu-shadow: rgba(0, 0, 0, 0.42);
-  --dialog-shadow: rgba(0, 0, 0, 0.4);
-  --dialog-backdrop: rgba(0, 0, 0, 0.45);
 }
 
 html[data-theme="light"] {
   color-scheme: light;
-  --bg: #eef1f5;
+  --bg: #ffffff;
+  --stage-background: radial-gradient(ellipse farthest-corner at 40% 40%, #ffffff 0%, #f4f5f6 45%, #dfe2e5 100%);
   --bar: #ffffff;
   --panel: #ffffff;
   --surface: #f3f5f8;
   --line: #d3dae3;
-  --node-line: #7a8799;
+  --node-line: #637388;
   --text: #1b2330;
-  --muted: #465366;
+  --muted: #243246;
   --faint: #586578;
-  --accent: #0b5aa8;
-  --grid: #5f7f9b;
+  --accent: #334d69;
   --hover: #e8edf3;
   --shadow: rgba(16, 28, 48, 0.14);
-  --room-grid-alpha: 0.38;
-  --room-box-alpha: 0.7;
-  --room-axis-alpha: 0.4;
-  --cap-accent: #6a4a9a;
-  --error-panel: var(--card-panel, var(--panel));
-  --error-line: #c58f96;
-  --error-accent: #a3303f;
-  --review-ok: #17703c;
-  --review-ok-line: #3e9a63;
-  --review-ok-bg: #e2f4e8;
-  --review-change: #b3261e;
-  --review-change-line: #cf6b65;
-  --review-change-bg: #fbe6e5;
-  --review-new-bg: #e3edf8;
+  --error: #b3261e;
+  --error-line: #cf6b65;
   --switch-on-bg: #465366;
   --switch-on-line: #2f3a4a;
   --switch-on-knob: #ffffff;
   --menu-shadow: rgba(16, 28, 48, 0.2);
-  --dialog-shadow: rgba(16, 28, 48, 0.22);
-  --dialog-backdrop: rgba(16, 28, 48, 0.35);
 }
 
-html[data-theme="blueprint"] {
-  color-scheme: dark;
-  --card-panel: #071e46;
-  --card-surface: #0b2b59;
-  --card-hover: #10366b;
-  --bg: #063a86;
-  --bar: #073476;
-  --panel: #0c428e;
-  --surface: #154c97;
-  --line: #3c6ea5;
-  --node-line: #82b5de;
-  --text: #f4faff;
-  --muted: #c3ddf1;
-  --faint: #8fb6dd;
-  --accent: #d1f2ff;
-  --grid: #77c6f0;
-  --hover: #20569b;
-  --shadow: rgba(0, 28, 80, 0.35);
-  --room-grid-alpha: 0.31;
-  --room-box-alpha: 0.76;
-  --room-axis-alpha: 0.28;
-  --cap-accent: #c1bddc;
-  --error-panel: var(--card-panel, var(--panel));
-  --error-line: #97767e;
-  --error-accent: #e1b1b5;
-  --review-ok: #79be94;
-  --review-ok-line: #579b75;
-  --review-ok-bg: #14241b;
-  --review-change: #e48b87;
-  --review-change-line: #bc6966;
-  --review-change-bg: #29191a;
-  --review-new-bg: #19212a;
-  --switch-on-bg: #383b40;
-  --switch-on-line: #626873;
-  --switch-on-knob: #f0f1f4;
-  --menu-shadow: rgba(0, 0, 0, 0.42);
-  --dialog-shadow: rgba(0, 0, 0, 0.4);
-  --dialog-backdrop: rgba(0, 0, 0, 0.45);
-}
-
-/* The source preview has a palette of its own, whatever the graph theme is. */
+/* Review marks use the graph palette. Patch lines use the same colours for the source preview's own theme. */
+html[data-theme="dark"],
 html[data-code="default-dark"] .source-preview {
+  --review-ok-line: #79be94;
+  --review-new-line: #9dbed2;
+  --review-change-line: #dd9a3c;
+  --review-rename-line: #c39bf5;
+  --review-remove-line: #e48b87;
+}
+
+html[data-theme="light"],
+html[data-code="default-light"] .source-preview {
+  --review-ok-line: #17703c;
+  --review-new-line: #0b5aa8;
+  --review-change-line: #8a4b00;
+  --review-rename-line: #7a35c9;
+  --review-remove-line: #b3261e;
+}
+
+/* The source preview, and the whole file that a snippet opens, have a palette of their own, whatever the graph theme is. */
+html[data-code="default-dark"] :is(.source-preview, .file-view) {
   color-scheme: dark;
   --bar: #09090b;
   --line: #26292f;
@@ -133,13 +85,9 @@ html[data-code="default-dark"] .source-preview {
   --source-keyword: #9dbed2;
   --source-string: #9097a1;
   --source-comment: #626a75;
-  --diff-add-bg: #11281d;
-  --diff-add: #8bd4a1;
-  --diff-del-bg: #32191e;
-  --diff-del: #e4a0a8;
 }
 
-html[data-code="default-light"] .source-preview {
+html[data-code="default-light"] :is(.source-preview, .file-view) {
   color-scheme: light;
   --bar: #ffffff;
   --line: #d4dce6;
@@ -153,8 +101,4 @@ html[data-code="default-light"] .source-preview {
   --source-keyword: #8250df;
   --source-string: #0a693e;
   --source-comment: #697584;
-  --diff-add-bg: #e6f6e9;
-  --diff-add: #176d36;
-  --diff-del-bg: #fbe9eb;
-  --diff-del: #a12632;
 }

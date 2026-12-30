@@ -1,0 +1,106 @@
+/* The whole file that a snippet of code is of, over the Blueprint and below the HUD, which keeps its status line. */
+.workspace > .file-view {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  top: var(--file-view-top, 0);
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--source-bg);
+  box-shadow: 0 8px 28px var(--shadow);
+  overflow: hidden;
+}
+.workspace > .file-view[hidden] {
+  display: none;
+}
+.file-view-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--source-head-bg);
+  font:
+    10.5px ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  color: var(--muted);
+}
+.file-view-open,
+.file-view-close {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.file-view-open:hover:not(:disabled),
+.file-view-close:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.file-view-open:disabled {
+  color: var(--faint);
+  cursor: not-allowed;
+}
+/* A path that is too long loses its start, not its file: the box runs right to left, and the path in it (a `bdi` that runs left to
+   right) is read as it is written, so that the `/` that it starts with is not shown after it. */
+.file-view-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.file-view-lines {
+  flex: none;
+  color: var(--faint);
+}
+.file-view-pre {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 12px 12px 14px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  overscroll-behavior: contain;
+  font:
+    11px/1.65 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    "Liberation Mono",
+    monospace;
+  tab-size: 2;
+  white-space: normal;
+  color: var(--text);
+  user-select: text;
+}
+.file-view-pre code {
+  display: block;
+  font: inherit;
+  counter-reset: source-line;
+}
+/* The lines of the snippet that was clicked, among the lines of the whole file. */
+.file-view-pre .source-line.file-view-hit {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+/* A snippet that can be clicked says so. */
+#source-code[data-path] .source-line {
+  cursor: pointer;
+}

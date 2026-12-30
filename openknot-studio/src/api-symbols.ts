@@ -94,29 +94,146 @@ import type {
   ShorthandPropertyAssignment,
   SourceFile,
 } from "typescript/unstable/ast";
-import { ModuleKind, SymbolFlags } from "typescript/unstable/sync";
-import type { Project } from "typescript/unstable/sync";
+import { ModuleKind, SignatureKind, SymbolFlags } from "typescript/unstable/sync";
+import type { Project, Type } from "typescript/unstable/sync";
 import type { Symbol as TypeScriptSymbol } from "typescript/unstable/sync";
 
 const packages = new Set(["@openknot-ts/wire", "@openknot-ts/flow", "@openknot-ts/behavior"]);
 
 const moduleReachability = new WeakMap<Project, Map<string, Set<string>>>();
-const symbolCache = new WeakMap<Project, WeakMap<Node, TypeScriptSymbol | null>>();
+const symbolCache = new WeakMap<
+  Project,
+  {
+    locations: WeakMap<Node, TypeScriptSymbol | null>;
+    shorthands: WeakMap<Node, TypeScriptSymbol | null>;
+    aliases: WeakMap<TypeScriptSymbol, TypeScriptSymbol>;
+    commonJs: WeakMap<TypeScriptSymbol, CommonJsReference | undefined>;
+    declared: WeakMap<CallExpression, DeclaredApi | undefined>;
+    factoryTypes: WeakMap<Type, boolean>;
+    indexed: WeakMap<SourceFile, "readers" | "all">;
+  }
+>();
 const exportCache = new WeakMap<Project, WeakMap<TypeScriptSymbol, readonly TypeScriptSymbol[]>>();
 const importUses = new WeakMap<Project, WeakMap<Node, boolean>>();
 const jsxUses = new WeakMap<Project, WeakMap<SourceFile, Set<TypeScriptSymbol>>>();
 const commonJsFormats = new WeakMap<Project, WeakMap<SourceFile, boolean>>();
 
 /** Checker results belong to a project snapshot and may be reused throughout that request. */
-export function symbolAt(project: Project, node: Node): TypeScriptSymbol | undefined {
+function symbolsOf(project: Project) {
   let cache = symbolCache.get(project);
   if (!cache) {
-    symbolCache.set(project, (cache = new WeakMap()));
+    cache = {
+      locations: new WeakMap(),
+      shorthands: new WeakMap(),
+      aliases: new WeakMap(),
+      commonJs: new WeakMap(),
+      declared: new WeakMap(),
+      factoryTypes: new WeakMap(),
+      indexed: new WeakMap(),
+    };
+    symbolCache.set(project, cache);
   }
+  return cache;
+}
+
+export function symbolAt(project: Project, node: Node): TypeScriptSymbol | undefined {
+  const cache = symbolsOf(project).locations;
   if (!cache.has(node)) {
     cache.set(node, project.checker.getSymbolAtLocation(node) ?? null);
   }
   return cache.get(node) ?? undefined;
+}
+
+/** Declaration names and literal property keys introduce names. Shorthand properties still read a value. */
+export function isReaderName(name: Node) {
+  const parent = name.parent;
+  return !(
+    ((isVariableDeclaration(parent) || isPropertyAssignment(parent)) && parent.name === name) ||
+    (isBindingElement(parent) && (parent.name === name || parent.propertyName === name))
+  );
+}
+
+function loadSymbols(project: Project, names: Node[]) {
+  if (names.length) {
+    const { locations } = symbolsOf(project);
+    const symbols = project.checker.getSymbolAtLocation(names);
+    names.forEach((name, i) => locations.set(name, symbols[i] ?? null));
+  }
+}
+
+/** Resolve reachable calls in one checker request per module, reusing bindings already read for its declarations. */
+export function indexCallSymbols(project: Project, calls: Iterable<CallExpression>) {
+  const { locations } = symbolsOf(project);
+  const names: Node[] = [];
+  const add = (node: Node) => {
+    if (!locations.has(node)) {
+      names.push(node);
+    }
+  };
+  for (const call of calls) {
+    const callee = unwrapExpression(call.expression);
+    if (isIdentifier(callee)) {
+      add(callee);
+    } else if (isPropertyAccessExpression(callee) || isElementAccessExpression(callee)) {
+      add(callee);
+      add(isPropertyAccessExpression(callee) ? callee.name : callee.argumentExpression);
+      if (isIdentifier(callee.expression)) {
+        add(callee.expression);
+      }
+    }
+  }
+  loadSymbols(project, names);
+}
+
+/** Request each file's symbols in bulk. Conformance also compares bindings at declaration sites. */
+export function indexSymbols(project: Project, file: SourceFile, mode: "readers" | "all") {
+  const { indexed, locations } = symbolsOf(project);
+  const known = indexed.get(file);
+  if (known === "all" || known === mode) {
+    return;
+  }
+  const names: Node[] = [];
+  const collect = (node: Node): void => {
+    if (isIdentifier(node)) {
+      if (
+        !locations.has(node) &&
+        (mode === "all" || isReaderName(node)) &&
+        !isShorthandPropertyAssignment(node.parent)
+      ) {
+        names.push(node);
+      }
+    } else {
+      node.forEachChild(collect);
+    }
+  };
+  for (const statement of file.statements) {
+    if (
+      mode === "all" ||
+      (!isImportDeclaration(statement) && !isImportEqualsDeclaration(statement) && !isExportDeclaration(statement))
+    ) {
+      collect(statement);
+    }
+  }
+  loadSymbols(project, names);
+  indexed.set(file, mode);
+}
+
+export function shorthandValue(project: Project, node: Node): TypeScriptSymbol | undefined {
+  const cache = symbolsOf(project).shorthands;
+  if (!cache.has(node)) {
+    cache.set(node, project.checker.getShorthandAssignmentValueSymbol(node) ?? null);
+  }
+  return cache.get(node) ?? undefined;
+}
+
+export function aliasTarget(project: Project, symbol: TypeScriptSymbol): TypeScriptSymbol {
+  const cache = symbolsOf(project).aliases;
+  let target = cache.get(symbol);
+  if (!target) {
+    target = project.checker.getAliasedSymbol(symbol);
+    cache.set(symbol, target);
+  }
+  return target;
 }
 
 export function moduleExports(project: Project, symbol: TypeScriptSymbol): readonly TypeScriptSymbol[] {
@@ -189,6 +306,8 @@ type MarkerEffect =
   | { file: string; entry: CommonJsEntry | undefined; uncertain: boolean; inherited?: true };
 type CommonJsState = {
   exports: Map<string, CommonJsEntry>;
+  /** Direct export assignments, including writes that a later assignment replaces. */
+  exportAssignments: Set<Node>;
   suppressed: Set<string>;
   forwarded?: { file: string; touched: ReadonlySet<string> };
   markerEffects: MarkerEffect[];
@@ -216,6 +335,7 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
   }
   const state: CommonJsState = {
     exports: new Map(),
+    exportAssignments: new Set(),
     suppressed: new Set(),
     markerEffects: [],
     written: false,
@@ -274,7 +394,7 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
   const binding = (node: Node): Node | undefined => {
     const symbol =
       isIdentifier(node) && isShorthandPropertyAssignment(node.parent) && node.parent.name === node
-        ? project.checker.getShorthandAssignmentValueSymbol(node.parent)
+        ? shorthandValue(project, node.parent)
         : symbolAt(project, node);
     const declaration = symbol?.valueDeclaration?.resolve() ?? symbol?.declarations[0]?.resolve();
     // TypeScript binds JavaScript's synthetic CommonJS wrappers to the source file itself.
@@ -665,6 +785,7 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
         state.written = true;
         published.add(assigned);
         if (publishes) {
+          state.exportAssignments.add(node);
           moduleValue = assigned;
         } else {
           exportsValue = assigned;
@@ -1032,6 +1153,9 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
       const targetObject = owner(unwrapExpression(target.expression));
       if (targetObject) {
         state.written ||= published.has(targetObject);
+        if (assignment && published.has(targetObject)) {
+          state.exportAssignments.add(assignment);
+        }
         const key = propertyKey(target);
         if (key === undefined) {
           forget(targetObject);
@@ -1445,6 +1569,12 @@ export function commonJsEntryValue(project: Project, entry: CommonJsEntry | unde
   return undefined;
 }
 
+/** The declaration of the binding that a name written to is, which is not what the compiler aims an alias of it at. */
+export function writtenBinding(project: Project, target: Node): Node | undefined {
+  const symbol = isShorthandPropertyAssignment(target) ? shorthandValue(project, target) : symbolAt(project, target);
+  return (symbol?.valueDeclaration ?? symbol?.declarations[0])?.resolve();
+}
+
 /** Whether a lexical binding retains its initializer. */
 export function bindingIsUnchanged(
   declaration: Node,
@@ -1546,7 +1676,14 @@ export function commonJsReference(
   entry?: Node,
 ): CommonJsReference | undefined {
   if (!("kind" in input)) {
-    return follow(project, input, new Set()) ?? (namespace && throughStar(project, namespace, input, new Set()));
+    if (entry || namespace) {
+      return follow(project, input, new Set()) ?? (namespace && throughStar(project, namespace, input, new Set()));
+    }
+    const { commonJs } = symbolsOf(project);
+    if (!commonJs.has(input)) {
+      commonJs.set(input, follow(project, input, new Set()));
+    }
+    return commonJs.get(input);
   }
   const node = unwrapExpression(input);
   const required = moduleRequireSpecifier(project, node);
@@ -1571,7 +1708,7 @@ export function commonJsReference(
   }
   const symbol =
     isShorthandPropertyAssignment(node.parent) && node.parent.name === node
-      ? project.checker.getShorthandAssignmentValueSymbol(node.parent)
+      ? shorthandValue(project, node.parent)
       : symbolAt(project, node);
   return follow(project, symbol, new Set());
 
@@ -1760,12 +1897,7 @@ export function commonJsReference(
       }
       if (
         !(declaration.parent.flags & NodeFlags.Const) &&
-        !bindingIsUnchanged(declaration, declaration.name.text, (target) =>
-          (isShorthandPropertyAssignment(target)
-            ? owner.checker.getShorthandAssignmentValueSymbol(target)
-            : symbolAt(owner, target)
-          )?.valueDeclaration?.resolve(),
-        )
+        !bindingIsUnchanged(declaration, declaration.name.text, (target) => writtenBinding(owner, target))
       ) {
         return undefined;
       }
@@ -1840,7 +1972,7 @@ function calledFunction(project: Project, call: Node): Node | undefined {
   }
   const symbol = symbolAt(project, expression);
   let declaration = (
-    symbol && symbol.flags & SymbolFlags.Alias ? project.checker.getAliasedSymbol(symbol) : symbol
+    symbol && symbol.flags & SymbolFlags.Alias ? aliasTarget(project, symbol) : symbol
   )?.valueDeclaration?.resolve();
   if (
     declaration &&
@@ -1968,9 +2100,9 @@ function hasRuntimeImportUse(project: Project, name: Node, symbol: TypeScriptSym
   return used;
 }
 
-function emitsValue(project: Project, symbol: TypeScriptSymbol): boolean {
-  const target = symbol.flags & SymbolFlags.Alias ? project.checker.getAliasedSymbol(symbol) : symbol;
-  return (!target.declarations.length || !!(target.flags & SymbolFlags.Value)) && runtimeBinding(project, symbol);
+function emitsValue(project: Project, symbol: TypeScriptSymbol, seen?: Set<TypeScriptSymbol>): boolean {
+  const target = symbol.flags & SymbolFlags.Alias ? aliasTarget(project, symbol) : symbol;
+  return (!target.declarations.length || !!(target.flags & SymbolFlags.Value)) && runtimeBinding(project, symbol, seen);
 }
 
 /** Whether an import or re-export contributes a runtime module dependency. */
@@ -2048,7 +2180,7 @@ export function runtimeExport(
     return true;
   }
   if (exported.declarations.some((handle) => handle.resolve()?.getSourceFile().fileName === file.fileName)) {
-    return runtimeBinding(project, exported, seen);
+    return emitsValue(project, exported, seen);
   }
   let found = false;
   let allowed = false;
@@ -2288,8 +2420,7 @@ function isWireRunExport(project: Project, declaration: Node): boolean {
       const source = project.program.getSourceFile(resolvePath(directory, entry));
       const module = source && symbolAt(project, source);
       const exported = module && moduleExports(project, module).find((item) => item.name === "runApplication");
-      const symbol =
-        exported && (exported.flags & SymbolFlags.Alias ? project.checker.getAliasedSymbol(exported) : exported);
+      const symbol = exported && (exported.flags & SymbolFlags.Alias ? aliasTarget(project, exported) : exported);
       const actual = symbol?.valueDeclaration?.resolve();
       return (
         !!actual &&
@@ -2322,7 +2453,7 @@ function isModuleRequire(project: Project, identifier: Node): boolean {
 }
 
 /** The literal specifier of the native CommonJS loader, with its lexical binding checked. */
-function moduleRequireSpecifier(project: Project, input: Node): string | undefined {
+export function moduleRequireSpecifier(project: Project, input: Node): string | undefined {
   const node = unwrapExpression(input);
   if (!isCallExpression(node) || node.arguments.length !== 1 || !node.arguments[0]) {
     return undefined;
@@ -2334,6 +2465,7 @@ function moduleRequireSpecifier(project: Project, input: Node): string | undefin
 }
 
 type Api = { package: string; name: string };
+type DeclaredApi = Api & { named?: string };
 
 function aliasLoad(declaration: Node) {
   if (isImportSpecifier(declaration)) {
@@ -2592,28 +2724,108 @@ function runtimeApiBinding(
  * is in its type, by the `kind` that Wire, Flow or Behavior declares for it, and a capability also says its name. Every
  * package that makes definitions is read the same way.
  */
-export function declaredApi(project: Project, call: CallExpression): (Api & { named?: string }) | undefined {
+export function declaredApi(project: Project, call: CallExpression): DeclaredApi | undefined {
+  const { declared } = symbolsOf(project);
+  if (!declared.has(call)) {
+    declared.set(call, resolveDeclaredApi(project, call));
+  }
+  return declared.get(call);
+}
+
+// Wire, Flow and Behavior calls require a proven runtime binding. Source functions are followed directly.
+function externalDeclaration(file: SourceFile): boolean {
+  return file.isDeclarationFile && !packages.has(owningPackage(dirname(file.fileName)) ?? "");
+}
+
+/** Only infer arguments when a call signature can return a definition. Class and interface members
+ * are fixed before substitution, unlike a type parameter, mapped type or conditional return. */
+function mayDeclareApi(project: Project, type: Type): boolean {
+  const { factoryTypes } = symbolsOf(project);
+  const known = factoryTypes.get(type);
+  if (known !== undefined) {
+    return known;
+  }
   const { checker } = project;
-  const signature = checker.getResolvedSignature(call);
-  const returned = signature && checker.getReturnTypeOfSignature(signature);
-  const declaration = signature?.declaration?.resolve();
-  // The functions of Wire, Flow and Behavior are APIs, and only `openKnotApi` proves a call to one.
-  if (
-    !returned ||
-    !declaration?.getSourceFile().isDeclarationFile ||
-    packages.has(owningPackage(dirname(declaration.getSourceFile().fileName)) ?? "")
-  ) {
+  const signatures = checker.getSignaturesOfType(type, SignatureKind.Call);
+  const possible =
+    !signatures.length ||
+    signatures.some((signature) => {
+      const file = signature.declaration?.resolve()?.getSourceFile();
+      if (!file) {
+        return true;
+      }
+      if (!externalDeclaration(file)) {
+        return false;
+      }
+      const result = checker.getReturnTypeOfSignature(signature);
+      const target = result?.isTypeReference() ? result.getTarget() : result;
+      return !result || !target?.isClassOrInterface() || !!checker.getPropertyOfType(result, "kind");
+    });
+  factoryTypes.set(type, possible);
+  return possible;
+}
+
+/** The literal that the type of a definition gives a member, with the package that declares the member. */
+function literalMember(project: Project, type: Type, name: string) {
+  const { checker } = project;
+  const property = checker.getPropertyOfType(type, name);
+  const value = property && checker.getTypeOfSymbol(property);
+  const declared = property?.declarations[0]?.resolve();
+  return value?.isStringLiteralType()
+    ? { value: value.value, package: declared && owningPackage(dirname(declared.getSourceFile().fileName)) }
+    : undefined;
+}
+
+/** What a member of the type of a definition is, when the definition is sure to have it. */
+export function typeOfMember(project: Project, type: Type, name: string): Type | undefined {
+  const property = project.checker.getPropertyOfType(type, name);
+  return property && !(property.flags & SymbolFlags.Optional) ? project.checker.getTypeOfSymbol(property) : undefined;
+}
+
+/** Whether two types are one, however each is written: the checker has a type for each alias of it. */
+export const isSameType = ({ checker }: Project, a: Type, b: Type) =>
+  a.id === b.id || (checker.isTypeAssignableTo(a, b) && checker.isTypeAssignableTo(b, a));
+
+/**
+ * The types of the definitions that a definition requires, through its requirements however deep they go, as its own type says them.
+ * Wire checks an application by the same types (`NeedsOf`), where a definition of the same type as another is that one. It is how a
+ * definition that a package makes is read, since the package has no source to follow.
+ */
+export function requiredTypes(project: Project, definition: Type): Type[] {
+  const found = new Map<number, Type>();
+  const visit = (type: Type): void => {
+    if (!packages.has(literalMember(project, type, "kind")?.package ?? "")) {
+      return;
+    }
+    const requirements = typeOfMember(project, type, "requirements");
+    for (const property of requirements ? project.checker.getPropertiesOfType(requirements) : []) {
+      const required = project.checker.getTypeOfSymbol(property);
+      if (required && !found.has(required.id)) {
+        found.set(required.id, required);
+        visit(required);
+      }
+    }
+  };
+  visit(definition);
+  return [...found.values()];
+}
+
+function resolveDeclaredApi(project: Project, call: CallExpression): DeclaredApi | undefined {
+  const { checker } = project;
+  const callee = checker.getTypeAtLocation(call.expression);
+  if (callee && !mayDeclareApi(project, callee)) {
     return undefined;
   }
-  const member = (name: string) => {
-    const property = checker.getPropertyOfType(returned, name);
-    const type = property && checker.getTypeOfSymbol(property);
-    const declared = property?.declarations[0]?.resolve();
-    return type?.isStringLiteralType()
-      ? { value: type.value, package: declared && owningPackage(dirname(declared.getSourceFile().fileName)) }
-      : undefined;
-  };
-  const kind = member("kind");
+  const signature = checker.getResolvedSignature(call);
+  const declaration = signature?.declaration?.resolve();
+  if (!signature || !declaration || !externalDeclaration(declaration.getSourceFile())) {
+    return undefined;
+  }
+  const returned = checker.getReturnTypeOfSignature(signature);
+  if (!returned) {
+    return undefined;
+  }
+  const kind = literalMember(project, returned, "kind");
   if (!kind?.package || !packages.has(kind.package)) {
     return undefined;
   }
@@ -2621,8 +2833,15 @@ export function declaredApi(project: Project, call: CallExpression): (Api & { na
   if (apiResolution(project, call.expression, call.expression, true).uncertain) {
     return undefined;
   }
-  const named = kind.value === "capability" ? member("name")?.value : undefined;
+  const named = kind.value === "capability" ? literalMember(project, returned, "name")?.value : undefined;
   return { package: kind.package, name: kind.value, ...(named === undefined ? {} : { named }) };
+}
+
+/** Whether a symbol is declared by a package: the declaration is in a file that the package owns, whatever the symbol is named. */
+export function isDeclaredBy(symbol: TypeScriptSymbol | undefined, pkg: string): boolean {
+  return (symbol?.declarations ?? []).some(
+    (handle) => owningPackage(dirname(handle.resolve()?.getSourceFile().fileName ?? "")) === pkg,
+  );
 }
 
 /** Classify a declaration before verifying its runtime import route. */
@@ -2698,9 +2917,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
     }
     let changed = false;
     const containsBinding = (node: Node): void => {
-      const shorthand = isShorthandPropertyAssignment(node)
-        ? project.checker.getShorthandAssignmentValueSymbol(node)
-        : undefined;
+      const shorthand = isShorthandPropertyAssignment(node) ? shorthandValue(project, node) : undefined;
       // A write names the variable, or its member of a namespace, by its own name or through the namespace.
       const token = isPropertyAccessExpression(node)
         ? node.name
@@ -2743,11 +2960,11 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
   };
   /**
    * The key that a destructured member is read by: a name, or a computed key that is a literal, or a constant of a
-   * literal type. Any other computed key names whatever it is when the pattern runs.
+   * literal type. Any other computed key names whatever it is when the pattern runs. A rest element reads no member.
    */
   const bindingKey = (element: BindingElement): string | undefined => {
     const name = element.propertyName ?? element.name;
-    if (!name) {
+    if (!name || element.dotDotDotToken) {
       return undefined;
     }
     if (!isComputedPropertyName(name)) {
@@ -2816,7 +3033,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
       return stableOwner(owner.expression);
     }
     const symbol = isIdentifier(owner) ? symbolAt(project, owner) : undefined;
-    const target = symbol && symbol.flags & SymbolFlags.Alias ? project.checker.getAliasedSymbol(symbol) : symbol;
+    const target = symbol && symbol.flags & SymbolFlags.Alias ? aliasTarget(project, symbol) : symbol;
     if (!target) {
       uncertain = true;
       return false;
@@ -2848,7 +3065,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
           return imported;
         }
         const decl = (
-          symbol && symbol.flags & SymbolFlags.Alias ? project.checker.getAliasedSymbol(symbol) : symbol
+          symbol && symbol.flags & SymbolFlags.Alias ? aliasTarget(project, symbol) : symbol
         )?.valueDeclaration?.resolve();
         if (decl && isVariableDeclaration(decl) && decl.initializer) {
           if (checkBinding && !stableBeforeUse(decl)) {
@@ -2990,7 +3207,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
       decl &&
       symbol &&
       symbol.flags & SymbolFlags.Alias &&
-      project.checker.getAliasedSymbol(symbol).flags & SymbolFlags.ValueModule
+      aliasTarget(project, symbol).flags & SymbolFlags.ValueModule
     ) {
       const load = aliasLoad(decl);
       if (load?.literal) {
@@ -3031,7 +3248,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
             : current;
         const found = symbolAt(project, token);
         const target = (
-          found && found.flags & SymbolFlags.Alias ? project.checker.getAliasedSymbol(found) : found
+          found && found.flags & SymbolFlags.Alias ? aliasTarget(project, found) : found
         )?.valueDeclaration?.resolve();
         if (target && (target === ownerDecl || target === spreadOwner)) {
           return true;
@@ -3131,7 +3348,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
     if (typeOnly(input)) {
       return undefined;
     }
-    const symbol = input.flags & SymbolFlags.Alias ? project.checker.getAliasedSymbol(input) : input;
+    const symbol = input.flags & SymbolFlags.Alias ? aliasTarget(project, input) : input;
     const declaration = symbol.valueDeclaration?.resolve();
     if (!declaration || visited.has(declaration)) {
       return undefined;
@@ -3197,7 +3414,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
       const value = isPropertyAssignment(declaration)
         ? resolve(declaration.initializer)
         : (() => {
-            const symbol = project.checker.getShorthandAssignmentValueSymbol(declaration);
+            const symbol = shorthandValue(project, declaration);
             return symbol && resolveSymbol(symbol);
           })();
       spreadOwner = outerSpreadOwner;
@@ -3254,9 +3471,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
         return undefined;
       }
       const owner = (
-        ownerSymbol && ownerSymbol.flags & SymbolFlags.Alias
-          ? project.checker.getAliasedSymbol(ownerSymbol)
-          : ownerSymbol
+        ownerSymbol && ownerSymbol.flags & SymbolFlags.Alias ? aliasTarget(project, ownerSymbol) : ownerSymbol
       )?.valueDeclaration?.resolve();
       const key = isPropertyAccessExpression(node)
         ? node.name.text

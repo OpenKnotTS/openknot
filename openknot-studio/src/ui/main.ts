@@ -1,21 +1,37 @@
 import packageJson from "../../package.json" with { type: "json" };
-import type { ArchitectureCard } from "../architecture.ts";
-import { nodesByIdentity, refreshedDeclaration, selectionArguments, selectionKey } from "../graph.ts";
-import type { Graph, GraphNode, Launch, TargetKind } from "../graph.ts";
-import { composeMessage, messageLength, messageLimit } from "../message.ts";
+import type { Selection } from "../application-graph.ts";
+import { refreshedDeclaration, selectionKey } from "../graph.ts";
+import type { ContainerEntry, Graph, GraphNode, TargetKind } from "../graph.ts";
+import type { Progress } from "../making.ts";
+import type { KeptSelection } from "../plan-analysis.ts";
+import type { PlanKnot } from "../plan-knot.ts";
+import type { PlanRecord } from "../plans.ts";
+import type { Project } from "../projects.ts";
+import { reasonOf } from "../reason.ts";
+import { pathText } from "../short-path.ts";
+import type { Opened } from "../studio.ts";
 import { texts } from "../texts/index.ts";
-import { blueprintData, proposedGraph } from "./blueprint-data.ts";
+import { blueprintData, drawnOf, planIdentity, proposedGraph, settled } from "./blueprint-data.ts";
 import type { BlueprintData } from "./blueprint-data.ts";
 import { mountBlueprint } from "./blueprint/index.js";
-import { changesView } from "./changes.ts";
-import { contextView } from "./context.ts";
+import type { PlanItems } from "./blueprint/index.js";
+import { askOf, hostChat } from "./chat.ts";
+import { knotIndex } from "./knot-index.ts";
+import { planMarks, planPanel } from "./plan-panel.ts";
+import { followPlan } from "./presentation.ts";
+import type { Presented } from "./presentation.ts";
 import { settingsView } from "./settings.ts";
 import { App } from "@modelcontextprotocol/ext-apps";
-import type { CallToolResult, ContentBlock } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 const element = <E extends Element>(selector: string) => document.querySelector<E>(selector)!;
 const select = element<HTMLSelectElement>("#application");
+const containers = element<HTMLSelectElement>("#containers");
+const containerControl = element<HTMLElement>("#containers-control");
+element("#containers-label").textContent = texts.studio.containersLabel;
 const refresh = element<HTMLButtonElement>("#refresh");
+/** The folder that the page is of, among those of the projects that it may go to. */
+const project = element<HTMLSelectElement>("#project");
 /** The page tells of the graph and of the settings each in a line of its own, the settings first: neither clears the other. */
 const lineOf =
   (line: HTMLElement) =>
@@ -27,6 +43,8 @@ const lineOf =
 const report = lineOf(element("#notice"));
 const reportSettings = lineOf(element("#settings-notice"));
 const app = new App({ name: "openknot-studio", version: packageJson.version });
+/** Whether the host calls the tools of the server for the page. */
+const tools = () => !!app.getHostCapabilities()?.serverTools;
 
 type Entry = {
   id: string;
@@ -34,8 +52,6 @@ type Entry = {
   name: string;
   file: string;
   line: number;
-  ambiguous?: true;
-  launch?: Launch;
 };
 type ResultData = {
   applications: Entry[];
@@ -44,78 +60,133 @@ type ResultData = {
   selectionMissing?: true;
 };
 
-/** The entries that the picker lists, the one whose graph the Blueprint shows, and that graph. */
-let catalogue: Entry[] = [];
-let visible: Entry | undefined;
-let graph: Graph | undefined;
-/** The graph nodes and the cards of the Blueprint, by the ID that it knows them by, and the nodes by their identity. */
+/** The target of the picker and the graph that its Flow, or its Behavior, has. */
+type Target = { entry: Entry; graph: Graph };
+/** What is drawn: the target, the graph that is drawn of it, and the selection that the graph is of. */
+type Shown = Target & { selection: Selection };
+/** A graph read that is outstanding: what it is doing and since when, how it is cancelled, and `done`, which settles when it ends. */
+type Read = {
+  phase: string;
+  since: number;
+  controller: AbortController;
+  /** Whether it reads the workspace again, so that a selection made meanwhile is drawn from the graph that it brings. */
+  refreshing: boolean;
+  done: Promise<void>;
+  end: () => void;
+};
+const newRead = (phase: string, refreshing: boolean): Read => {
+  const completion = Promise.withResolvers<void>();
+  return {
+    phase,
+    since: Date.now(),
+    controller: new AbortController(),
+    refreshing,
+    done: completion.promise,
+    end: completion.resolve,
+  };
+};
+/** The containers that the Flow of the picker lists, which `studio_containers` tells, and whether they are known yet. */
+type ContainerList = { status: "loading" | "ready" | "failed"; entries: ContainerEntry[] };
+/** What the page knows of its target: the selection that is asked for, the graph of the Flow, what is drawn, and what is being read. */
+const page: {
+  /** The folder that is read, once a chat has said where it works. */
+  directory: string | undefined;
+  /** The entries that the picker lists. */
+  catalogue: Entry[];
+  selection: Selection | undefined;
+  flow: Target | undefined;
+  shown: Shown | undefined;
+  containers: ContainerList;
+  read: Read | undefined;
+  /** The cancellation of the request of the containers that goes on, which only the next request of them ends: none when it ended. */
+  listing: AbortController | undefined;
+  failure: string | undefined;
+} = {
+  directory: undefined,
+  catalogue: [],
+  selection: undefined,
+  flow: undefined,
+  shown: undefined,
+  containers: { status: "ready", entries: [] },
+  read: undefined,
+  listing: undefined,
+  failure: undefined,
+};
+/** The page is reading from the start: until it has asked for the graph itself, it has only the replay of the host. */
+const startup = newRead(texts.studio.readingWorkspace, true);
+page.read = startup;
+/** The graph nodes and the knots of the Blueprint, by the ID that it knows them by. */
 let nodes = new Map<string, GraphNode>();
-let identities = new Map<string, GraphNode>();
-let cards: BlueprintData["N"] = {};
-/** The cards of an architecture that are drawn on the graph of a target, and the target that they are of. */
-let proposed: { key: string; cards: ArchitectureCard[] } | undefined;
-let request = 0;
-/** Whether the graph on the page is what the server said of the selection after this page connected. */
-let fresh = false;
-let sending = false;
+let knots: BlueprintData["N"] = {};
+/** The plan of the chat, with the flow that it shows, as it was told last. */
+let plan: PlanRecord | undefined;
+/** How far its implementation is, while there is one. */
+let progress: Progress | undefined;
+/** The knots of the plan as they are drawn on the graph, and what they are of, by which it is known whether they are drawn already. */
+let planned: { of: string; knots: PlanKnot[] } | undefined;
+/** Whether the panel of the plan is open: the graph is as it is when it is not. */
+let planOpen = false;
 
-const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
-/** What names an entry for people, in the picker and in the chat. */
-const labelOf = (item: Entry) => `${item.name} — ${item.file}:${item.line}`;
-
-/** The selected card of the graph that is shown, as a link to its declaration. */
-const selectedSource = () => {
-  const card = cards[blueprint.selected() ?? ""];
-  return card?.source && { name: card.name, uri: card.source.uri };
-};
-
-/** The message about a card, with the link to it only when the host takes links in a message. */
-const compose = (card: Parameters<typeof composeMessage>[0], note: string) =>
-  composeMessage(card, note, !!app.getHostCapabilities()?.message?.resourceLink);
-
-/** Whether the host takes a message of these blocks: it says which it takes. */
-const takes = (content: ContentBlock[]) => {
-  const message = app.getHostCapabilities()?.message;
-  return content.every((block) =>
-    block.type === "text" ? !!message?.text : block.type === "resource_link" ? !!message?.resourceLink : false,
-  );
-};
+/** What a folder is called: its last part. */
+const folderName = (path: string) => path.split(/[\\/]/).findLast(Boolean) ?? path;
+/** What names an entry for people. */
+const labelOf = (item: Entry, shown = (place: string) => place) =>
+  `${item.name} — ${shown(`${item.file}:${item.line}`)}`;
+/** The target that is shown, once its graph has been read: what the menu of a knot acts on, and nothing before it. */
+const shown = () =>
+  !page.read && !page.failure && page.shown && page.selection?.applicationId === page.shown.entry.id
+    ? page.shown
+    : undefined;
 
 async function open(uri: string) {
-  if (!fresh || !app.getHostCapabilities()?.openLinks) {
+  if (!shown() || !app.getHostCapabilities()?.openLinks) {
     return;
   }
   try {
     const result = await app.openLink({ url: uri });
     report(result.isError ? texts.blueprint.openFailed : "", !!result.isError);
   } catch (error) {
-    report(texts.blueprint.openFailedBecause(reason(error)), true);
+    report(texts.blueprint.openFailedBecause(reasonOf(error)), true);
   }
 }
 
-/** The message goes to the conversation of the host as the user's own, when it is not too long. */
-async function post(content: ContentBlock[]) {
-  if (sending) {
-    return false;
+/** Why the host cannot be asked to open a link now, or nothing when it can: it says whether it opens them, and this page must have read the graph. */
+const unopenable = () =>
+  !app.getHostCapabilities()?.openLinks ? texts.fileView.noOpenLinks : !shown() ? texts.studio.notReady : "";
+
+/** The host is asked to open a file, as it is for a source location; a refusal is told in the status line, and is not dropped. */
+async function openFile(url: string) {
+  const unopened = unopenable();
+  if (unopened) {
+    report(unopened, true);
+    return;
   }
-  if (!takes(content)) {
-    report(texts.problems.messageUnsupported, true);
-    return false;
+  await open(url);
+}
+
+/**
+ * The whole text of a file of the workspace and its absolute path, read by the tool of the server that is for this page: the
+ * file, or what is to be told of why it is not. The status line is not touched here: the answer may be to a request that is not
+ * wanted any more, and whoever asked decides whether it is told.
+ */
+async function readFile(
+  path: string,
+): Promise<{ file: { path: string; text: string }; error?: never } | { error: string; file?: never }> {
+  if (!tools()) {
+    return { error: texts.problems.noServerTools };
   }
-  if (messageLength(content) > messageLimit) {
-    report(texts.problems.messageTooLong(messageLimit), true);
-    return false;
-  }
-  sending = true;
   try {
-    const sent = await app.sendMessage({ role: "user", content });
-    report(sent.isError ? texts.problems.messageDeclined : texts.sendStatus.continueInChat, !!sent.isError);
-    return !sent.isError;
+    const result = await app.callServerTool({ name: "studio_source_file", arguments: ofProject({ path }) });
+    if (result.isError) {
+      throw new Error(result.content.find((block) => block.type === "text")?.text ?? texts.fileView.unreadable);
+    }
+    const file = result.structuredContent as { path?: unknown; text?: unknown } | undefined;
+    if (typeof file?.path !== "string" || typeof file.text !== "string") {
+      throw new Error(texts.fileView.unreadable);
+    }
+    return { file: { path: file.path, text: file.text } };
   } catch (error) {
-    report(texts.problems.messageNotSent(reason(error)), true);
-    return false;
-  } finally {
-    sending = false;
+    return { error: texts.fileView.notRead(reasonOf(error)) };
   }
 }
 
@@ -124,7 +195,7 @@ async function setDisplayMode(mode: "inline" | "fullscreen") {
   try {
     await app.requestDisplayMode({ mode });
   } catch (error) {
-    report(texts.problems.displayModeNotChanged(reason(error)), true);
+    report(texts.problems.displayModeNotChanged(reasonOf(error)), true);
   }
 }
 
@@ -135,44 +206,28 @@ function otherMode() {
   return context?.availableDisplayModes?.includes(other) ? other : undefined;
 }
 
-/** What the user attaches to the next message is the context that the host has of the page. */
-const context = contextView(app, report);
+/**
+ * The knots that an identity is in the shown graph: the identity that the knots have from what the graph says of their nodes, which
+ * is a declaration, or what a node that has none is and whom it is of. Knots that share a declaration are one subject, and all of
+ * them are the knots of it; a knot that is the same as another with no declaration, in the same place, is the knot of none.
+ */
+let idsOf = knotIndex(knots);
+const knotsOf = (identity: string) => idsOf(identity);
 
-/** The card that a declaration is in the shown graph. */
-const cardOf = (identity: string) => {
-  const node = identities.get(identity);
-  return node && `n${node.id}`;
-};
+/** What the page says of the graph of the target: that it is being read, since when, or why it could not be. */
+let graphTick: ReturnType<typeof setInterval> | undefined;
+const phaseText = () => (page.read ? `${page.read.phase} ${Math.floor((Date.now() - page.read.since) / 1000)} s` : "");
 
-const changes = changesView(app, {
-  target: () => (fresh && visible ? { id: visible.id, launch: visible.launch, label: labelOf(visible) } : undefined),
-  card: cardOf,
-  plan: (plan) => blueprint.review(plan),
-  focus: (identity) => {
-    const id = cardOf(identity);
-    if (id === undefined) {
-      return false;
-    }
-    blueprint.select(id);
-    return true;
-  },
-  cards: (cards) => {
-    const next = cards && visible ? { key: selectionKey(visible), cards } : undefined;
-    if (JSON.stringify(next) !== JSON.stringify(proposed)) {
-      proposed = next;
-      if (visible && graph) {
-        show(visible, graph);
-      }
-    }
-  },
-  diff: (path) => blueprint.diff(path),
-  open,
-  canPost: () => takes(compose(selectedSource(), "")),
-  compose: (note) => compose(selectedSource(), note),
-  post,
-  tell: (selection) => context.select(selection),
-  refreshGraph: update,
+const chat = hostChat(app, report);
+/** Why nothing can be said in the chat now, or nothing when it can: the graph must be the one that the page has read. */
+const unsendable = () => (!chat.listens() ? texts.problems.noMessages : !shown() ? texts.studio.notReady : "");
+
+const panel = planPanel({
+  focus: (knot) => void focusPlanned(knot),
+  replay: () => tellFlow(),
+  close: () => blueprint.openPlan(false),
 });
+
 const blueprint = mountBlueprint({
   toggleFullscreen: () => {
     const mode = otherMode();
@@ -182,17 +237,204 @@ const blueprint = mountBlueprint({
   },
   openLink: (uri) => void open(uri),
   canOpen: () => !!app.getHostCapabilities()?.openLinks,
-  attachments: context,
-  mountChanges: changes.mount,
-  reviewing: changes.open,
+  unopenable,
+  openFile,
+  readFile,
+  report,
+  unsendable,
+  say: (said) => {
+    const ask = askOf(said, knots);
+    if (!ask) {
+      report(texts.attachments.gone, true);
+      return;
+    }
+    void chat.say(ask);
+  },
+  knotsOf,
+  selected: (id) => chat.select(id === null ? undefined : knots[id]),
+  mountPlan: panel.mount,
+  planOpened: (on) => {
+    planOpen = on;
+    drawPlan();
+  },
 });
 
-const settings = settingsView(app, { redraw: () => blueprint.redraw(), report: reportSettings, tools: () => tools() });
+/** Whether the plan of the chat is of what is drawn. */
+const planShown = () => !!plan && !!page.shown && selectionKey(plan.selection) === selectionKey(page.shown.selection);
+
+/**
+ * The plan as it is drawn on a graph, while its panel is open: nothing when it is of another graph. Once it is implemented its knots
+ * are those of the code, as far as the code has them.
+ */
+function plannedOn({ graph, selection }: Shown): typeof planned {
+  if (!planOpen || !plan?.knots.length || selectionKey(plan.selection) !== selectionKey(selection)) {
+    return undefined;
+  }
+  const wanted = plan.work ? settled(graph, plan.knots) : plan.knots;
+  return { of: JSON.stringify([selectionKey(selection), isWritten(graph), wanted]), knots: wanted };
+}
+/** Whether the graph is that of the code that the plan was done in: there is nothing of the plan to draw over it. */
+const isWritten = (graph: Graph) => !!plan?.done && plan.work?.directory === graph.root;
+
+/** Mark the plan on the graph that is drawn, which is drawn again when the plan has changed it, or take it away. */
+function drawPlan() {
+  if (!page.shown) {
+    return;
+  }
+  const next = plannedOn(page.shown);
+  const data = next?.of === planned?.of ? undefined : projectGraph(page.shown);
+  markPlan(data);
+}
+function markPlan(data?: BlueprintData) {
+  const items: PlanItems = {};
+  for (const { identity, item } of planMarks(planned?.knots ?? [], progress, !!plan?.done)) {
+    for (const id of knotsOf(identity)) {
+      items[id] = item;
+    }
+  }
+  blueprint.plan(planned ? items : null, data);
+}
+
+/** Open a knot of the plan on the graph that the plan is of. */
+async function focusPlanned(knot: PlanKnot) {
+  if (!plan) {
+    return;
+  }
+  await choose(plan.selection);
+  const at = plan.knots.indexOf(knot);
+  const ids = knotsOf(planIdentity(planned?.knots[at] ?? knot));
+  if (ids.length) {
+    blueprint.select(ids);
+  } else {
+    report(texts.attachments.gone, true);
+  }
+}
+
+/** Tell the flow that the chat shows, on the graph that it is of. A knot that the plan adds is called by its name. */
+function tellFlow() {
+  if (!plan?.flow || !planShown()) {
+    return;
+  }
+  const now = new Map(
+    (planned?.knots ?? []).map((knot, at) => [plan!.knots[at]!.identity ?? plan!.knots[at]!.name, planIdentity(knot)]),
+  );
+  const steps = plan.flow.steps.flatMap(({ knot, text }) => {
+    const [id] = knotsOf(now.get(knot) ?? knot);
+    return id === undefined ? [] : [{ id, text }];
+  });
+  const told = blueprint.narrate(plan.flow.title, steps);
+  if (!told) {
+    report(texts.narration.notDrawn, true);
+  }
+}
+
+/** The last thing that the page was told to show: what still goes to the one before it ends there. */
+let presenting: Presented | undefined;
+/** The showings of flows that were told: one is not told again by itself when the user comes back to its folder. */
+const toldFlows = new Set<string>();
+
+/**
+ * What the chat has on the graph has changed, or the page goes to another folder: it goes to the graph that it is of, and shows it,
+ * except when the code was only compared with the plan, which leaves the page where the user has it. The panel opens for a plan that
+ * was not there and for a flow, and stays as the user left it for what changes in a plan.
+ */
+async function present(shownNow: Presented) {
+  const { directory, projects, selection, plan: next, progress: far } = shownNow;
+  presenting = shownNow;
+  listProjects(projects, directory);
+  // What a chat decides after its plan is done is another plan, under the same ID.
+  const before = plan?.id === next?.id && (next?.done || !plan?.done) ? plan : undefined;
+  plan = next;
+  progress = far;
+  panel.show(next);
+  panel.progress(next, far);
+  const compared = JSON.stringify(next?.comparison) !== JSON.stringify(before?.comparison);
+  const flows = !!next?.flow && !toldFlows.has(next.flow.shown);
+  // The panel does not wait for the graph, which takes the plan when it is drawn.
+  if (!next) {
+    blueprint.openPlan(false);
+  } else if (!planOpen && (flows || (next.knots.length > 0 && !before?.knots.length))) {
+    blueprint.openPlan(true);
+  }
+  // A graph that the page does not know may have been written since it read the folder.
+  if (directory !== page.directory || (selection && !page.catalogue.some(({ id }) => id === selection.applicationId))) {
+    await openProject(directory, selection);
+  } else if (selection && !(before && compared)) {
+    await choose(selection);
+  }
+  if (presenting !== shownNow) {
+    return;
+  }
+  if (!next) {
+    return;
+  }
+  // The code was compared with the plan, so there is code that the page has not read.
+  if (before && compared) {
+    await update();
+    if (presenting !== shownNow) {
+      return;
+    }
+  }
+  drawPlan();
+  if (flows) {
+    toldFlows.add(next.flow!.shown);
+    tellFlow();
+  }
+}
+
+// The host takes the page away: what it reads is cancelled.
+app.onteardown = async () => {
+  planFollower?.stop();
+  page.read?.controller.abort();
+  page.read = undefined;
+  page.listing?.abort();
+  return {};
+};
+let planFollower: ReturnType<typeof followPlan> | undefined;
+
+const planToggle = element<HTMLButtonElement>("#plan-toggle");
+planToggle.onclick = () => blueprint.openPlan(!planOpen);
+
+/** While the graph is read the page says so, as long as it takes; whatever ends it says what it ended in. */
+function tellRead() {
+  if (page.read) {
+    report(phaseText());
+  }
+}
+
+/** Whether the server is reading for the page: the graph, a container, or the containers of the Flow. */
+const reading = () => !!page.read || page.listing !== undefined;
+
+function syncGraphState() {
+  clearInterval(graphTick);
+  graphTick = page.read ? setInterval(tellRead, 1000) : undefined;
+  element("#stage").setAttribute("aria-busy", String(!!page.read));
+  planToggle.disabled = app.getHostCapabilities() !== undefined && !tools();
+  // Refresh is there while the workspace is read too: a read that does not end is left by reading from the start.
+  refresh.disabled = !tools() || !page.directory;
+  refresh.title = reading() ? texts.studio.restartRead : texts.studio.readAgain;
+  // The picker is for choosing what the page then reads through the host's tools.
+  select.disabled = !select.options.length || !tools();
+  project.disabled = !project.options.length;
+  containers.disabled =
+    !!page.failure ||
+    !page.shown ||
+    page.shown.entry.id !== page.selection?.applicationId ||
+    !page.containers.entries.length;
+  tellRead();
+}
+syncGraphState();
+
+const settings = settingsView(app, {
+  redraw: () => blueprint.redraw(),
+  report: reportSettings,
+  tools: () => tools(),
+});
 // The page has its themes from the first moment, and again when the settings or the host's theme say otherwise.
 settings.apply();
 
 function updatePicker(data: ResultData, wanted?: string) {
-  catalogue = data.applications;
+  page.catalogue = data.applications;
   select.replaceChildren();
   const groups = new Map<string, HTMLOptGroupElement>();
   for (const item of data.applications) {
@@ -204,10 +446,11 @@ function updatePicker(data: ResultData, wanted?: string) {
       groups.set(label, group);
       select.append(group);
     }
-    group.append(new Option(labelOf(item), item.id));
+    const display = pathText((shown) => labelOf(item, shown));
+    const option = new Option(display.text, item.id);
+    option.title = display.title;
+    group.append(option);
   }
-  // The picker is for choosing what the page then reads through the host's tools.
-  select.disabled = !select.options.length || !tools();
   if (wanted) {
     select.value = wanted;
   } else {
@@ -216,137 +459,515 @@ function updatePicker(data: ResultData, wanted?: string) {
 }
 function dataOf(result: CallToolResult): ResultData {
   if (result.isError) {
-    throw new Error(result.content.find((block) => block.type === "text")?.text ?? texts.problems.noCard);
+    throw toolError(result);
   }
   const data = result.structuredContent as ResultData | undefined;
   if (!data || !Array.isArray(data.applications)) {
-    throw new Error(texts.problems.noCard);
+    throw new Error(texts.problems.noKnot);
   }
   return data;
 }
+function toolError(result: CallToolResult): Error {
+  return new Error(result.content.find((block) => block.type === "text")?.text ?? texts.problems.noKnot);
+}
+/** A frame has been painted: the callback of the first runs before its paint, so the one that it asks for runs after it. */
+const painted = () =>
+  new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 /** The graph of a result, which must carry one. */
 function graphOf(data: ResultData): Graph {
   if (!data.descriptionGraph || !Array.isArray(data.descriptionGraph.definitions)) {
-    throw new Error(texts.problems.noCard);
+    throw new Error(texts.problems.noKnot);
   }
   return data.descriptionGraph;
 }
 
-/** Draw the graph of an entry, keeping the card that was selected when the same target is drawn again. */
-function show(entry: Entry, next: Graph) {
-  const previous = nodes.get(blueprint.selected() ?? "");
-  const same = visible && selectionKey(visible) === selectionKey(entry);
-  const kept = same && previous && graph ? refreshedDeclaration(previous, next, graph) : undefined;
-  visible = entry;
-  graph = next;
-  // The nodes of the cards of an architecture are drawn with the graph of the target that they are of.
-  const drawn =
-    proposed?.key === selectionKey(entry)
-      ? proposedGraph(next, proposed.cards)
-      : { graph: next, descriptions: undefined };
-  nodes = new Map(
-    [...drawn.graph.definitions, ...(drawn.graph.app ? [drawn.graph.app] : [])].map((node) => [`n${node.id}`, node]),
-  );
-  identities = nodesByIdentity(drawn.graph);
-  select.value = entry.id;
-  element("#target-name").textContent = entry.name;
-  const data = blueprintData(drawn.graph, entry, drawn.descriptions);
-  cards = data.N;
-  blueprint.load(data, kept ? `n${kept.id}` : undefined);
+/** The current drawing before its selection or graph is replaced. */
+function snapshot() {
+  const node = nodes.get(blueprint.selected() ?? "");
+  return page.shown && node ? { key: selectionKey(page.shown.selection), graph: page.shown.graph, node } : undefined;
 }
 
-async function update() {
-  if (!tools()) {
-    report(texts.problems.noServerTools, true);
+/** The chooser of containers: what is being found, or the containers of the Flow and the one that is selected. */
+function renderContainers() {
+  containerControl.hidden = page.containers.status !== "loading" && !page.containers.entries.length;
+  if (page.containers.status === "loading") {
+    containers.replaceChildren(new Option(texts.studio.findingContainers, ""));
     return;
   }
-  const id = select.value;
-  const entry = catalogue.find((item) => item.id === id);
-  const current = ++request;
-  fresh = false;
-  changes.targetChanged();
-  refresh.disabled = true;
+  containers.replaceChildren(new Option(texts.blueprint.picker.all, ""));
+  for (const container of page.containers.entries) {
+    containers.add(
+      new Option(`${container.name}${container.ambiguous ? texts.studio.containerAmbiguous : ""}`, container.id),
+    );
+  }
+  containers.value = page.containers.entries.find((item) => item.id === page.selection?.container)?.id ?? "";
+}
+
+function projectGraph({ graph, entry, selection }: Shown) {
+  planned = plannedOn({ graph, entry, selection });
+  // The nodes of the knots of a plan are drawn with the graph of the target that they are of.
+  const view =
+    planned && !isWritten(graph)
+      ? proposedGraph(graph, planned.knots)
+      : { graph, descriptions: undefined, removed: undefined };
+  nodes = new Map(
+    [...view.graph.definitions, ...(view.graph.app ? [view.graph.app] : [])].map((node) => [`n${node.id}`, node]),
+  );
+  const data = blueprintData(view.graph, entry, view.descriptions, view.removed);
+  knots = data.N;
+  idsOf = knotIndex(knots);
+  return data;
+}
+
+/** Draw the graph of a selection, keeping the knot that was selected when the same selection is drawn again. */
+function show(next: Shown, previous?: ReturnType<typeof snapshot>) {
+  const { entry, graph, selection } = next;
+  const key = selectionKey(selection);
+  const kept = previous?.key === key ? refreshedDeclaration(previous.node, graph, previous.graph) : undefined;
+  renderContainers();
+  select.value = entry.id;
+  select.title = select.selectedOptions[0]?.title || entry.name;
+  const data = projectGraph(next);
+  blueprint.load(data, kept ? `n${kept.id}` : undefined);
+  markPlan();
+}
+
+/** Draw nothing: what was drawn is of another folder than the one that the page says that it is of. */
+function clearDrawing() {
+  planned = undefined;
+  nodes = new Map();
+  const data = {
+    ...drawnOf({ definitions: [], problems: [] }),
+    target: { kind: "", name: "", summary: "", title: "" },
+  };
+  knots = data.N;
+  idsOf = knotIndex(knots);
+  blueprint.load(data);
+}
+
+/** What a tool that reads the project is asked with. */
+const ofProject = (asked: Record<string, unknown>) => ({ directory: page.directory, ...asked });
+
+/** The containers that a Flow lists, as the server tells them. */
+async function readContainers(applicationId: string, signal: AbortSignal): Promise<ContainerEntry[]> {
+  const result = await app.callServerTool(
+    { name: "studio_containers", arguments: ofProject({ applicationId }) },
+    { signal },
+  );
+  if (result.isError) {
+    throw toolError(result);
+  }
+  return (result.structuredContent as { containers: ContainerEntry[] }).containers;
+}
+
+/** The graph of a container of a Flow, or nothing when the Flow does not list it. */
+async function readContainer(read: Read, applicationId: string, containerId: string): Promise<Graph | undefined> {
+  const result = await app.callServerTool(
+    { name: "studio_container", arguments: ofProject({ applicationId, containerId }) },
+    { signal: read.controller.signal },
+  );
+  if (result.isError) {
+    throw toolError(result);
+  }
+  const answer = result.structuredContent as Graph | { missing: true } | undefined;
+  if (answer && "missing" in answer) {
+    return undefined;
+  }
+  if (!answer || !Array.isArray(answer.definitions)) {
+    throw new Error(texts.problems.noKnot);
+  }
+  return answer;
+}
+
+/**
+ * The containers that the Flow lists are asked for after its graph is drawn, and fill the chooser when they come. The Flow is usable
+ * meanwhile, and a list that fails is told in the line without taking the drawing from it. The list belongs to the Flow that it was
+ * asked for: the page replacing that Flow ends it (see `replaceFlow`), and what it ended is not for the chooser.
+ */
+async function findContainers(applicationId: string) {
+  const listing = new AbortController();
+  page.listing = listing;
+  let next: ContainerList = { status: "ready", entries: [] };
+  let reason: string | undefined;
   try {
-    const data = dataOf(await app.callServerTool({ name: "graph", arguments: entry ? selectionArguments(entry) : {} }));
-    if (current !== request) {
+    next = { status: "ready", entries: await readContainers(applicationId, listing.signal) };
+  } catch (error) {
+    next = { status: "failed", entries: [] };
+    reason = reasonOf(error);
+  }
+  if (page.listing !== listing) {
+    return;
+  }
+  page.listing = undefined;
+  page.containers = next;
+  renderContainers();
+  syncGraphState();
+  if (reason !== undefined) {
+    report(reason, true);
+  }
+}
+
+/** The graph could not be read, or there is none to read: the page says why, in the line and where Plan is. */
+function failGraph(why: string, { after = "" } = {}) {
+  page.failure = why;
+  syncGraphState();
+  report(`${why}${after}`, true);
+}
+
+/** What a read says while it draws a selection: the container that it opens, which the list may not have yet, or the drawing. */
+const phaseOf = (wanted: Selection) => {
+  const container = page.containers.entries.find((item) => item.id === wanted.container);
+  return wanted.container ? texts.studio.openingContainer(container?.name ?? wanted.container) : texts.studio.drawing;
+};
+
+/** The Flow of the page is another graph, or none: the request of the containers of the one that it was is of nothing now. */
+function replaceFlow(flow: Target | undefined) {
+  page.listing?.abort();
+  page.listing = undefined;
+  page.flow = flow;
+}
+
+/** There is no target: what was read of it, and the request of its containers, are of nothing now. */
+function clearTarget() {
+  replaceFlow(undefined);
+  page.shown = undefined;
+  containerControl.hidden = true;
+}
+
+/** A read of the graph begins: the one that it replaces is cancelled, so that no answer of it is drawn. */
+function begin(phase: string, refreshing = false) {
+  page.read?.controller.abort();
+  const read = newRead(phase, refreshing);
+  page.read = read;
+  page.failure = undefined;
+  return read;
+}
+
+/** A read of the graph ends, whatever it ended in: what it replaced does not hold the page. */
+function finish(read: Read) {
+  if (read === page.read) {
+    page.read = undefined;
+    syncGraphState();
+  }
+  read.end();
+}
+
+/**
+ * Draw what a selection names: the graph of the Flow, or of its container. A container that the Flow does not list, whichever way
+ * that is found, is All, and the line says so. A selection that was asked for while this one was read is drawn instead.
+ */
+async function drawSelection(read: Read, wanted: Selection, flow: Target, previous?: ReturnType<typeof snapshot>) {
+  read.phase = phaseOf(wanted);
+  syncGraphState();
+  const graph = wanted.container ? await readContainer(read, wanted.applicationId, wanted.container) : flow.graph;
+  if (read !== page.read) {
+    return;
+  }
+  read.phase = texts.studio.drawing;
+  tellRead();
+  await painted();
+  if (read !== page.read) {
+    return;
+  }
+  if (page.selection && selectionKey(page.selection) !== selectionKey(wanted)) {
+    await drawSelection(read, page.selection, flow, previous);
+    return;
+  }
+  const selection = graph ? wanted : { applicationId: wanted.applicationId };
+  page.selection = selection;
+  page.shown = { entry: flow.entry, graph: graph ?? flow.graph, selection };
+  show(page.shown, previous);
+  report(graph ? "" : texts.server.unknownContainer);
+}
+
+/**
+ * Draw the selection as the workspace was read last, so that nobody waits for a graph that Studio has: it is there while the workspace
+ * is read, and is what is read when the workspace is still what it was. It answers whether it is, and there is nothing to read.
+ */
+async function drawKept(read: Read, wanted: { [Name in keyof Selection]?: string | undefined }): Promise<boolean> {
+  const result = await app.callServerTool(
+    { name: "studio_kept", arguments: ofProject(wanted) },
+    { signal: read.controller.signal },
+  );
+  // Another container that was chosen meanwhile is drawn from the graph that is read.
+  if (read !== page.read || page.selection?.container !== wanted.container) {
+    return false;
+  }
+  if (result.isError) {
+    throw toolError(result);
+  }
+  const kept = result.structuredContent as (Omit<KeptSelection, "graph"> & { graph?: ResultData }) | undefined;
+  const id = kept?.graph?.selectedApplicationId;
+  if (!kept?.graph || id === undefined) {
+    return false;
+  }
+  updatePicker(kept.graph, id);
+  const flow = { entry: page.catalogue.find((item) => item.id === id)!, graph: graphOf(kept.graph) };
+  replaceFlow(flow);
+  page.containers = kept.containers
+    ? { status: "ready", entries: kept.containers }
+    : { status: "loading", entries: [] };
+  page.selection = { applicationId: id, ...(kept.container ? { container: wanted.container } : {}) };
+  page.shown = { entry: flow.entry, graph: kept.container ?? flow.graph, selection: page.selection };
+  show(page.shown);
+  if (kept.current) {
+    report("");
+  }
+  return kept.current;
+}
+
+/** Read the workspace and draw the selection; `restart` has the read that goes on stopped, and the workspace read from the start. */
+async function update(openingId?: string, restart = false) {
+  if (!tools()) {
+    page.read = undefined;
+    failGraph(texts.problems.noServerTools);
+    return;
+  }
+  const entry = page.catalogue.find((item) => item.id === select.value);
+  const read = begin(entry ? texts.studio.analysingTarget(entry.name) : texts.studio.readingWorkspace, true);
+  if (restart) {
+    // The containers that were being found are of the read that is stopped: the graph that comes finds them again.
+    page.listing?.abort();
+    page.listing = undefined;
+  }
+  // What the menu was opened on is of the graph that is replaced.
+  blueprint.closeMenu();
+  // The graph is being read: for the page that has been waiting for it since it started, it is as long as it has waited.
+  syncGraphState();
+  const applicationId = entry?.id ?? openingId;
+  try {
+    if (!page.shown) {
+      const current = await drawKept(read, { applicationId, container: page.selection?.container });
+      if (read !== page.read) {
+        return;
+      }
+      if (current) {
+        if (page.containers.status === "loading") {
+          void findContainers(page.shown!.entry.id);
+        }
+        return;
+      }
+      if (page.shown) {
+        read.phase = texts.studio.updating;
+        syncGraphState();
+      }
+    }
+    const data = dataOf(
+      await app.callServerTool(
+        {
+          name: "studio_graph",
+          arguments: ofProject({
+            ...(applicationId === undefined ? {} : { applicationId }),
+            ...(restart ? { restart } : {}),
+          }),
+        },
+        { signal: read.controller.signal },
+      ),
+    );
+    if (read !== page.read) {
       return;
     }
     if (data.selectionMissing || !data.selectedApplicationId) {
-      graph = undefined;
-      visible = undefined;
+      clearTarget();
+      page.selection = undefined;
       updatePicker(data);
-      report(data.selectionMissing ? texts.server.unknownApplication : texts.problems.noApplications, true);
+      failGraph(data.selectionMissing ? texts.server.unknownApplication : texts.problems.noApplications);
       return;
     }
-    updatePicker(data, data.selectedApplicationId);
-    show(
-      catalogue.find((item) => item.id === data.selectedApplicationId)!,
-      graphOf(data),
-    );
-    fresh = true;
-    report("");
+    const id = data.selectedApplicationId;
+    updatePicker(data, id);
+    const flow = { entry: page.catalogue.find((item) => item.id === id)!, graph: graphOf(data) };
+    const previous = snapshot();
+    replaceFlow(flow);
+    // What is drawn is what is asked for when the graph is here, and not what was asked for when it was read again.
+    const wanted = page.selection ?? { applicationId: id };
+    // A container that is asked for is drawn once the list says it is there; a Flow is drawn without waiting for its containers.
+    if (wanted.container) {
+      const entries = await readContainers(id, read.controller.signal);
+      if (read !== page.read) {
+        return;
+      }
+      page.containers = { status: "ready", entries };
+    } else {
+      page.containers = { status: "loading", entries: [] };
+    }
+    await drawSelection(read, wanted, flow, previous);
+    if (read !== page.read) {
+      return;
+    }
+    if (page.containers.status === "loading") {
+      void findContainers(id);
+    }
   } catch (error) {
-    if (current !== request) {
-      return;
+    if (read === page.read) {
+      failGraph(reasonOf(error), { after: page.shown ? texts.studio.previousGraph : "" });
     }
-    report(`${reason(error)}${graph ? texts.studio.previousGraph : ""}`, true);
   } finally {
-    if (current === request) {
-      refresh.disabled = false;
-      changes.targetChanged();
-    }
+    finish(read);
   }
 }
-select.onchange = update;
-refresh.onclick = update;
-/** Whether the host calls the tools of the server for the page. */
-const tools = () => !!app.getHostCapabilities()?.serverTools;
+async function choose(wanted: Selection) {
+  const asked = page.selection;
+  // What is shown, or is being read, is not read again.
+  if (asked && selectionKey(asked) === selectionKey(wanted) && (page.read || shown())) {
+    await page.read?.done;
+    return;
+  }
+  page.selection = wanted;
+  select.value = wanted.applicationId;
+  if (asked?.applicationId !== wanted.applicationId) {
+    clearTarget();
+  } else if (page.read?.refreshing) {
+    // The graph that is read again is the one that the selection is drawn from: it takes the selection when it comes.
+    renderContainers();
+    await page.read.done;
+    return;
+  }
+  if (!page.flow || !page.shown || page.failure) {
+    await update();
+    return;
+  }
+  const read = begin(phaseOf(wanted));
+  try {
+    await drawSelection(read, wanted, page.flow);
+  } catch (error) {
+    if (read === page.read) {
+      failGraph(reasonOf(error));
+    }
+  } finally {
+    finish(read);
+  }
+}
+/** The user chose a target or a container: the page is there until its chat shows something else. */
+select.onchange = () => void choose({ applicationId: select.value });
+containers.onchange = () => {
+  if (page.selection) {
+    void choose({
+      applicationId: page.selection.applicationId,
+      ...(containers.value ? { container: containers.value } : {}),
+    });
+  }
+};
+/** The folders that the page may go to, those of each project together under the name of the first, and the one that it is of. */
+function listProjects(projects: Project[], directory: string) {
+  project.replaceChildren(
+    ...projects.map((folders) => {
+      const group = document.createElement("optgroup");
+      group.label = folderName(folders[0]!);
+      group.append(
+        ...folders.map((folder) => {
+          const option = new Option(folderName(folder), folder);
+          option.title = folder;
+          return option;
+        }),
+      );
+      return group;
+    }),
+  );
+  project.value = directory;
+  project.title = directory;
+}
+/** The user has the page go to a folder, with what was shown of it last. */
+project.onchange = async () => {
+  try {
+    await planFollower?.goTo(project.value);
+  } catch (error) {
+    project.value = page.directory ?? "";
+    report(reasonOf(error), true);
+  }
+};
+refresh.onclick = () => {
+  void update(undefined, reading());
+};
+/** The page reads a folder from the start: nothing that it had is of it, and the graph that is asked for may be gone from it. */
+async function openProject(directory: string, selection: Selection | undefined) {
+  page.directory = directory;
+  page.catalogue = [];
+  select.replaceChildren();
+  clearTarget();
+  clearDrawing();
+  page.selection = selection;
+  await update(selection?.applicationId);
+  if (page.directory !== directory) {
+    return;
+  }
+  // The graph that a plan was made on is gone, which leaves the plan: it is shown on what there is. One that was asked for is told.
+  if (plan && !page.shown && selection && page.catalogue.length) {
+    page.selection = undefined;
+    await update();
+  }
+}
+
+/** Follow the plan that the page was opened for: the first answer says what it opens at, or that no chat has said where it works. */
+async function follow(opened: Opened) {
+  planFollower = followPlan(app, opened, {
+    // What the graph is doing is told first: what the chat shows is asked for again soon.
+    report: (message, error) => {
+      finish(startup);
+      if (!page.read) {
+        report(message, error);
+      }
+    },
+    progressed(next) {
+      if (JSON.stringify(next) === JSON.stringify(progress)) {
+        return;
+      }
+      progress = next;
+      panel.progress(plan, next);
+      if (planned) {
+        markPlan();
+      }
+    },
+    async changed(shown) {
+      if (shown) {
+        await present(shown);
+      } else {
+        finish(startup);
+        report(texts.studio.noProject);
+      }
+    },
+  });
+  await planFollower.now();
+}
 const toolResult = new Promise<CallToolResult>((resolve) => {
   app.addEventListener("toolresult", resolve);
 });
-// What the host offers, and the mode that it has, change: the button is for the mode that it can ask for now.
+// What the host offers and the mode that it has change: the button is for the mode that it can ask for now.
 app.addEventListener("hostcontextchanged", () => {
   blueprint.offerFullscreen(otherMode() !== undefined);
   settings.apply();
+  syncGraphState();
 });
 app.connect().then(
   async () => {
     try {
       // The host says what it offers: the page has the controls of what it does not offer hidden or closed.
       blueprint.offerFullscreen(otherMode() !== undefined);
-      blueprint.offerChanges(tools());
       settings.apply();
       // The settings are the user's own, whatever the graph is, when it comes, or whether it does.
       void settings.load();
-      const data = dataOf(await toolResult);
-      updatePicker(data, data.selectedApplicationId);
-      if (data.selectedApplicationId && select.options.length) {
-        show(
-          catalogue.find((item) => item.id === select.value)!,
-          graphOf(data),
-        );
+      const result = await toolResult;
+      if (result.isError) {
+        throw toolError(result);
       }
       // Without the tools of the server there is nothing more to read, whatever the result holds.
       if (!tools()) {
-        report(texts.problems.noServerTools, true);
+        page.read = undefined;
+        failGraph(texts.problems.noServerTools);
         return;
       }
-      if (!select.options.length) {
-        report(texts.problems.noApplications);
-        return;
-      }
-      if (!data.selectedApplicationId) {
-        report(texts.server.selectApplication);
-        return;
-      }
-      // The result is the host's replay of an earlier call, so it is current only once this page has asked itself.
-      await update();
+      const { directory, planId } = (result.structuredContent ?? {}) as Opened;
+      await follow({ directory, planId });
     } catch (error) {
-      report(reason(error), true);
+      page.read = undefined;
+      failGraph(reasonOf(error));
     } finally {
-      refresh.disabled = !tools();
-      changes.targetChanged();
+      startup.end();
     }
   },
-  (error) => report(texts.problems.notConnected(reason(error)), true),
+  (error) => {
+    page.read = undefined;
+    failGraph(texts.problems.notConnected(reasonOf(error)));
+    startup.end();
+  },
 );

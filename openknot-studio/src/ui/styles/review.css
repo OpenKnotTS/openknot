@@ -1,0 +1,186 @@
+/* What the plan says of the knots, and the filters of it. */
+.review-ok {
+  --review-status: var(--review-ok-line);
+}
+.review-change {
+  --review-status: var(--review-change-line);
+}
+.review-rename {
+  --review-status: var(--review-rename-line);
+}
+.review-new {
+  --review-status: var(--review-new-line);
+}
+.review-remove {
+  --review-status: var(--review-remove-line);
+}
+:is(.review-ok, .review-change, .review-rename, .review-new, .review-remove) {
+  color: var(--review-status);
+}
+.node.review-remove .node-name {
+  text-decoration: line-through;
+}
+/* The status of a knot colours its marker and its name, and is said in the row of its kind, on the right. These come after knots.css, so they win over its hover colour. */
+.node:is(.review-ok, .review-change, .review-rename, .review-new, .review-remove) {
+  --marker: var(--review-status);
+}
+.node:is(.review-ok, .review-change, .review-rename, .review-new, .review-remove) .node-name {
+  color: var(--review-status);
+}
+/* The new name has the colour of a rename whatever else changes in the knot, so that it is told from the name in the code. */
+.node .node-name.node-renamed {
+  color: var(--review-rename-line);
+}
+.node:is(.review-ok, .review-change, .review-rename, .review-new, .review-remove) .node-type {
+  color: var(--muted);
+}
+/*
+ * What a review says of a knot is a line in the row of its kind, on the right, as one line whatever it says: what does not fit is
+ * cut, and the title of the line has all of it. The row is as high as it is without it, so a knot is as high with a status as
+ * without one.
+ */
+.node .review-state {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-transform: none;
+  letter-spacing: 0.04em;
+  color: var(--review-status);
+}
+/*
+ * While the plan is implemented the line says how far the knot is. The one that is being written keeps the colour of its status: its
+ * marker is a core with a ring that turns around it, as large as the marker was. A knot that a flow has come to keeps its number.
+ */
+.node .review-state[data-making="waiting"] {
+  color: var(--muted);
+}
+.node:not(.told):has([data-making="writing"]) .node-icon {
+  position: relative;
+}
+.node:not(.told):has([data-making="writing"]) .node-icon::before,
+.node:not(.told):has([data-making="writing"]) .node-icon svg {
+  scale: 0.5;
+}
+.node:not(.told):has([data-making="writing"]) .node-icon::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2.5px solid color-mix(in srgb, var(--marker) 25%, transparent);
+  border-top-color: var(--marker);
+  border-right-color: var(--marker);
+  border-radius: 50%;
+  animation: writing 1.1s linear infinite;
+}
+@keyframes writing {
+  to {
+    rotate: 1turn;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .node:not(.told):has([data-making="writing"]) .node-icon::after {
+    animation: none;
+  }
+}
+.hud-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 7px;
+  /* The column is as wide as what is in it, and no wider than half of the HUD, so that it never reaches over the left of it. */
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 50%;
+}
+#containers-control {
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 11px;
+}
+#containers-control[hidden] {
+  display: none;
+}
+#containers,
+#review-visibility {
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  min-width: 0;
+  width: 128px;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  padding: 7px 8px;
+  color: var(--muted);
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  cursor: pointer;
+}
+#review-options-toggle {
+  display: none;
+}
+#review-options-toggle:has(+ [popover]:not([hidden])) {
+  display: flex;
+  width: 128px;
+  justify-content: center;
+  background: var(--bar);
+}
+#review-options:not([hidden]):not([popover]),
+#review-options:popover-open {
+  display: grid;
+  gap: 7px;
+}
+#review-options:popover-open {
+  position: fixed;
+  inset: auto;
+  top: anchor(bottom);
+  right: anchor(right);
+  margin: 4px 0 0;
+  padding: 6px;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+#containers:focus-visible,
+#review-visibility:focus-visible {
+  outline: 1px solid var(--accent);
+}
+/* Review-only status filters. */
+#review-status-filters {
+  display: grid;
+  gap: 7px;
+  min-width: 128px;
+  padding: 9px 8px;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.review-filter-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  line-height: 1.2;
+}
+.review-filter-label > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.review-filter-label .filter-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}

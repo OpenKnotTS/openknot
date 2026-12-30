@@ -12,7 +12,7 @@
 .node-menu[hidden] {
   display: none;
 }
-.node-menu button {
+.node-menu [role="menuitem"] {
   width: 100%;
   display: flex;
   align-items: center;
@@ -24,48 +24,53 @@
   border: 0;
   border-radius: 4px;
 }
-.node-menu button[hidden] {
+.node-menu [role="menuitem"][hidden] {
   display: none;
 }
-.node-menu button:hover,
-.node-menu button:focus-visible {
+.node-menu [role="menuitem"]:hover,
+.node-menu [role="menuitem"]:focus-visible {
   background: var(--hover);
   outline: none;
 }
-.node-menu button svg {
+.node-menu [role="menuitem"] svg {
   width: 14px;
   height: 14px;
   color: var(--muted);
 }
-.node-menu button:disabled {
+.node-menu [role="menuitem"]:disabled {
   opacity: 0.45;
   cursor: default;
 }
-.node-menu button:disabled:hover {
+.node-menu [role="menuitem"]:disabled:hover {
   background: none;
 }
 .node-menu:focus-visible {
   outline: none;
 }
-.menu-comment {
+.ask {
+  width: 280px;
   display: flex;
-  gap: 6px;
-  padding: 4px;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px;
+  font-size: 12px;
 }
-.menu-comment[hidden] {
+.ask[hidden] {
   display: none;
 }
-.menu-comment input {
-  flex: 1;
-  min-width: 150px;
+.ask label {
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.ask textarea {
   font: inherit;
-  font-size: 12px;
   color: var(--text);
   background: var(--bar);
   border: 1px solid var(--line);
   border-radius: 5px;
   padding: 6px 8px;
+  resize: vertical;
 }
-.menu-comment input:focus-visible {
-  outline: 1px solid var(--accent);
+.ask .btn {
+  align-self: flex-end;
 }

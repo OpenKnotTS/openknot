@@ -1,4 +1,5 @@
 import { targetIndex } from "../src/target-index.ts";
+import { applicationGraph } from "./fixtures/containers.ts";
 import { moduleManifest, staticTargets, temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
@@ -33,17 +34,20 @@ test("moduleSuffixes keeps the resolved startup wrapper in the index", async (t)
   );
   await writeFile(fallback, "export const start = () => {};");
   await writeFile(unrelated, 'import { resource } from "@openknot-ts/wire"; export const unused = resource({});');
+  // The file that loads OpenKnot and declares no root is opened, and is no root.
   assert.deepEqual(roots([main, start, fallback, unrelated]), {
-    openFiles: [main, start],
+    openFiles: [main, start, unrelated],
     possibleRoots: [main, start],
   });
   const targets = await staticTargets(root);
   assert.ok(
     targets.some(({ application }) => application.file === "main.ts" && application.id.startsWith("static:app:")),
   );
+  // Launches stay discoverable for container analysis without becoming top-level picker targets.
+  assert.deepEqual((await applicationGraph(root)).structuredContent.applications, []);
 });
 
-test("only files that reach a root API of OpenKnot are opened or become candidate roots", async (t) => {
+test("only files that reach a root API of OpenKnot become candidate roots, and those that load OpenKnot are opened", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-index-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
@@ -79,6 +83,18 @@ test("only files that reach a root API of OpenKnot are opened or become candidat
   const packageResource = await write("packages/shared/src/resource.ts", 'export { ports } from "../../../ports.ts";');
   const viaSubpath = await write("via-subpath.ts", 'export { ports } from "shared/resource.ts";');
   const viaType = await write("via-type.ts", 'export type * from "shared";');
+  const typesOnly = await write(
+    "types-only.ts",
+    'import type { Provider } from "@openknot-ts/wire";\nexport type Shape = Provider<unknown, never, "unit", {}>;',
+  );
+  const scoped = await write(
+    "scoped.ts",
+    'import { gateway } from "@openknot-ts/acme-gateway";\nexport const router = gateway({ requirements: {} });',
+  );
+  const scopedTypes = await write(
+    "scoped-types.ts",
+    'import type { gateway } from "@openknot-ts/acme-gateway";\nexport type Gateway = typeof gateway;',
+  );
   const unrelated: string[] = [];
   for (let i = 0; i < 20; i++) {
     unrelated.push(
@@ -98,10 +114,17 @@ test("only files that reach a root API of OpenKnot are opened or become candidat
     packageResource,
     viaSubpath,
     viaType,
+    typesOnly,
+    scoped,
+    scopedTypes,
     ...unrelated,
   ];
   const { openFiles, possibleRoots } = targetIndex(files);
-  assert.deepEqual(new Set(openFiles), new Set([main, ports, wrapper, consumer, packaged, viaPackage]));
+  // What loads a package of the OpenKnot scope is opened, whatever it declares, and what only takes its types is not.
+  assert.deepEqual(
+    new Set(openFiles),
+    new Set([main, ports, wrapper, consumer, packaged, viaPackage, scoped, ...unrelated]),
+  );
   assert.deepEqual(new Set(possibleRoots), new Set([main, wrapper, consumer, packaged, viaPackage]));
 });
 
@@ -152,21 +175,86 @@ test("a defineApplication definition alone is no possible root", async (t) => {
   );
   const importer = join(root, "importer.ts");
   await writeFile(importer, 'import { app } from "./app.ts"; export const again = app;');
-  assert.deepEqual(roots([app, importer]), { openFiles: [], possibleRoots: [] });
+  assert.deepEqual(roots([app, importer]), { openFiles: [app], possibleRoots: [] });
   assert.deepEqual(await staticTargets(root), []);
 });
 
+/** A package that has the files that are given, each written under the folder of its name. */
+async function packages(root: string, layout: Record<string, Record<string, string>>) {
+  const paths: Record<string, string> = {};
+  for (const [folder, sources] of Object.entries(layout)) {
+    await mkdir(join(root, folder), { recursive: true });
+    await writeFile(join(root, folder, "package.json"), "{}");
+    for (const [name, code] of Object.entries(sources)) {
+      paths[`${folder}/${name}`] = join(root, folder, `${name}.ts`);
+      await writeFile(paths[`${folder}/${name}`]!, code);
+    }
+  }
+  return paths;
+}
+
 test("the importers of a file are the files that import it at runtime, directly or not, and itself", async (t) => {
   const root = await temporaryWorkspace(t, "studio-index-importers-");
-  const [shared, middle, top, typeOnly, other] = ["shared", "middle", "top", "type-only", "other"].map((name) =>
-    join(root, `${name}.ts`),
-  );
-  await writeFile(shared!, "export const value = 1;");
-  await writeFile(middle!, 'import { value } from "./shared.ts"; export const next = value;');
-  await writeFile(top!, 'import { next } from "./middle.ts"; export const last = next;');
-  await writeFile(typeOnly!, 'import type { value } from "./shared.ts"; export type Alias = typeof value;');
-  await writeFile(other!, "export const unrelated = 1;");
+  const {
+    "shared/shared": shared,
+    "middle/middle": middle,
+    "top/top": top,
+    "types/types": typeOnly,
+    "other/other": other,
+  } = await packages(root, {
+    shared: { shared: "export const value = 1;" },
+    middle: { middle: 'import { value } from "../shared/shared.ts"; export const next = value;' },
+    top: { top: 'import { next } from "../middle/middle.ts"; export const last = next;' },
+    types: { types: 'import type { value } from "../shared/shared.ts"; export type Alias = typeof value;' },
+    other: { other: "export const unrelated = 1;" },
+  });
   const { importers } = targetIndex([shared!, middle!, top!, typeOnly!, other!]);
   assert.deepEqual([...importers([shared!])].sort(), [shared!, middle!, top!].sort());
   assert.deepEqual([...importers([other!])], [other!]);
+});
+
+test("a parenthesized require reaches the startup wrapper even when the same module supplies types", async (t) => {
+  const root = await temporaryWorkspace(t, "studio-index-require-");
+  const start = join(root, "start.ts");
+  const main = join(root, "main.ts");
+  const types = join(root, "types.ts");
+  await writeFile(
+    start,
+    'import { runApplication, defineApplication } from "@openknot-ts/wire"; export const start = () => runApplication(defineApplication({}));',
+  );
+  await writeFile(
+    main,
+    'import type { start } from "./start.ts"; export const launch: typeof start = require(("./start.ts")).start;',
+  );
+  await writeFile(types, 'import { type start } from "./start.ts"; export type Launch = typeof start;');
+  const { possibleRoots, importers } = targetIndex([main, types, start]);
+  assert.deepEqual(possibleRoots, [main, start]);
+  assert.deepEqual(importers([start]), new Set([start, main]));
+});
+
+test("an indexed helper reaches runtime consumers through JavaScript barrels in either discovery order", async (t) => {
+  const root = await temporaryWorkspace(t, "studio-index-js-barrels-");
+  const {
+    "shared/attach": attach,
+    "pkg/ep": exposure,
+    "pkg/other": other,
+    "pkg/types": types,
+  } = await packages(root, {
+    shared: { attach: "export const attach = (access: unknown) => ({ access });" },
+    pkg: {
+      ep: 'export { attach as ep } from "../shared/barrel.js";',
+      other: 'export { attach as other } from "../shared/relay.js";',
+      types: 'import type { attach } from "../shared/barrel.js"; export type Attach = typeof attach;',
+    },
+  });
+  const barrel = join(root, "shared/barrel.js");
+  const relay = join(root, "shared/relay.js");
+  await writeFile(barrel, 'import "./relay.js"; import { attach } from "./attach.ts"; export { attach };');
+  await writeFile(relay, 'export { attach } from "./barrel.js";');
+
+  const consumers = [exposure!, other!];
+  for (const order of [consumers, [other!, exposure!]]) {
+    const { importers } = targetIndex([...order, attach!, types!]);
+    assert.deepEqual(importers([attach!]), new Set([attach!, barrel, relay, ...consumers]));
+  }
 });

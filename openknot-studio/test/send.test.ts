@@ -1,15 +1,20 @@
-import { applicationGraph } from "../src/application-graph.ts";
+import { choosePick, pickLabels, pickerValue } from "./fixtures/blueprint-picker.ts";
+import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
+import { chooseKnot } from "./fixtures/blueprint-search.ts";
+import { hostChat } from "./fixtures/chat.ts";
+import { applicationGraph, flowGraph } from "./fixtures/containers.ts";
+import { files } from "./fixtures/discovery.ts";
 import { hostPage } from "./fixtures/host-page.ts";
 import { hostSettings } from "./fixtures/settings.ts";
 import { connectStudio } from "./fixtures/studio.ts";
-import { temporaryWorkspace } from "./fixtures/workspace.ts";
+import { packageManifest, temporaryWorkspace } from "./fixtures/workspace.ts";
 import type { McpUiMessageRequest } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { build } from "esbuild";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { fileURLToPath } from "node:url";
@@ -135,14 +140,32 @@ describe("Blueprint in a host", { skip }, () => {
       return {};
     });
     const settings = hostSettings();
+    const chat = hostChat();
     await page.exposeFunction("receiveTool", async (call: Opened["calls"][number]) => {
-      const kept = settings.answer(call);
+      const kept = settings.answer(call) ?? chat.answer(call);
       if (kept) {
         return kept;
       }
       opened.calls.push(call);
-      const args = call.arguments as { applicationId?: string; launch?: never } | undefined;
-      return answer(call, (await applicationGraph(root, args?.applicationId, args?.launch)) as CallToolResult);
+      const args = call.arguments as { applicationId?: string; containerId?: string } | undefined;
+      if (call.name === "studio_containers" || call.name === "studio_container") {
+        const { containers } = await flowGraph(root, args?.applicationId);
+        if (call.name === "studio_containers") {
+          return {
+            content: [],
+            structuredContent: {
+              containers: containers.map(({ id, name, ambiguous }) => ({
+                id,
+                name,
+                ...(ambiguous ? { ambiguous } : {}),
+              })),
+            },
+          };
+        }
+        const container = containers.find(({ id }) => id === args?.containerId);
+        return { content: [], structuredContent: container ? container.graph : { missing: true } };
+      }
+      return answer(call, (await applicationGraph(root, args?.applicationId)) as CallToolResult);
     });
     await page.addScriptTag({ content: host });
     await page.evaluate((args) => openStudio(...args), [
@@ -152,26 +175,29 @@ describe("Blueprint in a host", { skip }, () => {
       { openLinks: {}, serverTools: {}, message: { text: {}, resourceLink: {} } },
     ] as const);
     opened.studio = page.frameLocator("iframe");
-    await opened.studio.locator("#refresh:enabled").waitFor();
+    await opened.studio.locator('#stage[aria-busy="false"]').waitFor();
     return opened;
   }
-  const card = (studio: Opened["studio"], name: string) =>
+  const knot = (studio: Opened["studio"], name: string) =>
     studio
       .locator(".node:not(.inactive)")
-      .filter({ has: studio.locator(".node-name", { hasText: new RegExp(`^${name}$`) }) });
+      .filter({ has: studio.locator(".node-copy").getByText(name, { exact: true }).and(studio.locator(".node-name")) });
 
-  test("the Blueprint shows the cards of the selected target, opens one with its code and Back returns", async (t) => {
+  test("the Blueprint shows the knots of the selected target, opens one with its code and Back returns", async (t) => {
     const root = await temporaryWorkspace(t, "studio-blueprint-");
     const file = join(root, "app.ts");
     await writeFile(file, source);
     const { studio, links } = await open(t, root);
-    await studio.locator("#headline").filter({ hasText: "App" }).waitFor();
-    assert.equal(await studio.locator("#target-name").innerText(), "App");
+    await studio
+      .locator("#headline")
+      .filter({ hasText: basename(root) })
+      .waitFor();
+    assert.equal(await studio.locator("#headline").innerText(), basename(root));
     assert.equal(await studio.locator("#back").isDisabled(), true);
-    await card(studio, "endpoint").click();
+    await knot(studio, "endpoint").click();
     await studio.locator("#headline").filter({ hasText: "endpoint" }).waitFor();
     assert.equal(await studio.locator("#back").isEnabled(), true);
-    await card(studio, "access").waitFor();
+    await knot(studio, "access").waitFor();
     await studio.locator("#source-toggle").click();
     await studio.locator("#source-code").filter({ hasText: "expose" }).waitFor();
     assert.equal(await studio.locator("#source-filename").innerText(), "app.ts:5");
@@ -179,23 +205,29 @@ describe("Blueprint in a host", { skip }, () => {
     await until(() => links.length);
     assert.deepEqual(links, [`${pathToFileURL(file)}#L5`]);
     await studio.locator("#back").click();
-    await studio.locator("#headline").filter({ hasText: "App" }).waitFor();
+    await studio
+      .locator("#headline")
+      .filter({ hasText: basename(root) })
+      .waitFor();
     assert.equal(await studio.locator("#back").isDisabled(), true);
   });
 
-  test("a port opens the plug that implements it, and a card shows what it publishes", async (t) => {
+  test("a port opens the plug that implements it, and a knot shows what it publishes", async (t) => {
     const root = await temporaryWorkspace(t, "studio-plugs-");
     await writeFile(join(root, "app.ts"), plugged);
     const { studio } = await open(t, root);
-    await studio.locator("#headline").filter({ hasText: "App" }).waitFor();
+    await studio
+      .locator("#headline")
+      .filter({ hasText: basename(root) })
+      .waitFor();
     await studio.locator(".floating-label", { hasText: "OUTPUT PLUGS" }).waitFor({ state: "attached" });
-    await card(studio, "endpoint").click();
-    await card(studio, "handler").click();
+    await knot(studio, "endpoint").click();
+    await knot(studio, "handler").click();
     await studio.locator("#headline").filter({ hasText: "handler" }).waitFor();
-    assert.match(await studio.locator(".node:not(.inactive) .publish-annotation").innerText(), /Publishes\s+store/);
+    assert.match(await studio.locator(".node:not(.inactive) .knot-sections").innerText(), /Publishes\s+store/i);
     await studio.locator(".node:not(.inactive) .plug-link", { hasText: "implementation" }).click();
     await studio.locator("#headline").filter({ hasText: "implementation" }).waitFor();
-    await card(studio, "store").filter({ hasText: "Binding" }).waitFor();
+    await knot(studio, "store").filter({ hasText: "Binding" }).waitFor();
   });
 
   test("the categories replace the lenses: the Application is shown first, and only Flow, Behavior and Infrastructure pick a kind", async (t) => {
@@ -211,7 +243,7 @@ describe("Blueprint in a host", { skip }, () => {
       "Infrastructure",
     ]);
     assert.equal(await studio.locator("#graph-view").inputValue(), "application");
-    await card(studio, "endpoint").waitFor();
+    await knot(studio, "endpoint").waitFor();
     assert.equal(await picker.isHidden(), true);
 
     await studio.locator("#graph-view").selectOption("container");
@@ -221,35 +253,31 @@ describe("Blueprint in a host", { skip }, () => {
     await studio.locator("#graph-view").selectOption("flow");
     await studio
       .locator("#headline")
-      .filter({ hasText: /^Flow$/ })
+      .filter({ hasText: /^Flow · Exposure$/ })
       .waitFor();
     assert.equal(await picker.isVisible(), true);
-    assert.deepEqual(await picker.locator("option").allInnerTexts(), [
-      "All",
-      "Exposure",
-      "Command",
-      "Guard",
-      "Unit of Work",
-    ]);
-    assert.equal(await picker.inputValue(), "");
-    await card(studio, "endpoint").waitFor();
+    assert.deepEqual(await pickLabels(studio), ["All", "Exposure", "Command", "Guard", "Unit of Work"]);
+    assert.equal(await pickerValue(studio), "expose");
+    await sceneAtRest(studio);
+    assert.deepEqual(await studio.locator(".node:not(.inactive) .node-name").allInnerTexts(), ["endpoint"]);
 
-    await picker.selectOption("command");
+    await choosePick(studio, "command");
     await studio.locator("#headline").filter({ hasText: "Flow · Command" }).waitFor();
-    await card(studio, "handler").waitFor();
+    await knot(studio, "handler").waitFor();
     assert.deepEqual(await studio.locator(".node:not(.inactive) .node-name").allInnerTexts(), ["handler"]);
-    await picker.selectOption({ label: "All" });
+    await choosePick(studio, "");
     await studio
       .locator("#headline")
       .filter({ hasText: /^Flow$/ })
       .waitFor();
-    await card(studio, "endpoint").waitFor();
+    await knot(studio, "endpoint").waitFor();
+    await knot(studio, "handler").waitFor();
 
     await studio.locator("#graph-view").selectOption("behavior");
-    await studio.locator("#description").filter({ hasText: "This target has none." }).waitFor();
-    assert.deepEqual(await picker.locator("option").allInnerTexts(), ["All"]);
+    await studio.locator("#description").filter({ hasText: "No knots in this view." }).waitFor();
+    assert.deepEqual(await pickLabels(studio), ["All"]);
     await studio.locator("#graph-view").selectOption("application");
-    await card(studio, "endpoint").waitFor();
+    await knot(studio, "endpoint").waitFor();
     assert.equal(await picker.isHidden(), true);
   });
 
@@ -258,46 +286,83 @@ describe("Blueprint in a host", { skip }, () => {
     await writeFile(join(root, "app.ts"), source);
     const { studio } = await open(t, root);
     await studio.locator("#graph-view").selectOption("flow");
-    await studio.locator("#kind-picker").selectOption("command");
+    await choosePick(studio, "command");
     await studio.locator("#headline").filter({ hasText: "Flow · Command" }).waitFor();
     await studio.locator("#refresh").click();
-    await studio.locator("#refresh:enabled").waitFor();
+    await studio.locator('#stage[aria-busy="false"]').waitFor();
     assert.equal(await studio.locator("#graph-view").inputValue(), "flow");
-    assert.equal(await studio.locator("#kind-picker").inputValue(), "command");
+    assert.equal(await pickerValue(studio), "command");
     await studio.locator("#headline").filter({ hasText: "Flow · Command" }).waitFor();
-    await card(studio, "handler").waitFor();
+    await knot(studio, "handler").waitFor();
   });
 
-  test("Behavior groups the operations under their models, and its cards say what they publish, raise and use", async (t) => {
+  test("Behavior opens on Operations, Flow on Exposures, and Infrastructure on All", async (t) => {
+    const root = await temporaryWorkspace(t, "studio-behavior-default-");
+    await writeFile(join(root, "app.ts"), behavioral);
+    const { studio } = await open(t, root);
+    await studio.locator("#graph-view").selectOption("behavior");
+    await studio.locator("#headline").filter({ hasText: "Behavior · Operation" }).waitFor();
+    assert.equal(await pickerValue(studio), "operation");
+    await choosePick(studio, "");
+    await studio
+      .locator("#headline")
+      .filter({ hasText: /^Behavior$/ })
+      .waitFor();
+    await studio.locator("#graph-view").selectOption("flow");
+    assert.equal(await pickerValue(studio), "expose");
+    assert.equal(await studio.locator("#headline").innerText(), "Flow · Exposure");
+    await studio.locator("#graph-view").selectOption("infrastructure");
+    assert.equal(await pickerValue(studio), "");
+    assert.equal(await studio.locator("#headline").innerText(), "Infrastructure");
+  });
+
+  test("Behavior keeps model members separate and groups operations by model only when selected", async (t) => {
     const root = await temporaryWorkspace(t, "studio-behavior-");
     await writeFile(join(root, "app.ts"), behavioral);
     const { studio } = await open(t, root);
     const names = () => studio.locator(".node:not(.inactive) .node-name").allInnerTexts();
-    const sections = (name: string) => card(studio, name).locator(".card-sections");
-    const openCard = async (name: string) => {
+    const openKnot = async (name: string) => {
       await studio.locator("#overview").click();
-      await card(studio, name).click();
+      await knot(studio, name).click();
       await studio
         .locator("#headline")
         .filter({ hasText: new RegExp(`^${name}$`) })
         .waitFor();
+      // The knots that come are active once they are where they go.
+      await sceneAtRest(studio);
     };
     await studio.locator("#graph-view").selectOption("behavior");
-    await card(studio, "Role").waitFor();
-    assert.deepEqual(await studio.locator("#kind-picker option").allInnerTexts(), [
-      "All",
-      "Model",
-      "Operation",
-      "Event",
-      "Error",
+    // All lists models and operations independently.
+    await choosePick(studio, "");
+    await knot(studio, "Role").waitFor();
+    assert.deepEqual(await pickLabels(studio), ["All", "Model", "Operation", "Event", "Error"]);
+    await sceneAtRest(studio);
+    assert.deepEqual((await names()).sort(), [
+      "Audit",
+      "Role",
+      "failing",
+      "failingAgain",
+      "modelled",
+      "publishing",
+      "publishingAgain",
+      "quiet",
+      "touching",
     ]);
-    assert.deepEqual((await names()).sort(), ["Audit", "No model", "Role"]);
+    await openKnot("Role");
+    assert.deepEqual((await names()).sort(), ["Role", "create"]);
+    await openKnot("Audit");
+    assert.deepEqual((await names()).sort(), ["Audit", "stamp"]);
 
-    await openCard("Role");
+    await choosePick(studio, "operation");
+    await studio.locator("#group-by-model").check();
+    await knot(studio, "No model").waitFor();
+    await sceneAtRest(studio);
+    assert.deepEqual((await names()).sort(), ["Audit", "No model", "Role"]);
+    await openKnot("Role");
     assert.deepEqual((await names()).sort(), ["Role", "modelled", "touching"]);
-    await openCard("Audit");
+    await openKnot("Audit");
     assert.deepEqual((await names()).sort(), ["Audit", "touching"]);
-    await openCard("No model");
+    await openKnot("No model");
     assert.deepEqual((await names()).sort(), [
       "No model",
       "failing",
@@ -307,39 +372,47 @@ describe("Blueprint in a host", { skip }, () => {
       "quiet",
     ]);
 
-    await card(studio, "publishing").click();
+    await knot(studio, "publishing").click();
     await studio
       .locator("#headline")
       .filter({ hasText: /^publishing$/ })
       .waitFor();
-    assert.match(await sections("publishing").innerText(), /Publishes\s+RoleCreated/i);
-    await openCard("No model");
-    await card(studio, "failing").click();
+    // What an operation has is the knots around it, and no list beside it.
+    await knot(studio, "RoleCreated").waitFor();
+    assert.deepEqual((await names()).sort(), ["Input", "RoleCreated", "publishing"]);
+    assert.equal(await studio.locator(".knot-sections").count(), 0);
+    await openKnot("No model");
+    await knot(studio, "failing").click();
     await studio
       .locator("#headline")
       .filter({ hasText: /^failing$/ })
       .waitFor();
-    assert.match(await sections("failing").innerText(), /Raises\s+Expected\s+Denied[\s\S]*Unexpected\s+Broken/i);
-    await sections("failing").locator("[data-card-link]", { hasText: "Denied" }).click();
+    // The two errors of the operation are one knot, which lists them, and a row leads to its error.
+    await knot(studio, "Errors (2)").waitFor();
+    assert.deepEqual((await names()).sort(), ["Errors (2)", "Input", "failing"]);
+    await knot(studio, "Errors (2)").locator("[data-expand]").click();
+    await knot(studio, "Errors (2)").locator(".node-list-row", { hasText: "Denied" }).click();
     await studio
       .locator("#headline")
       .filter({ hasText: /^Denied$/ })
       .waitFor();
 
-    await openCard("Role");
-    await card(studio, "touching").click();
+    await openKnot("Role");
+    await knot(studio, "touching").click();
     await studio
       .locator("#headline")
       .filter({ hasText: /^touching$/ })
       .waitFor();
-    assert.match(await sections("touching").innerText(), /Model\s+Role[\s\S]*Audit/i);
+    await knot(studio, "Audit").waitFor();
+    // The operation is opened from Role, which is behind it: Role is not a second knot of it, and its other model is.
+    assert.deepEqual((await names()).sort(), ["Audit", "Input", "touching"]);
 
-    // The events and the errors that operations share are one card each.
-    await studio.locator("#kind-picker").selectOption("event");
-    await card(studio, "RoleCreated").waitFor();
+    // The events and the errors that operations share are one knot each.
+    await choosePick(studio, "event");
+    await knot(studio, "RoleCreated").waitFor();
     assert.deepEqual(await names(), ["RoleCreated"]);
-    await studio.locator("#kind-picker").selectOption("error");
-    await card(studio, "Denied").waitFor();
+    await choosePick(studio, "error");
+    await knot(studio, "Denied").waitFor();
     assert.deepEqual((await names()).sort(), ["Broken", "Denied"]);
   });
 
@@ -347,9 +420,9 @@ describe("Blueprint in a host", { skip }, () => {
     const root = await temporaryWorkspace(t, "studio-publisher-");
     await writeFile(join(root, "app.ts"), plugged);
     const { studio } = await open(t, root);
-    await card(studio, "endpoint").click();
-    await card(studio, "handler").click();
-    await studio.locator(".node:not(.inactive) .publish-annotation strong").click();
+    await knot(studio, "endpoint").click();
+    await knot(studio, "handler").click();
+    await studio.locator(".node:not(.inactive) .knot-sections [data-event-link] strong").click();
     await studio
       .locator("#headline")
       .filter({ hasText: /^store$/ })
@@ -357,23 +430,17 @@ describe("Blueprint in a host", { skip }, () => {
     assert.equal(await studio.locator("#graph-view").inputValue(), "flow");
   });
 
-  test("a card is searched in the navigator, and the card that is found has the menu of a card", async (t) => {
+  test("a knot is searched in the graph, and the knot that is found has the menu of a knot", async (t) => {
     const root = await temporaryWorkspace(t, "studio-send-");
     await writeFile(join(root, "app.ts"), source);
     const { studio } = await open(t, root);
-    await studio.locator("#components-query").fill("hand");
-    await studio
-      .locator("#components-results")
-      .getByRole("button", { name: /handler/ })
-      .click();
+    await chooseKnot(studio, "handler");
     await studio.locator("#headline").filter({ hasText: "handler" }).waitFor();
-    await card(studio, "handler").click({ button: "right" });
-    assert.deepEqual(await studio.getByRole("menuitem").allInnerTexts(), ["Comment", "Explain", "Analyze"]);
-    // This host takes no context from the page, so what the menu offers is there but not to be used.
-    assert.equal(await studio.getByRole("menuitem", { name: "Explain" }).isDisabled(), true);
+    await knot(studio, "handler").click({ button: "right" });
+    assert.deepEqual(await studio.getByRole("menuitem").allInnerTexts(), ["Add to chat", "Ask", "Explain"]);
   });
 
-  test("Refresh keeps the selected card, and a failed Refresh keeps the graph and says why", async (t) => {
+  test("Refresh keeps the selected knot, and a failed Refresh keeps the graph and says why", async (t) => {
     const root = await temporaryWorkspace(t, "studio-refresh-");
     const file = join(root, "app.ts");
     await writeFile(file, source);
@@ -381,12 +448,12 @@ describe("Blueprint in a host", { skip }, () => {
     const { studio } = await open(t, root, (_, result) =>
       failing ? ({ isError: true, content: [{ type: "text", text: "analysis failed" }] } as CallToolResult) : result,
     );
-    await card(studio, "endpoint").click();
-    await card(studio, "access").click();
+    await knot(studio, "endpoint").click();
+    await knot(studio, "access").click();
     await studio.locator("#headline").filter({ hasText: "access" }).waitFor();
     await writeFile(file, `// moved down\n${source}`);
     await studio.locator("#refresh").click();
-    await studio.locator("#refresh:enabled").waitFor();
+    await studio.locator('#stage[aria-busy="false"]').waitFor();
     await studio.locator("#headline").filter({ hasText: "access" }).waitFor();
     await studio.locator("#source-toggle").click();
     assert.equal(await studio.locator("#source-filename").innerText(), "app.ts:4");
@@ -397,47 +464,47 @@ describe("Blueprint in a host", { skip }, () => {
     await studio.locator("#headline").filter({ hasText: "access" }).waitFor();
   });
 
-  test("Refresh follows a launch that another launch pushed to a new ID", async (t) => {
-    const root = await temporaryWorkspace(t, "studio-launch-moved-");
-    const file = join(root, "main.ts");
-    const declarations = `${header}const usersCmd = command()({ run() { return 1; } });
-const adminCmd = command()({ run() { return 2; } });
-const usersApp = defineApplication({ inputs: [expose({ handler: usersCmd })] });
-const adminApp = defineApplication({ inputs: [expose({ handler: adminCmd })] });
-const auditApp = defineApplication({ inputs: [] });
-`;
-    await writeFile(file, `${declarations}runApplication(usersApp);\nrunApplication(adminApp);\n`);
+  test("Refresh asks for the graph of the target that is chosen, and the picker keeps it", async (t) => {
+    const root = await temporaryWorkspace(t, "studio-target-refresh-");
+    const flowPackage = (folder: string, name: string) =>
+      files(root, {
+        [`${folder}/package.json`]: packageManifest({ name: `@packages/${name}` }),
+        [`${folder}/flow.ts`]: `import { expose } from "@openknot-ts/flow";
+import { provideFlow } from "@openknot-ts/flow/wire";
+export const flow = provideFlow([expose({})]);
+`,
+      });
+    await flowPackage("b", "second");
     const catalogue = (await applicationGraph(root)).structuredContent.applications;
-    const admin = catalogue.find(({ name }) => name === "adminApp")!;
+    const second = catalogue.find(({ name }) => name === "second")!;
     const { studio, calls } = await open(t, root);
-    await studio.locator("#application").selectOption(admin.id);
-    await studio.locator("#refresh:enabled").waitFor();
-    await studio.locator("#target-name").filter({ hasText: "adminApp" }).waitFor();
-    await writeFile(
-      file,
-      `${declarations}runApplication(auditApp);\nrunApplication(usersApp);\nrunApplication(adminApp);\n`,
-    );
+    await studio.locator("#application").selectOption(second.id);
+    await studio.locator('#stage[aria-busy="false"]').waitFor();
+    await studio.locator("#headline").filter({ hasText: "second" }).waitFor();
+    await flowPackage("a", "first");
+    const before = calls.length;
     await studio.locator("#refresh").click();
-    await studio.locator("#refresh:enabled").waitFor();
-    assert.deepEqual(calls.at(-1)?.arguments?.applicationId, admin.id);
-    assert.notEqual(await studio.locator("#application").inputValue(), admin.id);
-    await studio.locator("#target-name").filter({ hasText: "adminApp" }).waitFor();
-    assert.match(await studio.locator("#application option:checked").innerText(), /adminApp — main\.ts:10/);
+    await studio.locator('#stage[aria-busy="false"]').waitFor();
+    const graphs = calls.slice(before).filter(({ name }) => name === "studio_graph");
+    assert.equal(graphs.length, 1);
+    assert.equal(graphs[0]?.arguments?.applicationId, second.id);
+    assert.equal(await studio.locator("#application").inputValue(), second.id);
+    await studio.locator("#headline").filter({ hasText: "second" }).waitFor();
   });
 
-  test("the picker lists App, Flow and Behavior targets and shows the one that is chosen", async (t) => {
+  test("the picker lists the Flow and Behavior targets, and no App, and shows the one that is chosen", async (t) => {
     const root = await temporaryWorkspace(t, "studio-picker-");
     await writeFile(join(root, "app.ts"), source);
     const { studio } = await open(t, root);
     const kinds = await studio
       .locator("#application optgroup")
       .evaluateAll((groups) => groups.map((g) => (g as HTMLOptGroupElement).label));
-    assert.ok(kinds.includes("App") && kinds.includes("Flow"), kinds.join());
+    assert.ok(kinds.includes("Flow") && !kinds.includes("App"), kinds.join());
     await studio
       .locator("#application")
       .selectOption({ index: (await studio.locator("#application option").count()) - 1 });
-    await studio.locator("#refresh:enabled").waitFor();
-    assert.notEqual(await studio.locator("#target-name").innerText(), "");
+    await studio.locator('#stage[aria-busy="false"]').waitFor();
+    assert.notEqual(await studio.locator("#headline").innerText(), "");
   });
 });
 

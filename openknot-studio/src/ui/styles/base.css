@@ -16,12 +16,12 @@ button {
   color: inherit;
   cursor: pointer;
 }
-button:focus-visible {
+:is(button, input, select, textarea):focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 4px;
+  outline-offset: 2px;
 }
 button:disabled {
-  opacity: 0.3;
+  opacity: 0.45;
   cursor: default;
 }
 button svg {
@@ -36,4 +36,36 @@ svg {
   stroke-width: 1.55;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+input[role="switch"] {
+  appearance: none;
+  width: 25px;
+  height: 14px;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--node-line);
+  border-radius: 9px;
+  background: var(--surface);
+  position: relative;
+  cursor: pointer;
+}
+input[role="switch"]:before {
+  content: "";
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  left: 2px;
+  top: 2px;
+  background: var(--muted);
+  border-radius: 50%;
+  transition: transform 0.12s;
+}
+input[role="switch"]:checked {
+  background: var(--switch-on-bg);
+  border-color: var(--switch-on-line);
+}
+input[role="switch"]:checked:before {
+  transform: translateX(11px);
+  background: var(--switch-on-knob);
 }

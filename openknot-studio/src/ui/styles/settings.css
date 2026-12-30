@@ -1,12 +1,14 @@
 /* The settings of the user, in a panel under the controls of the header. */
 .settings {
   position: fixed;
-  top: 68px;
+  top: 60px;
+  max-height: calc(100dvh - 72px);
+  overflow: auto;
   right: 12px;
   left: auto;
   margin: 0;
   z-index: 40;
-  width: min(300px, calc(100vw - 24px));
+  width: min(420px, calc(100vw - 24px));
   padding: 12px 14px 14px;
   color: var(--text);
   background: var(--panel);
@@ -17,22 +19,26 @@
 .settings:not([open]) {
   display: none;
 }
+.settings header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
 .settings h2 {
-  margin: 0 0 10px;
+  margin: 0;
   font-size: 14px;
 }
 .settings h3 {
   margin: 0 0 8px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   color: var(--muted);
 }
 .settings-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
   padding: 4px 0;
   font-size: 12px;
@@ -40,17 +46,35 @@
 .settings-row[hidden] {
   display: none;
 }
-.settings-row select {
+.settings-row :is(select, input:not([role="switch"])) {
   font: inherit;
   color: var(--text);
   background: var(--bar);
   border: 1px solid var(--line);
   border-radius: 6px;
-  height: 28px;
+  height: 32px;
   padding: 0 6px;
-  min-width: 112px;
+  min-width: 0;
+  text-overflow: ellipsis;
   cursor: pointer;
 }
-.settings-row select:focus-visible {
+.settings-row :is(select, input):focus-visible {
   outline: 1px solid var(--accent);
+}
+.settings-row input[role="switch"] {
+  width: 34px;
+  height: 20px;
+}
+.settings-row input[role="switch"]::before {
+  width: 14px;
+  height: 14px;
+}
+.settings-row input[role="switch"]:checked::before {
+  transform: translateX(14px);
+}
+@media (max-width: 620px) {
+  .settings {
+    top: 96px;
+    max-height: calc(100dvh - 108px);
+  }
 }

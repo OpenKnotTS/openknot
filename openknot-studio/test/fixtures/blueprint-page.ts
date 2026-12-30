@@ -1,8 +1,16 @@
+import type { TargetKind } from "../../src/graph.ts";
+import type { PlanRecord } from "../../src/plans.ts";
+import type { Settings } from "../../src/settings.ts";
+import type { Opened } from "../../src/studio.ts";
+import { texts } from "../../src/texts/index.ts";
+import { hostChat } from "./chat.ts";
+import type { ContainerGraph } from "./containers.ts";
 import { hostPage } from "./host-page.ts";
 import { hostSettings } from "./settings.ts";
 import { connectStudio } from "./studio.ts";
 import type {
   McpUiHostCapabilities,
+  McpUiHostContext,
   McpUiMessageRequest,
   McpUiUpdateModelContextRequest,
 } from "@modelcontextprotocol/ext-apps/app-bridge";
@@ -10,6 +18,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { build } from "esbuild";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import type { Browser } from "playwright-core";
@@ -48,6 +57,19 @@ export const definition = (id: number, kind: string, name: string, requires: num
   },
 });
 
+/**
+ * A declaration that says what it requires as the analyzer does, in a section of its own for each thing that it requires: an
+ * exposure its `guards` and its `handler`, a command its `requirements`. The views of a knot are read from these sections.
+ */
+export const declaring = (node: Definition, sections: Record<string, number[]>): Definition =>
+  ({
+    ...node,
+    sections: Object.entries(sections).map(([name, ids]) => ({
+      name,
+      entries: ids.map((id) => ({ name: `entry${id}`, id })),
+    })),
+  }) as unknown as Definition;
+
 /** The browser, and the page of Studio that a host shows in it. */
 export async function startBrowser() {
   const { client } = await connectStudio();
@@ -77,63 +99,191 @@ export async function openPage(
   t: { after(run: () => unknown): void },
   options: {
     definitions: Definition[];
+    containers?: ContainerGraph[];
+    applications?: { id: string; name: string; kind: TargetKind; file: string; line: number }[];
+    /** The nodes that nothing in the target wires, as the graph says them. */
+    unused?: number[];
+    /** The target that the chat asked for when it opened the page, if it named one. */
+    openingId?: string;
+    containersGate?: (applicationId: string) => Promise<void> | undefined;
     capabilities?: McpUiHostCapabilities;
     /** The capabilities that the host has, and no others. */
     exactly?: McpUiHostCapabilities;
     height?: number;
-    /** What the host says when it does not take the context, if it does not. */
-    contextError?: string;
+    /** The theme of the host, which the page follows. */
+    theme?: "light" | "dark";
+    /** The settings that the server keeps: the defaults unless it says other. */
+    settings?: Settings;
+    /** The plan of the chat, with the flow that it shows, when the page opens. */
+    plan?: PlanRecord;
+    /** What the call that opened the page was answered: nothing when the user opened it by the menu of the host. */
+    opened?: Opened;
+    /** What the server kept of the workspace, when it was read before. */
+    kept?: Parameters<ReturnType<typeof hostChat>["keep"]>[0];
+    /** No chat has used Studio yet. */
+    noChat?: boolean;
+    /** What the host tells of itself besides its theme. */
+    context?: McpUiHostContext;
   },
 ) {
   const page = await hostPage(started.browser, options.height);
   t.after(() => page.close());
   page.setDefaultTimeout(8000);
+  const chat = hostChat(
+    options.plan,
+    options.openingId ? { selection: { applicationId: options.openingId } } : undefined,
+  );
+  if (options.kept) {
+    chat.keep(options.kept);
+  }
+  if (options.noChat) {
+    chat.turn(undefined);
+  }
+  const cancels = new Map<string, PromiseWithResolvers<void>>();
+  const cancelOf = (name: string) => cancels.get(name) ?? cancels.set(name, Promise.withResolvers<void>()).get(name)!;
   const state = {
     /** What the host answers with, which a test may change before the page reads the graph again. */
     definitions: options.definitions,
-    contexts: [] as McpUiUpdateModelContextRequest["params"][],
+    containers: options.containers ?? [],
+    graphCalls: [] as { arguments?: Record<string, unknown> }[],
+    /** The graphs of containers that the page asked for, and, while it is set, what holds the answer to one, by its ID. */
+    containerCalls: [] as { arguments?: Record<string, unknown> }[],
+    containerGate: undefined as ((id: string) => Promise<void> | undefined) | undefined,
+    graphFailure: undefined as string | undefined,
+    /** The application that the host answers with the answer that the server gives for a target that is gone. */
+    missing: undefined as string | undefined,
     messages: [] as McpUiMessageRequest["params"][],
-    contextError: options.contextError ?? "",
-  };
-  const applications = [{ id: "static:flow:app.ts", name: "flow", kind: "flow", file: "app.ts", line: 1 }];
-  const answer = (): CallToolResult => ({
-    content: [],
-    structuredContent: {
-      applications,
-      selectedApplicationId: applications[0]!.id,
-      descriptionGraph: { root: "/", definitions: state.definitions, problems: [] },
+    links: [] as string[],
+    /** Why the host cannot open a link, while it is set. */
+    linkFailure: undefined as string | undefined,
+    /** The display modes that the page asked for. */
+    modes: [] as string[],
+    /** While it is set, what holds the answer to the list of the containers of a Flow, by its ID. */
+    containersGate: options.containersGate,
+    /** While it is set, the host does not answer the graph: the page has asked for it and waits. */
+    gate: undefined as Promise<void> | undefined,
+    /** While it is set, the host does not answer what was kept. */
+    keptGate: undefined as Promise<void> | undefined,
+    /** What the page told the chat of what is selected. */
+    contexts: [] as McpUiUpdateModelContextRequest["params"][],
+    /** What the host answers to a message: that it took it, unless a test says other. */
+    messageAnswer: {} as { isError?: boolean },
+    chat,
+    /** Why the server cannot tell what the chat shows, while it is set. */
+    chatFailure: undefined as string | undefined,
+    /** The tools of which a call was cancelled by the page, by name, in the order that it cancelled them. */
+    cancelled: [] as string[],
+    /** Settles when the host is told that a call of the tool was cancelled; it fails when the host is not told in time. */
+    cancellation: async (name: string) => {
+      const waiting = new AbortController();
+      try {
+        await Promise.race([
+          cancelOf(name).promise,
+          sleep(5000, undefined, { signal: waiting.signal }).then(() => {
+            throw new Error(`The host was not told that a call of ${name} was cancelled.`);
+          }),
+        ]);
+      } finally {
+        waiting.abort();
+      }
     },
+  };
+  await page.exposeFunction("receiveCancel", (name: string) => {
+    state.cancelled.push(name);
+    cancelOf(name).resolve();
   });
-  await page.exposeFunction("receiveMessage", (params: McpUiMessageRequest["params"]) => {
+  const applications = options.applications ?? [
+    { id: "static:flow:app.ts", name: "flow", kind: "flow" as const, file: "app.ts", line: 1 },
+  ];
+  const answer = (asked?: { arguments?: Record<string, unknown> }): CallToolResult =>
+    asked?.arguments?.applicationId !== undefined &&
+    (asked.arguments.applicationId === state.missing ||
+      !applications.some(({ id }) => id === asked.arguments?.applicationId))
+      ? {
+          content: [{ type: "text", text: texts.server.unknownApplication }],
+          structuredContent: { applications, selectionMissing: true },
+        }
+      : {
+          content: [],
+          structuredContent: {
+            applications,
+            selectedApplicationId: (asked?.arguments?.applicationId as string | undefined) ?? applications[0]!.id,
+            descriptionGraph: {
+              root: "/",
+              definitions: state.definitions,
+              problems: [],
+              ...(options.unused ? { unused: options.unused } : {}),
+            },
+          },
+        };
+  await page.exposeFunction("receiveMessage", async (params: McpUiMessageRequest["params"]) => {
     state.messages.push(params);
-    return {};
+    return state.messageAnswer;
   });
-  await page.exposeFunction("receiveLink", () => ({}));
   await page.exposeFunction("receiveContext", (params: McpUiUpdateModelContextRequest["params"]) => {
-    if (state.contextError) {
-      throw new Error(state.contextError);
-    }
     state.contexts.push(params);
   });
-  await page.exposeFunction("receiveDisplayMode", () => {});
-  const settings = hostSettings();
-  await page.exposeFunction("receiveTool", (call: { name: string; arguments?: Record<string, unknown> }) => {
-    return settings.answer(call) ?? answer();
+  await page.exposeFunction("receiveLink", (url: string) => {
+    if (state.linkFailure !== undefined) {
+      throw new Error(state.linkFailure);
+    }
+    state.links.push(url);
+    return {};
+  });
+  await page.exposeFunction("receiveDisplayMode", (mode: string) => {
+    state.modes.push(mode);
+  });
+  const settings = hostSettings(options.settings);
+  await page.exposeFunction("receiveTool", async (call: { name: string; arguments?: Record<string, unknown> }) => {
+    if (call.name === "studio_graph") {
+      state.graphCalls.push(call);
+      await state.gate;
+      if (state.graphFailure) {
+        return { isError: true, content: [{ type: "text", text: state.graphFailure }] } satisfies CallToolResult;
+      }
+      return answer(call);
+    }
+    if (call.name === "studio_containers") {
+      await state.containersGate?.(String(call.arguments?.applicationId));
+      const entries = state.containers.map(({ graph: _graph, ...entry }) => entry);
+      return { content: [], structuredContent: { containers: entries } } satisfies CallToolResult;
+    }
+    if (call.name === "studio_container") {
+      state.containerCalls.push(call);
+      await state.containerGate?.(String(call.arguments?.containerId));
+      const graph = state.containers.find(({ id }) => id === call.arguments?.containerId)?.graph;
+      return {
+        content: [],
+        structuredContent: graph ?? { missing: true },
+      } satisfies CallToolResult;
+    }
+    if (call.name === "studio_kept") {
+      await state.keptGate;
+    }
+    if (call.name === "studio_presentation" && state.chatFailure !== undefined) {
+      return { isError: true, content: [{ type: "text", text: state.chatFailure }] } satisfies CallToolResult;
+    }
+    return (
+      chat.answer(call) ??
+      settings.answer(call) ?? { isError: true, content: [{ type: "text", text: `Unknown tool ${call.name}` }] }
+    );
   });
   await page.addScriptTag({ content: started.host });
   await page.evaluate((args) => openStudio(...args), [
     started.html,
-    answer(),
-    {},
+    {
+      content: [],
+      structuredContent: options.opened ?? {},
+    },
+    { ...options.context, ...(options.theme ? { theme: options.theme } : {}) },
     options.exactly ?? {
       message: { text: {}, resourceLink: {} },
       serverTools: {},
       openLinks: {},
-      updateModelContext: { text: {}, structuredContent: {} },
       ...options.capabilities,
     },
   ] as Parameters<typeof openStudio>);
   const studio = page.frameLocator("iframe");
-  await studio.locator("#refresh:enabled").waitFor();
+  await studio.locator('#stage[aria-busy="false"]').waitFor();
   return { page, studio, state };
 }

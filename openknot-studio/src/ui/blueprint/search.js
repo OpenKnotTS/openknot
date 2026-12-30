@@ -1,75 +1,122 @@
 import { texts } from "../../texts/index.ts";
+import { hud } from "./dom.js";
 import { esc } from "./html.js";
-import { graphTitle, hierarchy } from "./model.js";
+import { categoryOfMode, occurrences, ofView } from "./model.js";
 import { select } from "./navigation.js";
-import { marking, reviewStatus, reviewStatusEnabled } from "./review.js";
+import { marking, reviewStatus } from "./review-status.js";
+import { reviewHidden } from "./review.js";
 import { S } from "./state.js";
 
-export function mountComponentsSearch(nav) {
-  const section = document.createElement("section");
-  section.className = "nav-section components-search";
-  section.innerHTML = `<h2>${texts.engine.components} <span id="component-count"></span></h2><div class="components-input"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="components-query" type="search" placeholder="${esc(texts.engine.searchPlaceholder)}" autocomplete="off" aria-label="${esc(texts.engine.searchLabel)}"><button type="button" id="components-clear" aria-label="${esc(texts.engine.clearSearch)}" hidden>×</button></div><div id="components-results" class="component-results" aria-live="polite" hidden></div>`;
-  nav.prepend(section);
-  const input = section.querySelector("input"),
-    results = section.querySelector("#components-results"),
-    clear = section.querySelector("#components-clear");
-  function update() {
-    const q = input.value.toLowerCase().trim();
-    results.hidden = !q;
-    clear.hidden = !q;
-    results.replaceChildren();
-    if (!q) {
-      return;
+// How many of the knots that match are listed.
+const batchSize = 40;
+
+let update = () => {};
+
+/** The knots that match the words, once each, where the view that is shown has them first: those that start with the words lead. */
+function matching(query) {
+  const reviewing = marking();
+  const rank = (o) => (ofView(o) ? 0 : !o.alternate ? 100 : 200) + o.level + (o.reference ? 1000 : 0);
+  const words = query.split(/\s+/);
+  const matches = [];
+  for (const [id, choices] of occurrences) {
+    const { name, type, detail, title, passive } = S.N[id];
+    if (passive || (reviewing && reviewHidden(reviewStatus(id)))) {
+      continue;
     }
-    const seen = new Map();
-    for (const o of hierarchy.values()) {
-      if (marking() && (!reviewStatus(o.id) || !reviewStatusEnabled[reviewStatus(o.id)])) {
-        continue;
-      }
-      const old = seen.get(o.id),
-        rank = (x) =>
-          ((x.alternate || "architecture") === S.graphMode ? 0 : !x.alternate ? 100 : 200) +
-          x.level +
-          (x.reference ? 1000 : 0);
-      if (!old || rank(o) < rank(old)) {
-        seen.set(o.id, o);
-      }
-    }
-    const words = q.split(/\s+/);
-    const matches = [...seen.values()]
-      .filter((o) =>
-        words.every((w) =>
-          [S.N[o.id].name, S.N[o.id].type, S.N[o.id].detail, o.id].join(" ").toLowerCase().includes(w),
-        ),
-      )
-      .sort(
-        (a, b) =>
-          Number(!S.N[a.id].name.toLowerCase().startsWith(q)) - Number(!S.N[b.id].name.toLowerCase().startsWith(q)) ||
-          S.N[a.id].name.localeCompare(S.N[b.id].name),
-      );
-    const note = document.createElement("div");
-    note.className = "result-note";
-    note.textContent = matches.length
-      ? texts.engine.componentCount(matches.length, matches.length > 40)
-      : texts.engine.noMatches;
-    results.append(note);
-    for (const o of matches.slice(0, 40)) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "nav-item";
-      const title = document.createElement("strong"),
-        detail = document.createElement("span");
-      title.textContent = S.N[o.id].name;
-      detail.textContent = S.N[o.id].type + " · " + graphTitle(o.alternate ?? "architecture");
-      b.append(title, detail);
-      b.onclick = () => {
-        select(o.key);
-        input.blur();
-      };
-      results.append(b);
+    const plug = S.N[S.plugByPort[id]?.root]?.name;
+    const text = [name, type, detail, title, plug, id].join(" ").toLowerCase();
+    if (words.every((word) => text.includes(word))) {
+      const best = choices.reduce((first, next) => (rank(next) < rank(first) ? next : first));
+      matches.push({ best, name, prefix: name.toLowerCase().startsWith(query) });
     }
   }
+  return matches.sort((a, b) => Number(b.prefix) - Number(a.prefix) || a.name.localeCompare(b.name));
+}
+
+/** The search of the graph: it is at the top left of the graph, over it, and a knot that it finds is chosen where it is. */
+export function mountGraphSearch() {
+  const section = document.createElement("div");
+  section.className = "graph-search";
+  section.setAttribute("role", "search");
+  section.innerHTML = `<div class="search-input"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="search-query" type="search" placeholder="${esc(texts.engine.searchPlaceholder)}" autocomplete="off" aria-label="${esc(texts.engine.searchLabel)}"><button type="button" id="search-clear" aria-label="${esc(texts.engine.clearSearch)}" hidden>×</button></div><div id="search-results" class="search-results" aria-live="polite" hidden></div>`;
+  hud.querySelector(".hud-left").prepend(section);
+  const input = section.querySelector("input"),
+    results = section.querySelector("#search-results"),
+    clear = section.querySelector("#search-clear");
+  update = () => {
+    const query = input.value.toLowerCase().trim();
+    results.hidden = !query || !section.contains(document.activeElement);
+    clear.hidden = !query;
+    results.replaceChildren();
+    if (results.hidden) {
+      return;
+    }
+    const matches = matching(query);
+    const note = document.createElement("div");
+    note.className = "result-note";
+    note.textContent = matches.length ? texts.engine.knotCount(matches.length) : texts.engine.noMatches;
+    results.append(note);
+    if (!matches.length) {
+      return;
+    }
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "search-item search-more";
+    more.textContent = texts.engine.moreMatches;
+    results.append(more);
+    let offset = 0;
+    function appendBatch() {
+      const previous = more.previousElementSibling;
+      for (const { best: o } of matches.slice(offset, offset + batchSize)) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "search-item";
+        const title = document.createElement("strong"),
+          detail = document.createElement("span");
+        const knot = S.N[o.id];
+        const category = categoryOfMode(o.alternate ?? "architecture");
+        title.textContent = knot.name;
+        detail.textContent = [knot.type, texts.blueprint.categories[category]?.title, knot.title]
+          .filter(Boolean)
+          .join(" · ");
+        b.append(title, detail);
+        // The knot is chosen and the search is done: its results would be over the knot.
+        b.onclick = () => {
+          input.value = "";
+          update();
+          input.blur();
+          select(o.key);
+        };
+        results.insertBefore(b, more);
+      }
+      if (offset > 0) {
+        previous.nextElementSibling.focus();
+      }
+      offset += batchSize;
+      if (offset >= matches.length) {
+        more.remove();
+      }
+    }
+    more.onclick = appendBatch;
+    appendBatch();
+  };
   input.addEventListener("input", update);
+  input.addEventListener("focus", update);
+  section.addEventListener("focusout", (event) => {
+    if (!section.contains(event.relatedTarget)) {
+      results.hidden = true;
+    }
+  });
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (!section.contains(event.target) && !results.hidden) {
+        results.hidden = true;
+        input.blur();
+      }
+    },
+    true,
+  );
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -86,5 +133,9 @@ export function mountComponentsSearch(nav) {
     update();
     input.focus();
   };
-  section.refreshResults = update;
+}
+
+/** The results are of the knots that the view shows and the review marks: they are read again when the scene is. */
+export function refreshSearch() {
+  update();
 }

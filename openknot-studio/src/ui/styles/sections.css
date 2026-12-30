@@ -1,72 +1,70 @@
-/* The sections of a card: the publish annotation's pattern, on the side of the card that the annotations leave free. */
-.card-sections {
+/* The sections of a knot: the publish annotation's pattern, on the side of the knot that the annotations leave free. */
+.knot-sections {
   position: absolute;
-  right: calc(100% + 12px);
+  right: calc(100% + var(--section-offset));
   top: 50%;
   transform: translateY(-50%);
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 7px 9px;
+  gap: var(--section-gap);
+  padding: var(--section-padding-block) var(--section-padding-inline);
   background: var(--bar);
-  border: 1px solid var(--line);
+  border: var(--section-border) solid var(--line);
   border-radius: 5px;
   white-space: nowrap;
   text-align: left;
   font-size: 10px;
   font-weight: 500;
   color: var(--muted);
-  max-width: 205px;
-  max-height: 220px;
+  max-width: var(--section-max-width);
+  max-height: var(--section-max-height);
   overflow: auto;
   scrollbar-width: thin;
   z-index: 2;
   cursor: default;
 }
-html[data-theme="blueprint"] .card-sections {
-  background: var(--card-panel);
-}
-.card-sections .section {
+.knot-sections .section {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--section-item-gap);
 }
-.card-sections .section-title {
+.knot-sections .section-title {
+  line-height: var(--section-title-line);
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   text-transform: uppercase;
   font-size: 9px;
   letter-spacing: 0.12em;
 }
-.card-sections .section-group {
+.knot-sections .section-group {
+  line-height: var(--section-group-line);
   font-size: 9px;
   letter-spacing: 0.04em;
   color: var(--muted);
   opacity: 0.8;
 }
-.card-sections .section-row {
+.knot-sections .section-row {
   display: flex;
   flex-direction: column;
 }
-.card-sections .section-row strong {
+.knot-sections .section-row strong {
+  line-height: var(--section-row-line);
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 11px;
   font-weight: 600;
   color: var(--text);
 }
-.card-sections .section-row[data-card-link] {
+.knot-sections .section-row:where([data-knot-link], [data-event-link], [data-error-link]) {
   cursor: pointer;
 }
-.card-sections .section-row[data-card-link] strong {
+.knot-sections .section-row:where([data-knot-link], [data-event-link], [data-error-link]) strong {
   color: var(--accent);
 }
-.card-sections .section-row[data-card-link]:hover strong {
+.knot-sections .section-row:where([data-knot-link], [data-event-link], [data-error-link]):hover strong {
   text-decoration: underline;
 }
-.card-sections .section-row span {
+.knot-sections .section-row span {
+  line-height: var(--section-detail-line);
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.dry-run .card-sections {
-  display: none !important;
 }

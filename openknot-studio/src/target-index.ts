@@ -1,31 +1,35 @@
+import type { Inputs } from "./analysis-inputs.ts";
 import { rootApis } from "./api-symbols.ts";
 import {
   fileGone,
+  isScriptSource,
   requireSpecifier,
   runtimeResolver,
   staticImportMode,
-  staticModuleSpecifier,
+  scanImports,
+  runtimeImportSpecifiers,
 } from "./commonjs-snapshot.ts";
-import type { RuntimeMode } from "./commonjs-snapshot.ts";
-import { readManifest } from "./manifest.ts";
+import type { RuntimeMode, RuntimeIndex, RuntimeImport } from "./commonjs-snapshot.ts";
+import { inOpenKnotScope, packageDirectory, readManifest } from "./manifest.ts";
 import { readGeneratedModule, sourceMapPath } from "./source-map.ts";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { parseSync, Visitor } from "oxc-parser";
+import { Visitor } from "oxc-parser";
 import { API } from "typescript/unstable/sync";
 
 const defaultModuleSuffixes = [""];
 type ResolutionConfig = { base: string; paths: [string, string[]][]; baseUrl?: string; moduleSuffixes: string[] };
 
 /** Use the compiler's merged options, including package-based and array-valued extends. */
-function resolutionConfigs(files: Iterable<string>, configInputs: Set<string>) {
+function resolutionConfigs(files: Iterable<string>, configInputs: Set<string>, inputs?: Inputs) {
   const configByDirectory = new Map<string, string | undefined>();
   const configs = new Map<string, ResolutionConfig>();
   const api = new API({
     fs: {
       readFile(file) {
         configInputs.add(file);
+        inputs?.add(file);
         return undefined;
       },
     },
@@ -104,10 +108,11 @@ function pathAliases(specifier: string, config: ResolutionConfig | undefined): s
   ];
 }
 
-type ImportEdge = { specifier: string; mode: RuntimeMode; runtime: boolean; rootApi: boolean };
-type Entry = { source: string; imports: Map<string, ImportEdge>; module: boolean; uncertain: boolean; api: boolean };
+type ImportEdge = RuntimeImport & { rootApi: boolean };
+type Entry = { source: string; imports: ImportEdge[]; module: boolean; uncertain: boolean; api: boolean };
 
 const isOpenKnot = (specifier: string) => /^@openknot-ts\/(?:wire|flow|behavior|core)(?:\/|$)/.test(specifier);
+const isLocal = (specifier: string) => specifier.startsWith(".") || specifier.startsWith("/");
 
 /** Possible entry files for a package export. The checker confirms the active condition. */
 function packagePaths(value: unknown): string[] {
@@ -118,7 +123,7 @@ function packagePaths(value: unknown): string[] {
 }
 
 /** Select the exact export before the most specific matching pattern. */
-export function packageExportKey(table: Record<string, unknown>, subpath: string): string | undefined {
+function packageExportKey(table: Record<string, unknown>, subpath: string): string | undefined {
   if (Object.hasOwn(table, subpath) && !subpath.includes("*") && !subpath.endsWith("/")) {
     return subpath;
   }
@@ -152,99 +157,55 @@ function packageEntries(table: Record<string, unknown>, subpath: string): string
 }
 
 /**
- * Pre-index of the files that can lead to an App, Flow or Behavior: files that reference a root API of
- * OpenKnot, and the files that import them. Everything they import is opened too, so TypeScript can resolve it,
- * but is no root. TypeScript remains responsible for proving every API symbol.
+ * Pre-index of the files that can lead to a Flow or Behavior target, or a `runApplication` launch
+ * (container): files that reference a root API of OpenKnot, and the files that import them. Everything
+ * they import is opened too, so TypeScript can resolve it, but is no root. TypeScript remains responsible
+ * for proving every API symbol.
  */
-export function targetIndex(files: string[]): {
+export function targetIndex(
+  files: string[],
+  inputs?: Inputs,
+): {
   openFiles: string[];
   possibleRoots: string[];
-  /** Runtime consumers of these paths, or every possible root when module resolution can change. */
-  importers: (changed: string[]) => Set<string>;
+  runtime: RuntimeIndex;
+  /** Runtime consumers of these paths, or every possible root when their impact cannot be determined. */
+  importers: (changed: string[], outsideIndex?: (file: string) => boolean) => Set<string>;
 } {
   const entries = new Map<string, Entry>();
   for (const file of files) {
     try {
+      inputs?.add(file);
       const source = readFileSync(file, "utf8");
       if (!source.trim()) {
         continue;
       }
       // A source with a syntax error is parsed all the same: its errors make its entry uncertain.
-      const parsed = parseSync(file, source);
+      const parsed = scanImports(file, source);
       const imports = new Map<string, ImportEdge>();
       let api = false;
-      /** Whether a specifier takes the root APIs of OpenKnot from a module of OpenKnot. */
-      const mode = staticImportMode(file);
-      const takes = (specifier: string, runtime: boolean, names?: string[], kind = mode) => {
-        const key = `${kind}\0${specifier}`;
+      for (const { specifier, runtime, names, mode, probe } of parsed.imports) {
+        const key = `${mode}\0${specifier}`;
         const previous = imports.get(key);
         const rootApi = runtime && (!names || names.some((name) => rootApis.has(name)));
         imports.set(key, {
           specifier,
-          mode: kind,
+          mode,
+          probe: (runtime && probe) || !!previous?.probe,
           runtime: runtime || !!previous?.runtime,
           rootApi: rootApi || !!previous?.rootApi,
         });
         if (rootApi && isOpenKnot(specifier)) {
           api = true;
         }
-      };
-      new Visitor({
-        TSImportEqualsDeclaration(node) {
-          if (node.moduleReference.type !== "TSExternalModuleReference") {
-            return;
-          }
-          const specifier = node.moduleReference.expression.value;
-          if (typeof specifier === "string") {
-            takes(specifier, node.importKind !== "type", undefined, "require");
-          }
-        },
-        ImportDeclaration(node) {
-          const names = node.specifiers
-            .filter((item) => item.type !== "ImportSpecifier" || item.importKind !== "type")
-            .map((item) =>
-              item.type === "ImportSpecifier"
-                ? item.imported.type === "Identifier"
-                  ? item.imported.name
-                  : item.imported.value
-                : "*",
-            );
-          takes(
-            node.source.value,
-            node.importKind !== "type" && (names.length > 0 || !node.specifiers.length),
-            names.includes("*") ? undefined : names,
-          );
-        },
-        ExportNamedDeclaration(node) {
-          if (!node.source) {
-            return;
-          }
-          const names = node.specifiers
-            .filter((item) => item.exportKind !== "type")
-            .map((item) => (item.local.type === "Identifier" ? item.local.name : item.local.value));
-          takes(node.source.value, node.exportKind !== "type" && (names.length > 0 || !node.specifiers.length), names);
-        },
-        ExportAllDeclaration(node) {
-          takes(node.source.value, node.exportKind !== "type");
-        },
-        ImportExpression(node) {
-          const specifier = staticModuleSpecifier(node.source);
-          if (specifier !== undefined) {
-            takes(specifier, true, undefined, "import");
-          }
-        },
-        CallExpression(node) {
-          const specifier = requireSpecifier(node);
-          if (specifier !== undefined) {
-            takes(specifier, true, undefined, "require");
-          }
-        },
-      }).visit(parsed.program);
-      const module = parsed.program.body.some(
-        (node) =>
-          node.type.startsWith("Import") || node.type.startsWith("Export") || node.type === "TSImportEqualsDeclaration",
-      );
-      entries.set(file, { source, imports, module, uncertain: parsed.errors.length > 0, api });
+      }
+      entries.set(file, {
+        source,
+        imports: [...imports.values()],
+        module: parsed.module,
+        uncertain: parsed.uncertain,
+        api,
+      });
     } catch (error) {
       if (!fileGone(error)) {
         throw error;
@@ -289,13 +250,6 @@ export function targetIndex(files: string[]): {
     return manifests.get(dir)!;
   }
   const owners = new Map<string, string | undefined>();
-  function packageOwner(dir: string): string | undefined {
-    if (!owners.has(dir)) {
-      const parent = dirname(dir);
-      owners.set(dir, existsSync(join(dir, "package.json")) ? dir : dir === parent ? undefined : packageOwner(parent));
-    }
-    return owners.get(dir);
-  }
   const workspaceDirectories = new Set<string>();
   for (const file of entries.keys()) {
     for (let dir = dirname(file); !workspaceDirectories.has(dir); dir = dirname(dir)) {
@@ -308,7 +262,7 @@ export function targetIndex(files: string[]): {
   const packageSources = new Map<string, { files: string[]; uncertain: boolean }>();
   const resolveRuntime = runtimeResolver();
   const configInputs = new Set<string>();
-  const configs = resolutionConfigs(entries.keys(), configInputs);
+  const configs = resolutionConfigs(entries.keys(), configInputs, inputs);
   const withSuffixes = (file: string, suffixes: string[]): string[] => {
     if (suffixes.length === 1 && suffixes[0] === "") {
       return [file];
@@ -327,6 +281,8 @@ export function targetIndex(files: string[]): {
     ].flatMap((file) => withSuffixes(file, suffixes).find((candidate) => entries.has(candidate)) ?? []);
   };
   type IndexedPath = { files: string[]; generated: boolean; reexports: boolean };
+  const indexedDependencies = (path: string, match: IndexedPath) =>
+    match.generated ? [path, ...match.files] : match.files;
   const indexedPaths = new Map<string[], Map<string, IndexedPath>>();
   function indexedPath(path: string, suffixes: string[]): IndexedPath {
     const paths = indexedPaths.get(suffixes) ?? new Map<string, IndexedPath>();
@@ -347,6 +303,9 @@ export function targetIndex(files: string[]): {
         continue;
       }
       result.generated = true;
+      if (generated !== path) {
+        connect(path, generated, true);
+      }
       const {
         parsed: { program },
         map: mapping,
@@ -356,12 +315,41 @@ export function targetIndex(files: string[]): {
           const original = sourceMapPath(mapping.mapFile, mapping.data.sourceRoot, source);
           if (original && entries.has(original)) {
             result.files.push(original);
+            connect(generated, original, true);
           }
         }
       }
       const implementation = !/\.d\.[cm]?ts$/.test(generated);
+      const follow = (path: string) => {
+        const match = indexedPath(path, suffixes);
+        // Keep the module itself in the graph even if a cycle leaves its workspace matches incomplete here.
+        for (const dependency of indexedDependencies(path, match)) {
+          connect(generated, dependency, true);
+        }
+        return match.files;
+      };
+      const directory = dirname(generated);
+      let mode: RuntimeMode | undefined;
+      const followLocal = (specifier: string) => {
+        const path = resolve(directory, specifier);
+        if (implementation && (mode ??= staticImportMode(generated)) === "require") {
+          const resolved = resolveRuntime(generated, specifier, mode);
+          if (resolved && resolved !== path) {
+            follow(resolved);
+          }
+        }
+        return follow(path);
+      };
       // An installed barrel can forward APIs without bringing their declarations into the workspace.
       for (const statement of program.body) {
+        if (
+          implementation &&
+          statement.type === "ImportDeclaration" &&
+          isLocal(statement.source.value) &&
+          runtimeImportSpecifiers(statement) !== undefined
+        ) {
+          followLocal(statement.source.value);
+        }
         if (statement.type !== "ExportNamedDeclaration" && statement.type !== "ExportAllDeclaration") {
           continue;
         }
@@ -374,8 +362,8 @@ export function targetIndex(files: string[]): {
         ) {
           result.reexports ||= implementation;
         }
-        if (statement.source?.value.startsWith(".")) {
-          result.files.push(...indexedPath(resolve(dirname(generated), statement.source.value), suffixes).files);
+        if (statement.source && isLocal(statement.source.value)) {
+          result.files.push(...followLocal(statement.source.value));
         }
       }
       if (implementation) {
@@ -396,10 +384,15 @@ export function targetIndex(files: string[]): {
     if (runtime && match.generated && !match.files.length) {
       relevant.add(file);
     }
-    for (const dependency of match.files) {
+    for (const dependency of indexedDependencies(path, match)) {
       connect(file, dependency, runtime);
+    }
+    if (!rootApi) {
+      return;
+    }
+    for (const dependency of match.files) {
       // The public APIs can also be imported from the framework package's local source.
-      const owner = rootApi && packageOwner(dirname(dependency));
+      const owner = packageDirectory(dirname(dependency), owners);
       if (owner && isOpenKnot(manifest(owner).name ?? "")) {
         relevant.add(file);
       }
@@ -418,9 +411,9 @@ export function targetIndex(files: string[]): {
     const dir = dirname(file);
     const config = configs.get(dir);
     const suffixes = config?.moduleSuffixes ?? defaultModuleSuffixes;
-    for (const edge of entry.imports.values()) {
+    for (const edge of entry.imports) {
       const { specifier, mode, runtime } = edge;
-      if (specifier.startsWith(".") || specifier.startsWith("/")) {
+      if (isLocal(specifier)) {
         connectLocal(file, resolve(dir, specifier), suffixes, edge);
         continue;
       }
@@ -446,7 +439,7 @@ export function targetIndex(files: string[]): {
         }
         continue;
       }
-      const owner = packageOwner(dir);
+      const owner = packageDirectory(dir, owners);
       const name = specifier.split("/", specifier.startsWith("@") ? 2 : 1).join("/");
       const internal = specifier.startsWith("#");
       const directory = internal || (owner && manifest(owner).name === name) ? owner : installedPackage(dir, name);
@@ -455,7 +448,7 @@ export function targetIndex(files: string[]): {
       const implementation = runtime && resolveRuntime(file, specifier, mode);
       if (implementation) {
         const entry = indexedPath(implementation, suffixes);
-        matches.push(...entry.files);
+        matches.push(...indexedDependencies(implementation, entry));
         uncertain = entry.reexports && !entry.files.length;
       }
       if (directory && workspaceDirectories.has(directory)) {
@@ -478,8 +471,9 @@ export function targetIndex(files: string[]): {
             uncertain = true;
             continue;
           }
-          const entry = indexedPath(resolve(directory, path), suffixes);
-          matches.push(...entry.files);
+          const resolved = resolve(directory, path);
+          const entry = indexedPath(resolved, suffixes);
+          matches.push(...indexedDependencies(resolved, entry));
           uncertain ||= entry.generated && !entry.files.length;
         }
       }
@@ -504,6 +498,13 @@ export function targetIndex(files: string[]): {
     }
   }
   const possibleRoots = files.filter((file) => relevant.has(file));
+  // A file that loads a package of the OpenKnot scope at run time is opened, whatever it holds: its primitives are nodes,
+  // though it is no root.
+  for (const [file, { imports }] of entries) {
+    if (imports.some(({ specifier, runtime }) => runtime && inOpenKnotScope(specifier))) {
+      relevant.add(file);
+    }
+  }
   const queue = [...relevant];
   for (let i = 0; i < queue.length; i++) {
     for (const next of dependencies.get(queue[i]!) ?? []) {
@@ -513,12 +514,19 @@ export function targetIndex(files: string[]): {
       }
     }
   }
-  const importers = (changed: string[]) => {
-    // A config or manifest can redirect an import to a file that was not a dependency on this side.
-    if (changed.some((file) => /(?:^|\/)(?:[jt]sconfig|package)\.json$/.test(file) || configInputs.has(file))) {
+  const importers = (changed: string[], outsideIndex?: (file: string) => boolean) => {
+    // Resolution changes can redirect imports, and the index cannot rule out consumers of sources it did not inspect.
+    if (
+      changed.some(
+        (file) =>
+          /(?:^|\/)(?:[jt]sconfig|package)\.json$/.test(file) ||
+          configInputs.has(file) ||
+          (isScriptSource(file) && outsideIndex?.(file)),
+      )
+    ) {
       return new Set([...changed, ...possibleRoots]);
     }
-    const found = new Set(changed);
+    const found = new Set(changed.filter(isScriptSource));
     for (const file of found) {
       for (const consumer of consumers.get(file) ?? []) {
         found.add(consumer);
@@ -526,5 +534,12 @@ export function targetIndex(files: string[]): {
     }
     return found;
   };
-  return { openFiles: files.filter((file) => relevant.has(file)), possibleRoots, importers };
+  const openFiles = files.filter((file) => relevant.has(file));
+  const runtimeImports = new Map(openFiles.map((file) => [file, entries.get(file)?.imports ?? []]));
+  return {
+    openFiles,
+    possibleRoots,
+    importers,
+    runtime: { imports: runtimeImports, resolve: resolveRuntime },
+  };
 }

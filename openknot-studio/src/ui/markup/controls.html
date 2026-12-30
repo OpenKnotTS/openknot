@@ -1,16 +1,14 @@
 <div class="bottom">
   <div class="legend">
-    <span class="sample"><span class="dot"></span>Architectural relationship</span
-    ><span class="sample"><span class="dot impl-sample"></span>Implementation binding</span
-    ><span class="change-legend"
-      ><span class="review-ok">✓ OK</span><span class="review-change">! Change needed</span
-      ><span class="review-new">+ New unit</span></span
-    >
+    <span class="sample" hidden><span class="dot"></span>Relationship</span
+    ><span class="sample" hidden><span class="dot impl-sample"></span>Binding</span>
   </div>
   <div class="controls">
+    <button class="btn" popovertarget="navigation-help" aria-label="Navigation help" title="Navigation help">?</button>
+    <span class="sep"></span>
     <button id="minus" class="btn" title="Zoom out" aria-label="Zoom out">
       <svg viewBox="0 0 24 24"><path d="M5 12h14" /></svg></button
-    ><span class="zoom-readout" id="zoom">100%</span
+    ><span class="zoom-readout" id="zoom" title="Zoom relative to fit">100%</span
     ><button id="plus" class="btn" title="Zoom in" aria-label="Zoom in">
       <svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></svg></button
     ><span class="sep"></span
@@ -24,7 +22,30 @@
     </button>
   </div>
 </div>
-<div class="help">
-  Drag to orbit &nbsp;·&nbsp; Scroll to zoom &nbsp;·&nbsp; Right-click empty space or Esc to go back
+<div id="navigation-help" popover>
+  <strong>Navigation</strong>
+  <dl>
+    <dt>Zoom</dt>
+    <dd>Scroll or pinch</dd>
+    <dt>Pan</dt>
+    <dd>Drag, with one or two fingers</dd>
+    <dt>Orbit</dt>
+    <dd>Shift + drag</dd>
+    <dt>Fit view</dt>
+    <dd>F</dd>
+    <dt>Requirements</dt>
+    <dd>Alt + ↓ / ↑</dd>
+    <dt>Back</dt>
+    <dd>Esc</dd>
+  </dl>
+  <strong>Markers</strong>
+  <dl>
+    <dt>Dot</dt>
+    <dd>Knot</dd>
+    <dt>Ring</dt>
+    <dd>Outside current scope</dd>
+    <dt>Hexagon</dt>
+    <dd>Infrastructure or metadata</dd>
+  </dl>
 </div>
 <div class="sr-only" aria-live="polite" id="announce"></div>

@@ -2,9 +2,25 @@ import { refreshedDeclaration } from "../src/graph.ts";
 import { connectStudioIn, temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+
+type Client = Awaited<ReturnType<typeof connectStudioIn>>["client"];
+
+/** What a tool of Studio answers, which is never an error here. */
+const called = async (client: Client, name: string, args: Record<string, unknown> = {}) => {
+  const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 180_000 });
+  assert.equal(result.isError, undefined, JSON.stringify(result.content));
+  return result.structuredContent as any;
+};
+
+/** The graph of the one container of the workspace: its launch wires a node of the Flow that its package has. */
+const containerGraphOf = async (client: Client): Promise<{ definitions: any[] }> => {
+  const { selectedApplicationId: applicationId } = await called(client, "studio_graph");
+  const { containers } = await called(client, "studio_containers", { applicationId });
+  return called(client, "studio_container", { applicationId, containerId: containers[0].id });
+};
 
 test("graph locates identities through reexports and refreshes moved declarations", async (t) => {
   const dir = await temporaryWorkspace(t, "studio-fixture-");
@@ -22,18 +38,12 @@ test("graph locates identities through reexports and refreshes moved declaration
   );
   await writeFile(
     join(dir, "application.ts"),
-    'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";\nimport { left, storage } from "./exports.ts";\nconst consumer = unit({ requirements: { left: (left as typeof left), right: (storage.readers["value"] as typeof left), other: storage.readers.other }, factory: () => 1 });\nexport const application = defineApplication({ modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
+    'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire"; import { expose } from "@openknot-ts/flow"; const entry = expose({});\nimport { left, storage } from "./exports.ts";\nconst consumer = unit({ requirements: { left: (left as typeof left), right: (storage.readers["value"] as typeof left), other: storage.readers.other }, factory: () => 1 });\nexport const application = defineApplication({ inputs: [entry], modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
   );
   const { client } = await connectStudioIn(dir);
   t.after(() => client.close());
-  const initial = await client.callTool({ name: "graph" });
-  const list = (initial.structuredContent as any).applications as { file: string; id: string }[];
-  const app = list.find((item) => item.file === relative(dir, join(dir, "application.ts")));
-  assert.ok(app);
   const fetch = async () => {
-    const result = await client.callTool({ name: "graph", arguments: { applicationId: app.id } });
-    assert.equal(result.isError, undefined, JSON.stringify(result.content));
-    return (result.structuredContent as any).descriptionGraph.definitions as any[];
+    return (await containerGraphOf(client)).definitions;
   };
   const first = await fetch();
   const consumer = first.find((node) => node.dependencies.some((edge: any) => edge.name === "left"));
@@ -59,7 +69,7 @@ test("graph locates identities through reexports and refreshes moved declaration
     endLine: 2,
     offset: head.length,
     endOffset: head.length + declaration.length,
-    // The call that defines the node is what the cards may be wired into.
+    // The call that defines the node is what the knots may be wired into.
     definition: { offset: head.length + declaration.indexOf("unit("), endOffset: head.length + declaration.length - 1 },
   });
   assert.deepEqual(location(first, "right"), {
@@ -108,7 +118,7 @@ test("only records provable properties, follows aliases and distinguishes dotted
   const file = join(dir, "application.ts");
   await writeFile(
     file,
-    `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";
+    `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire"; import { expose } from "@openknot-ts/flow"; const entry = expose({});
 const original = unit({ factory: () => 1 });
 const first = (original as typeof original);
 const second = (first satisfies typeof original);
@@ -121,15 +131,12 @@ const dynamic = { value: unit({ factory: () => 7 }), [key()]: unit({ factory: ()
 const storage = { ["a.b"]: unit({ factory: () => 5 }), a: { b: unit({ factory: () => 6 }) }, ...{ 123: unit({ factory: () => 9 }) } };
 const dynamicAlias = dynamic[key()];
 const consumer = unit({ requirements: { alias: second, hidden: hidden.value, hiddenAlias, visible: visible.value, dynamic: dynamic.value, dynamicAlias, numeric: storage[123], dotted: storage["a.b"], nested: storage.a.b }, factory: () => 1 });
-export const application = defineApplication({ modules: [composeModule({ providers: { consumer } })] }); runApplication(application);
+export const application = defineApplication({ inputs: [entry], modules: [composeModule({ providers: { consumer } })] }); runApplication(application);
 `,
   );
   const { client } = await connectStudioIn(dir);
   t.after(() => client.close());
-  const result = await client.callTool({
-    name: "graph",
-  });
-  const graph = (result.structuredContent as { descriptionGraph: { definitions: any[] } }).descriptionGraph;
+  const graph = await containerGraphOf(client);
   const consumer = graph.definitions.find((node) => node.dependencies.some((edge: any) => edge.name === "alias"));
   assert.ok(consumer);
   const location = (name: string) =>
@@ -155,7 +162,7 @@ test("only const bindings are followed, so reassigned bindings resolve to no loc
   const file = join(dir, "application.ts");
   await writeFile(
     file,
-    `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";
+    `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire"; import { expose } from "@openknot-ts/flow"; const entry = expose({});
 const original = unit({ factory: () => 1 });
 let reassigned = unit({ factory: () => 7 });
 reassigned = unit({ factory: () => 8 });
@@ -168,15 +175,12 @@ const first = original;
 const second = first;
 const chain = { value: second };
 const consumer = unit({ requirements: { direct: reassigned, alias, boxed: box.value, shorthand: shorthand.reassigned, mutable: mutableBox.value, chained: second, nested: chain.value }, factory: () => 1 });
-export const application = defineApplication({ modules: [composeModule({ providers: { consumer } })] }); runApplication(application);
+export const application = defineApplication({ inputs: [entry], modules: [composeModule({ providers: { consumer } })] }); runApplication(application);
 `,
   );
   const { client } = await connectStudioIn(dir);
   t.after(() => client.close());
-  const result = await client.callTool({
-    name: "graph",
-  });
-  const graph = (result.structuredContent as { descriptionGraph: { definitions: any[] } }).descriptionGraph;
+  const graph = await containerGraphOf(client);
   const consumer = graph.definitions.find((node) => node.dependencies.some((edge: any) => edge.name === "direct"));
   assert.ok(consumer);
   const location = (name: string) =>
@@ -198,7 +202,7 @@ test("a reassignable binding keeps its own declaration but is never followed as 
   const file = join(dir, "application.ts");
   await writeFile(
     file,
-    `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";
+    `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire"; import { expose } from "@openknot-ts/flow"; const entry = expose({});
 let box = { value: unit({ factory: () => 1 }) };
 let reassigned = unit({ factory: () => 2 });
 reassigned = unit({ factory: () => 3 });
@@ -209,15 +213,12 @@ const first = make();
 const second = make();
 const picked = reassigned ?? shared;
 const consumer = unit({ requirements: { boxed: box.value, followed, direct: reassigned, first, second, picked }, factory: () => 1 });
-export const application = defineApplication({ modules: [composeModule({ providers: { consumer } })] }); runApplication(application);
+export const application = defineApplication({ inputs: [entry], modules: [composeModule({ providers: { consumer } })] }); runApplication(application);
 `,
   );
   const { client } = await connectStudioIn(dir);
   t.after(() => client.close());
-  const result = await client.callTool({
-    name: "graph",
-  });
-  const graph = (result.structuredContent as { descriptionGraph: { definitions: any[] } }).descriptionGraph;
+  const graph = await containerGraphOf(client);
   const consumer = graph.definitions.find((node) => node.dependencies.some((edge: any) => edge.name === "boxed"));
   assert.ok(consumer);
   const location = (name: string) =>
@@ -242,7 +243,7 @@ test("value-picking operators refer to their operands instead of creating the va
   const file = join(dir, "application.ts");
   await writeFile(
     file,
-    `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";
+    `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire"; import { expose } from "@openknot-ts/flow"; const entry = expose({});
 const flag = Math.random() > 2;
 const shared = unit({ factory: () => 1 });
 const other = unit({ factory: () => 2 });
@@ -252,15 +253,12 @@ const fromTernary = flag ? shared : other;
 const fromSequence = (flag, shared);
 const holder = { held: flag ? shared : other, nested: { value: shared ?? other } };
 const consumer = unit({ requirements: { shared, fromOr, fromTernary, fromSequence, held: holder.held, nested: holder.nested.value }, factory: () => 1 });
-export const application = defineApplication({ modules: [composeModule({ providers: { consumer } })] }); runApplication(application);
+export const application = defineApplication({ inputs: [entry], modules: [composeModule({ providers: { consumer } })] }); runApplication(application);
 `,
   );
   const { client } = await connectStudioIn(dir);
   t.after(() => client.close());
-  const result = await client.callTool({
-    name: "graph",
-  });
-  const graph = (result.structuredContent as { descriptionGraph: { definitions: any[] } }).descriptionGraph;
+  const graph = await containerGraphOf(client);
   const consumer = graph.definitions.find((node) => node.dependencies.some((edge: any) => edge.name === "shared"));
   assert.ok(consumer);
   const location = (name: string) =>
@@ -286,19 +284,16 @@ test("a directly loaded module locates declarations although a string literal lo
   const file = join(dir, "application.ts");
   await writeFile(
     file,
-    `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";
+    `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire"; import { expose } from "@openknot-ts/flow"; const entry = expose({});
 import { fromMod } from "./mod.ts";
 import { fromBroken } from "./broken.ts";
 const consumer = unit({ requirements: { fromMod, fromBroken }, factory: () => 1 });
-export const application = defineApplication({ modules: [composeModule({ providers: { consumer } })] }); runApplication(application);
+export const application = defineApplication({ inputs: [entry], modules: [composeModule({ providers: { consumer } })] }); runApplication(application);
 `,
   );
   const { client } = await connectStudioIn(dir);
   t.after(() => client.close());
-  const result = await client.callTool({
-    name: "graph",
-  });
-  const graph = (result.structuredContent as { descriptionGraph: { definitions: any[] } }).descriptionGraph;
+  const graph = await containerGraphOf(client);
   const consumer = graph.definitions.find((node) => node.dependencies.some((edge: any) => edge.name === "fromMod"));
   assert.ok(consumer);
   const location = (name: string) =>
@@ -327,12 +322,11 @@ test("allowJs ignores a source map marker inside a string", async (t) => {
   );
   await writeFile(
     join(dir, "main.ts"),
-    'import { runApplication, defineApplication, composeModule } from "@openknot-ts/wire";\nimport { value } from "./value.js";\nrunApplication(defineApplication({ modules: [composeModule({ providers: { value } })] }));\n',
+    'import { runApplication, defineApplication, composeModule } from "@openknot-ts/wire"; import { expose } from "@openknot-ts/flow"; const entry = expose({});\nimport { value } from "./value.js";\nrunApplication(defineApplication({ inputs: [entry], modules: [composeModule({ providers: { value } })] }));\n',
   );
   const { client } = await connectStudioIn(dir);
   t.after(() => client.close());
-  const result = await client.callTool({ name: "graph" });
-  const graph = (result.structuredContent as { descriptionGraph: { definitions: any[] } }).descriptionGraph;
+  const graph = await containerGraphOf(client);
   const value = graph.definitions.find((node) => node.names.includes("value"));
   assert.equal(value?.location?.file, js);
   assert.equal(value?.location?.line, 3);
@@ -357,7 +351,7 @@ test("an alias target is judged by the same rule as a declaration: only a call c
   const file = join(dir, "application.ts");
   await writeFile(
     file,
-    `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";
+    `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire"; import { expose } from "@openknot-ts/flow"; const entry = expose({});
 import { store } from "studio-dependency";
 const flag = Math.random() > 2;
 const storage = { value: unit({ factory: () => 1 }) };
@@ -375,16 +369,12 @@ const tern = flag ? storage.value : r3;
 const fromOr = shared || other;
 const holder = { direct: r1, picked, seq, tern, store, fromOr };
 const consumer = unit({ requirements: { direct: holder.direct, picked: holder.picked, seq: holder.seq, tern: holder.tern, store: holder.store, fromOr: holder.fromOr, shared }, factory: () => 1 });
-export const application = defineApplication({ modules: [composeModule({ providers: { consumer } })] }); runApplication(application);
+export const application = defineApplication({ inputs: [entry], modules: [composeModule({ providers: { consumer } })] }); runApplication(application);
 `,
   );
   const { client } = await connectStudioIn(dir);
   t.after(() => client.close());
-  const result = await client.callTool({
-    name: "graph",
-  });
-  assert.equal(result.isError, undefined, JSON.stringify(result.content));
-  const graph = (result.structuredContent as { descriptionGraph: { definitions: any[] } }).descriptionGraph;
+  const graph = await containerGraphOf(client);
   const consumer = graph.definitions.find((node) => node.dependencies.some((edge: any) => edge.name === "direct"));
   assert.ok(consumer);
   const location = (name: string) =>

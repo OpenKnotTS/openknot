@@ -1,30 +1,12 @@
 <header class="top">
   <div class="brand">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10" /></svg>
-    <div>
-      <strong>Studio</strong>
-      <div class="sub" id="target-name"></div>
-    </div>
-    <span class="brand-divider"></span><span class="brand-section">Graph / Blueprint</span>
   </div>
   <div class="top-actions">
-    <button
-      id="nav-toggle"
-      class="btn icon-btn nav-toggle"
-      title="Toggle navigator"
-      aria-label="Toggle navigator"
-      aria-expanded="true"
-    >
-      <svg viewBox="0 0 24 24">
-        <rect x="3" y="4" width="18" height="16" rx="2" />
-        <path d="M9 4v16" />
-      </svg></button
-    ><span class="tag">3D BLUEPRINT</span
-    ><select id="application" aria-label="Target" title="Choose the App, Flow or Behavior to show"></select
-    ><button class="btn" id="refresh" title="Read the workspace again" disabled>Refresh</button
+    <select id="project" aria-label="Project" disabled></select
+    ><select id="application" aria-label="Target" title="Choose a target"></select
     ><select id="graph-view"></select
-    ><button class="btn" id="change-toggle" aria-pressed="false" title="Review a proposed architectural change">
-      Changes</button
+    ><button class="btn" id="refresh" disabled>Refresh</button
     ><button id="back" class="btn" disabled title="Go back (Esc)">
       <svg viewBox="0 0 24 24"><path d="m14 6-6 6 6 6M8 12h13" /></svg>Back</button
     ><button id="overview" class="btn" title="Return to overview">
@@ -34,6 +16,7 @@
         <rect x="3" y="14" width="7" height="7" />
         <rect x="14" y="14" width="7" height="7" /></svg
       >Overview</button
+    ><button class="btn" id="plan-toggle" type="button" aria-controls="plan-dock" aria-expanded="false">Plan</button
     ><button
       id="settings-toggle"
       class="btn icon-btn"

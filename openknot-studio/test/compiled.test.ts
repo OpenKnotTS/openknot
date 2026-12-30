@@ -17,25 +17,49 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 const tsc = fileURLToPath(new URL("../node_modules/typescript/bin/tsc", import.meta.url));
 const run = promisify(execFile);
 
-type Application = { id: string; file: string };
+/**
+ * How long a call of `studio_graph` may take before the test gives up on it. The tool analyses the real example packages in full, which
+ * takes about half a minute on an idle machine and about twice that under load, and says nothing of its progress, so the 60 s that
+ * the SDK allows a request by default is arbitrary for it: this is the guard against a call that hangs.
+ */
+const analysisTimeout = 300_000;
+
+type Application = { id: string; kind: string; file: string };
 type Described = { definitions: GraphNode[]; problems: string[] };
 
-async function graphOf(file: string, cwd?: string) {
+/**
+ * The graph of the container that a launch starts, which is the graph of its own DI: a container is listed by a Flow that it
+ * wires, and the picker lists no launch. The Flows to look in are those of the workspace under `within`.
+ */
+async function graphOf(file: string, cwd?: string, within = ""): Promise<Described> {
   const { client } = cwd ? await connectStudioIn(cwd) : await connectStudio();
   try {
-    const listed = await client.callTool({ name: "graph" });
+    const listed = await client.callTool({ name: "studio_graph" }, undefined, { timeout: analysisTimeout });
     assert.equal(listed.isError, undefined, JSON.stringify(listed.content));
-    const app = (listed.structuredContent as { applications: Application[] }).applications.find(
-      (item) => item.file === file,
+    const flows = (listed.structuredContent as { applications: Application[] }).applications.filter(
+      (item) => item.kind === "flow" && item.file.startsWith(within),
     );
-    assert.ok(app);
-    const result = await client.callTool({
-      name: "graph",
-      arguments: { applicationId: app.id },
-    });
-    assert.equal(result.isError, undefined, JSON.stringify(result.content));
-    assert.equal((result.structuredContent as { error?: string }).error, undefined);
-    return (result.structuredContent as { descriptionGraph: Described }).descriptionGraph;
+    for (const flow of flows) {
+      const containers = await client.callTool(
+        { name: "studio_containers", arguments: { applicationId: flow.id } },
+        undefined,
+        { timeout: analysisTimeout },
+      );
+      assert.equal(containers.isError, undefined, JSON.stringify(containers.content));
+      const container = (
+        containers.structuredContent as { containers: { id: string; file: string }[] }
+      ).containers.find((item) => item.file === file);
+      if (container) {
+        const read = await client.callTool(
+          { name: "studio_container", arguments: { applicationId: flow.id, containerId: container.id } },
+          undefined,
+          { timeout: analysisTimeout },
+        );
+        assert.equal(read.isError, undefined, JSON.stringify(read.content));
+        return read.structuredContent as Described;
+      }
+    }
+    assert.fail(`${file} is a container of a Flow of the workspace`);
   } finally {
     await client.close();
   }
@@ -59,7 +83,7 @@ function locationWithoutBody(node: GraphNode | undefined) {
 /** The manifest of an application that uses the framework and the library of the test, as pnpm requires of it. */
 const appManifest = JSON.stringify({
   type: "module",
-  dependencies: { "@openknot-ts/wire": "*", "studio-compiled-lib": "*" },
+  dependencies: { "@openknot-ts/wire": "*", "@openknot-ts/flow": "*", "studio-compiled-lib": "*" },
 });
 
 test("modular nodes come from compiled workspace packages and resolve to their TypeScript declarations", async () => {
@@ -68,7 +92,7 @@ test("modular nodes come from compiled workspace packages and resolve to their T
     existsSync(dist) && existsSync(`${dist}.map`),
     "build the modular example first: pnpm --filter @modular/container... build",
   );
-  const graph = await graphOf("example/modular/container/src/serve.ts");
+  const graph = await graphOf("example/modular/container/src/serve.ts", undefined, "example/modular/");
   const node = graph.definitions.find((item) => item.names.includes("createRoleExposure"));
   assert.ok(node);
   assert.equal(node.location?.file, join(root, "example/modular/app/flow/src/exposures.ts"));
@@ -89,7 +113,7 @@ test("modular nodes come from compiled workspace packages and resolve to their T
 });
 
 test("quick-start nodes resolve to a verifiable declaration", async () => {
-  const graph = await graphOf("example/quick-start/src/index.ts");
+  const graph = await graphOf("example/quick-start/src/index.ts", undefined, "example/quick-start/");
   const node = graph.definitions.find((item) => item.names.includes("createRoleExposure"));
   assert.ok(node);
   assert.equal(node.location?.file, join(root, "example/quick-start/src/app/flow/exposures.ts"));
@@ -144,10 +168,11 @@ test("a compiled workspace package is located through its source map and follows
   await writeFile(join(app, "package.json"), appManifest);
   await writeFile(
     join(app, "application.ts"),
-    'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";\nimport { storage } from "studio-compiled-lib";\nconst consumer = unit({ requirements: { left: storage.readers.value }, factory: () => 1 });\nexport const application = defineApplication({ modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
+    'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";\nimport { expose } from "@openknot-ts/flow";\nimport { storage } from "studio-compiled-lib";\nconst endpoint = expose({ run() {} });\nconst consumer = unit({ requirements: { left: storage.readers.value }, factory: () => 1 });\nexport const application = defineApplication({ inputs: [endpoint], modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
   );
   await mkdir(join(app, "node_modules/@openknot-ts"), { recursive: true });
   await symlink(join(root, "openknot-wire"), join(app, "node_modules/@openknot-ts/wire"));
+  await symlink(join(root, "openknot-flow"), join(app, "node_modules/@openknot-ts/flow"));
   await build();
   const file = relative(dir, join(app, "application.ts"));
   const target = (graph: Described) => {
@@ -184,7 +209,10 @@ test("a compiled workspace package is located through its source map and follows
     const consumer = graph.definitions.find((item) => item.dependencies.some((edge) => edge.name === "left"));
     assert.ok(consumer);
     assert.equal(consumer.dependencies.find((edge) => edge.name === "left")!.id, undefined);
-    assert.equal(graph.definitions.length, 1);
+    // The container holds the node of the library, as its package declares it, and nothing wires it: the edge to it stays open.
+    const library = graph.definitions.find((item) => item.names.includes("value"));
+    assert.ok(library);
+    assert.ok(graph.definitions.every(({ dependencies }) => dependencies.every(({ id }) => id !== library.id)));
     assert.ok(graph.problems.some((problem) => problem.includes("storage.readers.value")));
   };
 
@@ -224,6 +252,7 @@ test("compiled CTS and MTS members resolve through their source maps", async (t)
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, "node_modules/@openknot-ts"), { recursive: true });
   await symlink(join(root, "openknot-wire"), join(dir, "node_modules/@openknot-ts/wire"));
+  await symlink(join(root, "openknot-flow"), join(dir, "node_modules/@openknot-ts/flow"));
   await writeFile(join(dir, "package.json"), moduleManifest);
   await writeFile(
     join(dir, "tsconfig.json"),
@@ -264,7 +293,7 @@ test("compiled CTS and MTS members resolve through their source maps", async (t)
   assert.deepEqual(commonJsExportTypes(cjsFile), { storage: "object" });
   await writeFile(
     join(dir, "application.ts"),
-    'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";\nimport { storage as cjs } from "./dist/data.cjs";\nimport { storage as esm } from "./dist/data.mjs";\nconst consumer = unit({ requirements: { cjs: cjs.readers.value, esm: esm.readers.value, cjsAlias: cjs.readers.alias, esmAlias: esm.readers.alias, cjsNumeric: cjs.readers[123], esmNumeric: esm.readers[123] }, factory: () => 1 });\nexport const application = defineApplication({ modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
+    'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";\nimport { expose } from "@openknot-ts/flow";\nimport { storage as cjs } from "./dist/data.cjs";\nimport { storage as esm } from "./dist/data.mjs";\nconst endpoint = expose({ run() {} });\nconst consumer = unit({ requirements: { cjs: cjs.readers.value, esm: esm.readers.value, cjsAlias: cjs.readers.alias, esmAlias: esm.readers.alias, cjsNumeric: cjs.readers[123], esmNumeric: esm.readers[123] }, factory: () => 1 });\nexport const application = defineApplication({ inputs: [endpoint], modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
   );
   const graph = await graphOf(relative(dir, join(dir, "application.ts")), dir);
   const consumer = graph.definitions.find((node) => node.dependencies.some((edge) => edge.name === "cjs"));
@@ -316,6 +345,7 @@ test("a directly loaded CTS module retains CommonJS and its declaration location
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, "node_modules/@openknot-ts"), { recursive: true });
   await symlink(join(root, "openknot-wire"), join(dir, "node_modules/@openknot-ts/wire"));
+  await symlink(join(root, "openknot-flow"), join(dir, "node_modules/@openknot-ts/flow"));
   await writeFile(join(dir, "package.json"), moduleManifest);
   const source = join(dir, "storage.cts");
   await writeFile(
@@ -326,7 +356,7 @@ test("a directly loaded CTS module retains CommonJS and its declaration location
   assert.deepEqual(commonJsExportTypes(source), { value: "object", crash: "function" });
   await writeFile(
     join(dir, "application.ts"),
-    'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";\nimport storage from "./storage.cts";\nconst consumer = unit({ requirements: { chosen: storage.value }, factory: () => 1 });\nexport const application = defineApplication({ modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
+    'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";\nimport { expose } from "@openknot-ts/flow";\nimport storage from "./storage.cts";\nconst endpoint = expose({ run() {} });\nconst consumer = unit({ requirements: { chosen: storage.value }, factory: () => 1 });\nexport const application = defineApplication({ inputs: [endpoint], modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
   );
   const graph = await graphOf(relative(dir, join(dir, "application.ts")), dir);
   const consumer = graph.definitions.find((node) => node.dependencies.some((edge) => edge.name === "chosen"));
@@ -349,6 +379,7 @@ test("a source map comment inside a string literal does not hide the trailing ma
   await mkdir(join(app, "node_modules/@openknot-ts"), { recursive: true });
   await symlink(join(root, "openknot-wire"), join(lib, "node_modules/@openknot-ts/wire"));
   await symlink(join(root, "openknot-wire"), join(app, "node_modules/@openknot-ts/wire"));
+  await symlink(join(root, "openknot-flow"), join(app, "node_modules/@openknot-ts/flow"));
   await symlink(lib, join(app, "node_modules/studio-compiled-lib"));
   await writeFile(join(dir, "package.json"), moduleManifest);
   await writeFile(join(app, "package.json"), appManifest);
@@ -383,7 +414,7 @@ test("a source map comment inside a string literal does not hide the trailing ma
   await run(process.execPath, [tsc, "-p", join(lib, "tsconfig.json")]);
   await writeFile(
     join(app, "application.ts"),
-    'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";\nimport { footer, value } from "studio-compiled-lib";\nvoid footer;\nconst consumer = unit({ requirements: { left: value }, factory: () => 1 });\nexport const application = defineApplication({ modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
+    'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";\nimport { expose } from "@openknot-ts/flow";\nimport { footer, value } from "studio-compiled-lib";\nvoid footer;\nconst endpoint = expose({ run() {} });\nconst consumer = unit({ requirements: { left: value }, factory: () => 1 });\nexport const application = defineApplication({ inputs: [endpoint], modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
   );
   const graph = await graphOf(relative(dir, join(app, "application.ts")), dir);
   const consumer = graph.definitions.find((item) => item.dependencies.some((edge) => edge.name === "left"));
@@ -422,6 +453,7 @@ test("compiled initializers that only pick among bindings do not create a value"
   await mkdir(join(app, "node_modules/@openknot-ts"), { recursive: true });
   await symlink(join(root, "openknot-wire"), join(lib, "node_modules/@openknot-ts/wire"));
   await symlink(join(root, "openknot-wire"), join(app, "node_modules/@openknot-ts/wire"));
+  await symlink(join(root, "openknot-flow"), join(app, "node_modules/@openknot-ts/flow"));
   await symlink(lib, join(app, "node_modules/studio-compiled-lib"));
   await writeFile(join(dir, "package.json"), moduleManifest);
   await writeFile(join(app, "package.json"), appManifest);
@@ -456,7 +488,7 @@ test("compiled initializers that only pick among bindings do not create a value"
   await run(process.execPath, [tsc, "-p", join(lib, "tsconfig.json")]);
   await writeFile(
     join(app, "application.ts"),
-    'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";\nimport { shared, picked, fallback, holder } from "studio-compiled-lib";\nconst consumer = unit({ requirements: { shared, picked, fallback, held: holder.held, nested: holder.nested.value }, factory: () => 1 });\nexport const application = defineApplication({ modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
+    'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";\nimport { expose } from "@openknot-ts/flow";\nimport { shared, picked, fallback, holder } from "studio-compiled-lib";\nconst endpoint = expose({ run() {} });\nconst consumer = unit({ requirements: { shared, picked, fallback, held: holder.held, nested: holder.nested.value }, factory: () => 1 });\nexport const application = defineApplication({ inputs: [endpoint], modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
   );
   const graph = await graphOf(relative(dir, join(app, "application.ts")), dir);
   const consumer = graph.definitions.find((item) => item.dependencies.some((edge) => edge.name === "picked"));
@@ -491,6 +523,7 @@ test("compiled optional chains and assignments refer to their operands instead o
   await mkdir(join(app, "node_modules/@openknot-ts"), { recursive: true });
   await symlink(join(root, "openknot-wire"), join(lib, "node_modules/@openknot-ts/wire"));
   await symlink(join(root, "openknot-wire"), join(app, "node_modules/@openknot-ts/wire"));
+  await symlink(join(root, "openknot-flow"), join(app, "node_modules/@openknot-ts/flow"));
   await symlink(lib, join(app, "node_modules/studio-compiled-lib"));
   await writeFile(join(dir, "package.json"), moduleManifest);
   await writeFile(join(app, "package.json"), appManifest);
@@ -537,7 +570,7 @@ test("compiled optional chains and assignments refer to their operands instead o
   await run(process.execPath, [tsc, "-p", join(lib, "tsconfig.json")]);
   await writeFile(
     join(app, "application.ts"),
-    'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";\nimport { viaOptional, viaAssign, viaNonNull, holder } from "studio-compiled-lib";\nconst consumer = unit({ requirements: { viaOptional: viaOptional!, viaAssign, viaNonNull: viaNonNull!, opt: holder.opt!, assign: holder.assign }, factory: () => 1 });\nexport const application = defineApplication({ modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
+    'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";\nimport { expose } from "@openknot-ts/flow";\nimport { viaOptional, viaAssign, viaNonNull, holder } from "studio-compiled-lib";\nconst endpoint = expose({ run() {} });\nconst consumer = unit({ requirements: { viaOptional: viaOptional!, viaAssign, viaNonNull: viaNonNull!, opt: holder.opt!, assign: holder.assign }, factory: () => 1 });\nexport const application = defineApplication({ inputs: [endpoint], modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
   );
   const graph = await graphOf(relative(dir, join(app, "application.ts")), dir);
   const consumer = graph.definitions.find((item) => item.dependencies.some((edge) => edge.name === "viaOptional"));

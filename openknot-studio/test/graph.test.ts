@@ -1,4 +1,11 @@
-import { compositionGroups, refreshedDeclaration } from "../src/graph.ts";
+import {
+  compositionGroups,
+  declaredRelations,
+  refreshedDeclaration,
+  selectionArguments,
+  selectionKey,
+  targetKinds,
+} from "../src/graph.ts";
 import type { Graph, GraphNode } from "../src/graph.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -13,6 +20,31 @@ const node = (id: number, kind: string): GraphNode => ({
   references: [],
   decorations: [],
 });
+
+test("repeated references keep named relations and each distinct composition member in declaration order", () => {
+  const group = node(1, "composition");
+  group.sections = [
+    {
+      name: "uses",
+      entries: [
+        { name: "first", id: 2 },
+        { name: "second", id: 2 },
+      ],
+    },
+    { name: "members", entries: [{ name: "third", id: 3 }] },
+  ];
+  group.references = [3, 2, 4, 4];
+  group.members = [3, 4, 2, 2];
+  assert.deepEqual(declaredRelations(undefined, group), [
+    { id: 2, relation: "uses" },
+    { id: 2, relation: "uses" },
+    { id: 3, relation: "members" },
+    { id: 4, relation: "reference" },
+    { id: 4, relation: "members" },
+    { id: 2, relation: "members" },
+  ]);
+});
+
 test("deep composition is bounded", () => {
   const definitions = Array.from({ length: 40 }, (_, index) => node(index + 1, index === 0 ? "model" : "unit"));
   for (let index = 0; index < definitions.length - 1; index++) {
@@ -101,4 +133,24 @@ test("review: a connector opened as a root retains its intake", () => {
   const branch = compositionGroups(graph, { roots: [plug.id] })[0]!.branches[0]!;
   assert.equal(branch.node.id, plug.id);
   assert.ok(branch.children.some((child) => child.node.id === intake.id));
+});
+
+test("targetKinds lists flow then behavior without app", () => {
+  assert.deepEqual(targetKinds, ["flow", "behavior"]);
+});
+
+test("a selection is the target, and the container of a Flow when it has one", () => {
+  const flow = "static:flow:a.ts:f:1";
+  const container = "static:app:src/main.ts:server:1";
+  assert.equal(selectionKey({ applicationId: flow }), flow);
+  assert.notEqual(selectionKey({ applicationId: flow, container }), selectionKey({ applicationId: flow }));
+  assert.notEqual(
+    selectionKey({ applicationId: flow, container }),
+    selectionKey({ applicationId: flow, container: `${container}2` }),
+  );
+  assert.deepEqual(selectionArguments({ applicationId: flow }), { applicationId: flow });
+  assert.deepEqual(selectionArguments({ applicationId: flow, container }), { applicationId: flow, container });
+  // What the page selects carries a label, which the tools do not take.
+  const labelled = { applicationId: flow, container, label: "flow" };
+  assert.deepEqual(selectionArguments(labelled), { applicationId: flow, container });
 });

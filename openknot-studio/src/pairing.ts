@@ -11,20 +11,12 @@ export type Layer<A, B> = {
 export function pairLayers<A, B>(before: A[], after: B[], layers: Layer<A, B>[]): Pair<A, B>[] {
   const pairs: Pair<A, B>[] = before.map((item) => ({ before: item }));
   const remaining = new Set(after);
-  const group = <T>(items: Iterable<T>, keyOf: (item: T) => string) => {
-    const groups = new Map<string, T[]>();
-    for (const item of items) {
-      const key = keyOf(item);
-      groups.set(key, [...(groups.get(key) ?? []), item]);
-    }
-    return groups;
-  };
   for (const { key, equivalent = false } of layers) {
-    const old = group(
+    const old = Map.groupBy(
       pairs.filter((pair) => !pair.after),
       (pair) => key(pair.before!, true),
     );
-    const fresh = group(remaining, (item) => key(item, false));
+    const fresh = Map.groupBy(remaining, (item) => key(item, false));
     for (const [id, candidates] of old) {
       const matches = fresh.get(id);
       if (matches?.length === candidates.length && (equivalent || matches.length === 1)) {

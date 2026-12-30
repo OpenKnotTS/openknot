@@ -1,6 +1,6 @@
-import { targetKinds } from "../../src/graph.ts";
 import type { Graph } from "../../src/graph.ts";
-import { withStaticTargets } from "../../src/static-graph.ts";
+import { stopAnalyses } from "../../src/plan-analysis.ts";
+import { discoveredKinds, withStaticTargets } from "../../src/static-graph.ts";
 import { connectStudio, serverPath } from "./studio.ts";
 import { execFileSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
@@ -18,6 +18,13 @@ const openKnotDependencies = { "@openknot-ts/wire": "*", "@openknot-ts/flow": "*
 /** The manifest of a package of a fixture workspace, with what it declares and the OpenKnot packages that it uses. */
 export const packageManifest = (fields: Record<string, unknown> = {}) =>
   JSON.stringify({ dependencies: openKnotDependencies, ...fields });
+
+/** The manifest of a package of a fixture workspace that depends on others of it, which is what makes them its own. */
+export const packageUsing = (name: string, ...uses: string[]) =>
+  packageManifest({
+    name,
+    dependencies: { ...openKnotDependencies, ...Object.fromEntries(uses.map((use) => [use, "workspace:*"])) },
+  });
 
 /** The manifest of a package of a fixture workspace that is an ES module. */
 export const moduleManifest = packageManifest({ type: "module" });
@@ -46,7 +53,10 @@ async function preparedWorkspace(prefix: string) {
 /** A temporary workspace in which the OpenKnot packages resolve to this checkout; it is removed after the test. */
 export async function temporaryWorkspace(t: TestContext, prefix: string) {
   const root = await preparedWorkspace(prefix);
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => {
+    stopAnalyses();
+    return rm(root, { recursive: true, force: true });
+  });
   return root;
 }
 
@@ -71,7 +81,10 @@ export function workspaceTemplates<T>(prefix: string, make: (root: string, key: 
     }
     const template = await made.get(key)!;
     const root = await mkdtemp(join(tmpdir(), prefix));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    t.after(() => {
+      stopAnalyses();
+      return rm(root, { recursive: true, force: true });
+    });
     await cp(template.root, root, { recursive: true, verbatimSymlinks: true });
     return { root, made: template.made };
   };
@@ -99,11 +112,14 @@ export function commonJsExportTypes(file: string): Record<string, string> {
   return JSON.parse(types);
 }
 
+/** The declaration that a composition is, which its ID names: a composition is called by its package. */
+export const declarationOf = ({ id }: { id: string }) => decodeURIComponent(id.split(":").at(-2)!);
+
 /** The targets of a workspace, each with its graph: of the target with an ID, the first one (`null`), or all of them. */
 export async function staticTargets(root: string, files?: string[], selection?: string | null) {
   return withStaticTargets(root, files, (targets, describe) => {
     const first = () =>
-      targetKinds.map((kind) => targets.find((target) => target.application.kind === kind)).find(Boolean);
+      discoveredKinds.map((kind) => targets.find((target) => target.application.kind === kind)).find(Boolean);
     const selected =
       selection === undefined
         ? targets

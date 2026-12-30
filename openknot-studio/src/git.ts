@@ -84,24 +84,6 @@ export async function configuredBoolean(root: string, key: string, byDefault: bo
   return ((await configured(root, key, "bool")) ?? String(byDefault)) === "true";
 }
 
-/** The paths that a patch names, before and after: the files that it changes, whatever it does to them. */
-export async function patchPaths(root: string, patch: Buffer | string): Promise<string[]> {
-  const listed = (await git(root, ["apply", "--numstat", "-z", "-"], { input: patch })).toString("utf8").split("\0");
-  const paths: string[] = [];
-  for (let at = 0; at < listed.length; at++) {
-    const entry = listed[at]!;
-    // A rename is the counts and an empty name, then the old path and the new one.
-    const [, , name] = entry.split("\t");
-    if (name === "") {
-      paths.push(listed[at + 1]!, listed[at + 2]!);
-      at += 2;
-    } else if (name !== undefined) {
-      paths.push(name);
-    }
-  }
-  return paths;
-}
-
 /** What Git wrote, as one line of text. */
 export async function gitText(root: string, args: string[], options?: Parameters<typeof git>[2]): Promise<string> {
   return (await git(root, args, options)).toString("utf8").trim();
@@ -120,6 +102,15 @@ export async function inCheckout(root: string): Promise<boolean> {
     }
     throw error;
   }
+}
+
+/** The folders of the checkouts of a repository, the main one first: a bare repository has none of its own. */
+export async function worktrees(root: string): Promise<string[]> {
+  const listed = await gitText(root, ["worktree", "list", "--porcelain"]);
+  return listed.split("\n\n").flatMap((entry) => {
+    const [first, ...rest] = entry.split("\n");
+    return first?.startsWith("worktree ") && !rest.includes("bare") ? [first.slice("worktree ".length)] : [];
+  });
 }
 
 /** The files of a Git checkout that Git sees: those it tracks, and those that it does not ignore. */

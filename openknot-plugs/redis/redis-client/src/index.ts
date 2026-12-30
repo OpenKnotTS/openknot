@@ -2,6 +2,8 @@ import type { UnattendedFailures } from "@openknot-ts/error-reporting";
 import { unattendedFailures } from "@openknot-ts/error-reporting/wire";
 import type { HealthCheckDefinition } from "@openknot-ts/health";
 import { healthCheck } from "@openknot-ts/health";
+import type { Logger } from "@openknot-ts/logging";
+import { logger } from "@openknot-ts/logging/wire";
 import type {
   CancellationOptions,
   ConnectionWatch,
@@ -121,17 +123,26 @@ async function closed(client: RedisManagedClient): Promise<void> {
 
 /**
  * Hands a client's failures no caller receives to `unattendedFailures`, once per outage: an error is reported only when
- * the client has been ready since the last one. Errors before its first ready fail acquisition instead. Its error
+ * the client has been ready since the last one, and its next ready is logged as the outage's end. Errors before its
+ * first ready fail acquisition instead. Its error
  * listener also keeps node-redis from throwing an error that no listener receives. Returns the removal of its listeners.
  */
-function reportOutages(client: RedisManagedClient, report: UnattendedFailures, name: string): () => void {
-  let ready = false;
+function reportOutages(
+  client: RedisManagedClient,
+  report: UnattendedFailures,
+  logger: Logger,
+  name: string,
+): () => void {
+  let state: "connecting" | "ready" | "lost" = "connecting";
   const restored = () => {
-    ready = true;
+    if (state === "lost") {
+      logger.info(`Redis ${name} connection restored`);
+    }
+    state = "ready";
   };
   const lost = (error: unknown) => {
-    if (ready) {
-      ready = false;
+    if (state === "ready") {
+      state = "lost";
       report({ error, source: "openknot.redis", attributes: { "openknot.redis.client": name } });
     }
   };
@@ -163,10 +174,12 @@ export function redisClient<const R extends Requirements = {}, C extends RedisCo
 ) {
   return resource({
     ...options,
-    requirements: { ...options.requirements, __failures: unattendedFailures } as R & {
+    requirements: { ...options.requirements, __failures: unattendedFailures, __logger: logger } as R & {
       readonly __failures: typeof unattendedFailures;
+      readonly __logger: typeof logger;
     },
     async initialize(dependencies, acquisition) {
+      const log = dependencies.__logger as Logger;
       const clients = await options.create(dependencies, acquisition);
       // A client that serves both roles is named by its commands role.
       const names = new Map<RedisManagedClient, string>([[clients.commands, "commands"]]);
@@ -175,7 +188,7 @@ export function redisClient<const R extends Requirements = {}, C extends RedisCo
       }
       const native = [...names.keys()];
       const unwatch = [...names].map(([client, name]) =>
-        reportOutages(client, dependencies.__failures as UnattendedFailures, name),
+        reportOutages(client, dependencies.__failures as UnattendedFailures, log, name),
       );
       const ignore = () => {
         for (const remove of unwatch) {
@@ -208,6 +221,8 @@ export function redisClient<const R extends Requirements = {}, C extends RedisCo
       } finally {
         acquisition.signal.removeEventListener("abort", abort);
       }
+      log.info("Connected to Redis");
+
       // Each client reconnects on its own, so each has its own watch: work follows the client it uses.
       const connection = Object.freeze({
         commands: redisConnectionOf(clients.commands),

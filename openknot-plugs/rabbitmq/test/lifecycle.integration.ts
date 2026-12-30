@@ -6,7 +6,9 @@ import type { Outcome } from "@openknot-ts/behavior";
 import { success } from "@openknot-ts/behavior";
 import { command, expose, listener, publisher } from "@openknot-ts/flow";
 import { provideFlow } from "@openknot-ts/flow/wire";
-import { defineApplication, providePlugs, runApplication } from "@openknot-ts/wire";
+import type { LogRecord } from "@openknot-ts/logging";
+import { logging } from "@openknot-ts/logging/wire";
+import { defineApplication, providePlugs, runApplication, unit } from "@openknot-ts/wire";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -265,11 +267,16 @@ test(
       routes: [{ exchange, routingKey: "event.created" }],
       queueBindings: [{ exchange, queue, routingKey: "event.*" }],
     });
+    const records: LogRecord[] = [];
+    const recorded = unit({
+      provides: logging,
+      factory: () => ({ write: (record: LogRecord) => void records.push(record) }),
+    });
     const app = await runApplication(
       defineApplication({
         modules: [
           provideFlow([received, send, events]),
-          providePlugs([rabbitListener(received), rabbitPublisher(events)]),
+          providePlugs([rabbitListener(received), rabbitPublisher(events), recorded]),
         ],
       }),
       { env: { ...env, RABBITMQ_URL: proxy.url } },
@@ -284,5 +291,9 @@ test(
     await app.withScope((scope) => scope.resolve(send)({ input: 2 }));
     await second.promise;
     assert.deepEqual(receivedValues, [1, 2]);
+    assert.deepEqual(
+      records.filter(({ level }) => level === "info").map(({ message }) => message),
+      ["Connected to RabbitMQ", "RabbitMQ connection restored"],
+    );
   },
 );

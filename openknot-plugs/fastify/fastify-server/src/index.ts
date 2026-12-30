@@ -1,5 +1,7 @@
 import type { UnattendedFailures } from "@openknot-ts/error-reporting";
 import { unattendedFailures } from "@openknot-ts/error-reporting/wire";
+import type { Logger } from "@openknot-ts/logging";
+import { logger } from "@openknot-ts/logging/wire";
 import type {
   CancellationOptions,
   ManagedResource,
@@ -78,6 +80,7 @@ type Listen<R extends Requirements> = (dependencies: ResolvedReferences<R>) => F
 type ServerRequirements<R extends Requirements, Default extends boolean> = R & {
   readonly __plugins: typeof fastifyPlugins;
   readonly __failures: typeof unattendedFailures;
+  readonly __logger: typeof logger;
 } & (Default extends true ? { readonly __listenConfig: typeof fastifyHttpConfig } : {});
 
 export type FastifyHttpServer<
@@ -96,6 +99,7 @@ async function listenFastify<Instance extends NativeFastify>(
   plugins: readonly FastifyPlugin[],
   options: FastifyListenOptions,
   failures: UnattendedFailures,
+  logger: Logger,
   { signal }: CancellationOptions,
 ): Promise<ResourceHandle<FastifyServer<Instance>>> {
   let stopping = false;
@@ -152,6 +156,8 @@ async function listenFastify<Instance extends NativeFastify>(
     signal.removeEventListener("abort", cancel);
   }
 
+  logger.info(`HTTP server listening on ${value.url}`);
+
   return {
     value,
     async release(): Promise<void> {
@@ -193,6 +199,7 @@ export function fastifyHttpServer<const R extends Requirements = {}, Instance ex
     ...options.requirements,
     __plugins: fastifyPlugins,
     __failures: unattendedFailures,
+    __logger: logger,
   } as ServerRequirements<R, boolean>;
   return resource({
     requirements,
@@ -202,7 +209,8 @@ export function fastifyHttpServer<const R extends Requirements = {}, Instance ex
         options.listen === undefined ? { port: settings.PORT, host: settings.HTTP_HOST } : options.listen(dependencies);
       const plugins = dependencies.__plugins as readonly FastifyPlugin[];
       const failures = dependencies.__failures as UnattendedFailures;
-      return listenFastify(options.create(dependencies), plugins, listening, failures, acquisition);
+      const log = dependencies.__logger as Logger;
+      return listenFastify(options.create(dependencies), plugins, listening, failures, log, acquisition);
     },
   });
 }

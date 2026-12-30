@@ -1,3 +1,4 @@
+import { logger } from "@openknot-ts/logging/wire";
 import type {
   ApplicationStatus,
   NoRequirements,
@@ -88,22 +89,29 @@ export function healthCheck<const R extends Requirements = NoRequirements>(
   });
 }
 
+interface CheckResult {
+  readonly status: HealthStatus;
+  /** Why the check is down, when it failed instead of answering. */
+  readonly error?: unknown;
+}
+
 /**
  * Runs one check under its deadline. This deadline is the framework's one application timer: a dependency that holds
  * a request without answering must not hold the probe, and the check's signal aborts so it can release native work.
  */
-async function run(check: HealthCheck, options: HealthCheckOptions): Promise<HealthStatus> {
+async function run(check: HealthCheck, options: HealthCheckOptions): Promise<CheckResult> {
   const deadline = new AbortController();
-  const timedOut = Promise.withResolvers<HealthStatus>();
+  const timedOut = Promise.withResolvers<CheckResult>();
   const timer = setTimeout(() => {
-    deadline.abort(new Error(`Health check '${check.name}' timed out`));
-    timedOut.resolve("down");
+    const error = new Error(`Health check '${check.name}' timed out`);
+    deadline.abort(error);
+    timedOut.resolve({ status: "down", error });
   }, check.timeoutMs ?? defaultTimeoutMs);
   try {
     // A check that throws before returning its promise reports down like one that rejects.
     const checked = (async () => check.check({ signal: AbortSignal.any([options.signal, deadline.signal]) }))().then(
-      (status): HealthStatus => (status === "up" ? "up" : "down"),
-      (): HealthStatus => "down",
+      (status): CheckResult => ({ status: status === "up" ? "up" : "down" }),
+      (error: unknown): CheckResult => ({ status: "down", error }),
     );
     return await Promise.race([checked, timedOut.promise]);
   } finally {
@@ -112,8 +120,8 @@ async function run(check: HealthCheck, options: HealthCheckOptions): Promise<Hea
 }
 
 export const healthProbes = unit({
-  requirements: { applicationStatus, healthChecks },
-  factory: ({ applicationStatus, healthChecks }): HealthProbes => {
+  requirements: { applicationStatus, healthChecks, logger },
+  factory: ({ applicationStatus, healthChecks, logger }): HealthProbes => {
     const names = new Set<string>();
 
     for (const { name } of healthChecks) {
@@ -123,12 +131,33 @@ export const healthProbes = unit({
       names.add(name);
     }
 
+    // The checks whose last result was down: probes ask every few seconds, so only a change is logged.
+    const down = new Set<string>();
+
+    function logChange(name: string, { status, error }: CheckResult): void {
+      if (status === "up") {
+        if (down.delete(name)) {
+          logger.info(`Health check '${name}' is up again`);
+        }
+      } else if (!down.has(name)) {
+        down.add(name);
+        logger.warn(`Health check '${name}' is down`, error === undefined ? undefined : { error });
+      }
+    }
+
     return Object.freeze({
       liveness: () => (applicationStatus() === "stopped" ? "down" : "up"),
       readiness: () => (applicationStatus() === "ready" ? "up" : "down"),
       async health(options: HealthCheckOptions): Promise<HealthReport> {
         const results = await Promise.all(
-          healthChecks.map(async (check) => [check.name, await run(check, options)] as const),
+          healthChecks.map(async (check) => {
+            const result = await run(check, options);
+            // A check that its caller cut short says nothing about what it checks.
+            if (!options.signal.aborted) {
+              logChange(check.name, result);
+            }
+            return [check.name, result.status] as const;
+          }),
         );
         // Read after the checks, so the report reflects a stop that began while they ran.
         const application = applicationStatus();

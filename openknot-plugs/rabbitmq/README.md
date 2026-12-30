@@ -95,6 +95,7 @@ const bindings = rabbitTopology({ connection, exchanges, queues, routes });
 ## Delivery
 
 - Startup: connection ready, topology declared (durable by default), publishers, then consumers. A broker refusal fails startup. Declarations are reapplied on native reconnection.
+- `Connected to RabbitMQ` is logged at startup and `RabbitMQ connection restored` after each outage.
 - A delivery is acknowledged after the whole Flow execution: handler, Unit of Work, hooks, effects and confirmed publications.
 - Decode, schema and pre-commit failures are rejected without requeue (to the queue's DLX if configured). A delivery arriving after intake closed is requeued. Post-commit failures are acknowledged, so committed work does not repeat.
 - Publications are JSON, persistent, confirmed and mandatory: an unroutable message or a negative confirm rejects the call. One send attempt by default.

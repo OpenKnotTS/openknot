@@ -1,3 +1,4 @@
+import { lifecycleObservers } from "../lifecycle.ts";
 import type { Definition, Lifetime } from "../providers.ts";
 import type { ResolvedGraph } from "./composition.ts";
 
@@ -130,10 +131,23 @@ export function planAcquisitions(
     ...singletonResources.filter((key) => !isSource(key) && reachesExecution(key)),
   ];
   const intakeSet = new Set(intakeKeys);
-  const resources = acquisitionPlan(
+  const ordinaryResources = acquisitionPlan(
     singletonResources.filter((key) => !intakeSet.has(key)),
     firstKeys,
   );
+  // What the lifecycle observers need, with everything it waits for, opens as a plan of its own before the rest.
+  const observersKey = keyFor(lifecycleObservers);
+  const observed = new Set<object>(overrides.has(observersKey) ? [] : nearestResources(observersKey));
+  const waits = new Map(ordinaryResources.map(({ key, after }) => [key, after]));
+  for (const key of observed) {
+    for (const dependency of waits.get(key) ?? []) {
+      observed.add(dependency);
+    }
+  }
+  const observerResources = ordinaryResources.filter(({ key }) => observed.has(key));
+  const resources = ordinaryResources
+    .filter(({ key }) => !observed.has(key))
+    .map(({ key, after }) => ({ key, after: after.filter((dependency) => !observed.has(dependency)) }));
   const intakeOrder = [...new Set([...firstKeys.filter((key) => intakeSet.has(key)), ...intakeKeys])];
   const intake = acquisitionPlan(intakeOrder, intakeOrder);
   const scopeResources = acquisitionPlan(acquired("scoped"), firstKeys);
@@ -229,6 +243,7 @@ export function planAcquisitions(
   }
 
   return {
+    observerResources,
     resources,
     scopeResources,
     intake,

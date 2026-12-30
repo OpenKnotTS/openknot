@@ -35,12 +35,14 @@
     "@openknot-ts/health": "workspace:^",
     "@openknot-ts/knot-health": "workspace:^",
     "@openknot-ts/knot-http-bun": "workspace:^",
+    "@openknot-ts/logging": "workspace:^",
     "@openknot-ts/wire": "workspace:^"
   },
   "devDependencies": {
     "@openknot-ts/health": "workspace:*",
     "@openknot-ts/knot-health": "workspace:*",
     "@openknot-ts/knot-http-bun": "workspace:*",
+    "@openknot-ts/logging": "workspace:*",
     "@openknot-ts/wire": "workspace:*",
     "@types/bun": "catalog:",
     "@types/node": "catalog:bun",

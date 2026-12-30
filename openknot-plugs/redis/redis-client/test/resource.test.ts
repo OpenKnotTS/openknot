@@ -4,6 +4,8 @@ import type { RedisSubscriber } from "../src/index.ts";
 import type { UnattendedFailure } from "@openknot-ts/error-reporting";
 import { unattendedFailures } from "@openknot-ts/error-reporting/wire";
 import { health, healthProbes } from "@openknot-ts/health";
+import type { LogRecord } from "@openknot-ts/logging";
+import { logging } from "@openknot-ts/logging/wire";
 import { resource } from "@openknot-ts/wire";
 import { composeModule, defineApplication, runApplication, unit } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
@@ -149,7 +151,12 @@ test("release destroys a client that is not ready, and a connection that fails w
   ]);
 });
 
-test("a ready client reports the first error of each outage as an unattended failure", async () => {
+test("a ready client reports the first error of each outage and logs its end", async () => {
+  const records: LogRecord[] = [];
+  const recorded = unit({
+    provides: logging,
+    factory: () => ({ write: (record: LogRecord) => void records.push(record) }),
+  });
   const native = clients([]);
   const reported: UnattendedFailure[] = [];
   const failures = unit({
@@ -157,7 +164,9 @@ test("a ready client reports the first error of each outage as an unattended fai
     factory: () => (failure: UnattendedFailure) => void reported.push(failure),
   });
   const redis = redisClient({ create: () => native });
-  const app = await runApplication(defineApplication({ modules: [composeModule({ providers: { redis, failures } })] }));
+  const app = await runApplication(
+    defineApplication({ modules: [composeModule({ providers: { redis, failures, recorded } })] }),
+  );
   const lost = new Error("Socket closed unexpectedly");
   const again = new Error("read ECONNRESET");
   try {
@@ -175,6 +184,10 @@ test("a ready client reports the first error of each outage as an unattended fai
     { error: lost, source: "openknot.redis", attributes },
     { error: again, source: "openknot.redis", attributes },
   ]);
+  assert.deepEqual(
+    records.map(({ level, message }) => `${level} ${message}`),
+    ["info Connected to Redis", "info Redis subscriber connection restored"],
+  );
 });
 
 test("each client's connection watch follows only that client", async () => {

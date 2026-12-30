@@ -32,9 +32,11 @@
     "prepack": "pnpm build"
   },
   "peerDependencies": {
+    "@openknot-ts/logging": "workspace:^",
     "@openknot-ts/wire": "workspace:^"
   },
   "devDependencies": {
+    "@openknot-ts/logging": "workspace:*",
     "@openknot-ts/wire": "workspace:*",
     "@types/node": "catalog:",
     "typescript": "catalog:"

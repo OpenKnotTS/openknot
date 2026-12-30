@@ -1,5 +1,7 @@
 import type { HealthReport } from "../src/index.ts";
 import { health, healthCheck, healthProbes } from "../src/index.ts";
+import type { LogRecord } from "@openknot-ts/logging";
+import { logging } from "@openknot-ts/logging/wire";
 import { composeModule, defineApplication, hook, optional, runApplication, unit } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -219,4 +221,49 @@ test("a check that throws before returning its promise reports down without fail
   } finally {
     await app.stop();
   }
+});
+
+test("a check is logged when it goes down and when it is up again, not at every probe", async () => {
+  const refused = new Error("connection refused");
+  let failure: Error | undefined;
+  const database = healthCheck({
+    name: "database",
+    async check(_dependencies, { signal: own }) {
+      own.throwIfAborted();
+      if (failure !== undefined) {
+        throw failure;
+      }
+      return "up";
+    },
+  });
+  const broker = healthCheck({ name: "broker", check: async () => (failure === undefined ? "up" : "down") });
+  const records: LogRecord[] = [];
+  const recorded = unit({
+    provides: logging,
+    factory: () => ({ write: (record: LogRecord) => void records.push(record) }),
+  });
+  const app = await runApplication(
+    defineApplication({ modules: [health, composeModule({ providers: { database, broker, recorded } })] }),
+  );
+  try {
+    const probes = app.resolve(healthProbes);
+    await probes.health({ signal });
+    // The caller left before the answer, which says nothing about the database.
+    await probes.health({ signal: AbortSignal.abort() });
+    assert.deepEqual(records, []);
+    failure = refused;
+    await probes.health({ signal });
+    await probes.health({ signal });
+    failure = undefined;
+    await probes.health({ signal });
+    await probes.health({ signal });
+  } finally {
+    await app.stop();
+  }
+  assert.deepEqual(records.map(({ level, message, attributes }) => [level, message, attributes]).sort(), [
+    ["info", "Health check 'broker' is up again", {}],
+    ["info", "Health check 'database' is up again", {}],
+    ["warn", "Health check 'broker' is down", {}],
+    ["warn", "Health check 'database' is down", { error: refused }],
+  ]);
 });

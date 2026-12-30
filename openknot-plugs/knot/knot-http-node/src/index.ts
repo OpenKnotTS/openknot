@@ -2,6 +2,8 @@ import type { HttpMiddleware } from "./handler.ts";
 import { httpHandler, httpMiddleware } from "./handler.ts";
 import type { UnattendedFailures } from "@openknot-ts/error-reporting";
 import { unattendedFailures } from "@openknot-ts/error-reporting/wire";
+import type { Logger } from "@openknot-ts/logging";
+import { logger } from "@openknot-ts/logging/wire";
 import type {
   CancellationOptions,
   ManagedResource,
@@ -71,6 +73,7 @@ type ServerRequirements<
   readonly handler: H;
   readonly middleware: typeof httpMiddleware;
   readonly __failures: typeof unattendedFailures;
+  readonly __logger: typeof logger;
 } & (Default extends true ? { readonly __httpConfig: typeof httpConfig } : {});
 
 export type NodeHttpServer<
@@ -91,6 +94,7 @@ async function listenNodeHttpServer(
   address: ListenOptions,
   middleware: readonly HttpMiddleware[],
   failures: UnattendedFailures,
+  logger: Logger,
   { signal }: CancellationOptions,
 ): Promise<ResourceHandle<HttpServer>> {
   const dispatch = middleware.reduceRight<RequestListener>(
@@ -182,6 +186,8 @@ async function listenNodeHttpServer(
     signal.removeEventListener("abort", cancel);
   }
 
+  logger.info(`HTTP server listening on ${value.url}`);
+
   return {
     value,
     async release(): Promise<void> {
@@ -245,6 +251,7 @@ export function nodeHttpServer<
     handler,
     middleware: httpMiddleware,
     __failures: unattendedFailures,
+    __logger: logger,
   } as ServerRequirements<H, R, boolean>;
   return resource({
     requirements,
@@ -254,6 +261,7 @@ export function nodeHttpServer<
         readonly middleware: readonly HttpMiddleware[];
         readonly __httpConfig: Resolved<typeof httpConfig>;
         readonly __failures: UnattendedFailures;
+        readonly __logger: Logger;
       };
       const settings = listen === undefined ? values.__httpConfig : undefined;
       const address =
@@ -266,6 +274,7 @@ export function nodeHttpServer<
         address,
         values.middleware,
         values.__failures,
+        values.__logger,
         acquisition,
       );
     },

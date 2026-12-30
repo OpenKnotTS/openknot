@@ -50,6 +50,7 @@ import { TRPCClientError, createTRPCClient, httpLink } from "@trpc/client";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
+import { format, stripVTControlCharacters } from "node:util";
 
 const input = { id: "r1", name: "Dispatcher", active: true };
 function fakeRoleWriter(upsert: ModelWriterMethods<typeof Role>["upsert"]): ModelWriterMethods<typeof Role> {
@@ -269,9 +270,13 @@ test("a listener failure stays with the listener: the role is created and the lo
   });
   try {
     assert.deepEqual(await client(app.resolve(httpServer).url).createRole.mutate(input), input);
-    const [message, attributes] = await reported.promise;
-    assert.match(String(message), / ERROR listener failed$/, "Flow logs the listener's defect by default.");
-    assert.ok(InternalFlowError.is((attributes as { readonly error: unknown }).error));
+    const written = await reported.promise;
+    assert.match(
+      stripVTControlCharacters(format(...written)),
+      / ERROR listener failed /,
+      "Flow logs the listener's defect by default.",
+    );
+    assert.ok(written.some((value) => InternalFlowError.is(value)));
     const savedRoles = await app.resolve(database).select().from(roles);
     assert.equal(savedRoles.length, 1, "The role UoW committed independently of its log consumer.");
     assert.deepEqual({ id: savedRoles[0]!.id, name: savedRoles[0]!.name, active: savedRoles[0]!.active }, input);

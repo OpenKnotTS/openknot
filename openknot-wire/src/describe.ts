@@ -90,7 +90,7 @@ export async function describeApplication(
   assign(composed.listedRoots, "root");
 
   assign(
-    [...composed.resources, ...composed.intake].map((step) => step.key),
+    [...composed.observerResources, ...composed.resources, ...composed.intake].map((step) => step.key),
     "resource",
   );
 

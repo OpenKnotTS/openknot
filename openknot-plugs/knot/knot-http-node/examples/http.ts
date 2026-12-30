@@ -25,6 +25,4 @@ const server = nodeHttpServer({
 
 const app = await runApplication(defineApplication({ modules: [providePlugs([server])] }));
 
-console.log(`Node HTTP listening at ${app.resolve(server).url}`);
-
 await app.stopped;

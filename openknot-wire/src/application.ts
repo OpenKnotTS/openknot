@@ -18,6 +18,8 @@ import { createRootScope } from "./internal/container.ts";
 import type { AcquisitionStep } from "./internal/plans.ts";
 import { onProcessSignal } from "./internal/process-signals.ts";
 import { createRegistrations } from "./internal/registrations.ts";
+import type { LifecycleEvent, LifecycleObserver } from "./lifecycle.ts";
+import { lifecycleObservers } from "./lifecycle.ts";
 import type { AnyProvider, ApplicationHook, Definition, Provider, Requirement, Resolved } from "./providers.ts";
 
 /** Process signals that stopOn can bind. */
@@ -111,6 +113,7 @@ export async function runApplication<
   definition: D & ApplicationCheck<NoInfer<D>, OverrideTargets<NoInfer<O>>>,
   runOptions: RunApplicationOptions & { readonly overrides?: O } = {},
 ): Promise<Application> {
+  const startedAt = performance.now();
   const signal = runOptions.signal;
   signal?.throwIfAborted();
 
@@ -171,6 +174,7 @@ export async function runApplication<
     lifecycleList,
     scopeAcquisitionPlan,
     rootAcquisitionPlan,
+    observerResources,
     resources,
     scopeResources,
     startupTasks,
@@ -205,7 +209,7 @@ export async function runApplication<
 
   function cancel(reason: unknown): void {
     if (status === "ready") {
-      void app.stop();
+      void stop({ type: "stopping", reason });
     } else {
       startup.abort(reason);
     }
@@ -213,11 +217,20 @@ export async function runApplication<
 
   const onAbort = (): void => cancel(signal?.reason);
   const unbindProcessSignals: (() => void)[] = [];
+  const observerCleanup: Cleanup[] = [];
   const resourceCleanup: Cleanup[] = [];
   const intakeCleanup: Cleanup[] = [];
   let tasksReady = false;
   const activeScopes = new Set<Promise<unknown>>();
   let scopesDrained = false;
+  let observers: readonly LifecycleObserver[] = [];
+
+  function notify(event: LifecycleEvent): void {
+    Object.freeze(event);
+    for (const observe of observers) {
+      observe(event);
+    }
+  }
 
   /** A plan's steps with their registrations: computed once for the application's own plans. */
   function acquisitionsOf(plan: readonly AcquisitionStep[]): readonly Acquisition[] {
@@ -271,7 +284,9 @@ export async function runApplication<
     return scope.resolve(selected ?? keyFor(reference)) as Resolved<P>;
   }
 
-  async function closeApplication(): Promise<void> {
+  /** Closes everything that opened, reporting first why: a stop that was asked for, or the startup's failure. */
+  async function closeApplication(cause: LifecycleEvent): Promise<void> {
+    const closingAt = performance.now();
     signal?.removeEventListener("abort", onAbort);
 
     for (const unbind of unbindProcessSignals.splice(0)) {
@@ -279,6 +294,12 @@ export async function runApplication<
     }
 
     const errors: unknown[] = [];
+
+    try {
+      notify(cause);
+    } catch (error) {
+      errors.push(error);
+    }
 
     if (tasksReady) {
       // Shutdown runs to completion: its tasks receive a signal that never aborts.
@@ -307,6 +328,18 @@ export async function runApplication<
 
     root.release();
     await release(resourceCleanup, errors);
+
+    // The observers report the end while what they need is still open.
+    try {
+      notify({
+        type: "stopped",
+        durationMs: performance.now() - closingAt,
+        ...(errors.length === 0 ? {} : { error: new AggregateError(errors, "Application shutdown failed.") }),
+      });
+    } catch (error) {
+      errors.push(error);
+    }
+    await release(observerCleanup, errors);
 
     status = "stopped";
     settle(errors, "Application shutdown failed.");
@@ -386,6 +419,18 @@ export async function runApplication<
     return operation;
   }
 
+  function stop(cause: LifecycleEvent): Promise<void> {
+    if (!stopping) {
+      stopping = true;
+      status = "stopping";
+      stoppingController.abort(new DOMException("The application is stopping.", "AbortError"));
+      Promise.resolve()
+        .then(() => closeApplication(cause))
+        .then(stopped.resolve, stopped.reject);
+    }
+    return stopped.promise;
+  }
+
   const app: Application = Object.freeze({
     get status(): ApplicationStatus {
       return status;
@@ -403,15 +448,7 @@ export async function runApplication<
     withScope<T>(work: (scope: ExecutionScope) => T | Promise<T>, options?: ExecutionScopeOptions): Promise<T> {
       return runInScope(work, options);
     },
-    stop(): Promise<void> {
-      if (!stopping) {
-        stopping = true;
-        status = "stopping";
-        stoppingController.abort(new DOMException("The application is stopping.", "AbortError"));
-        Promise.resolve().then(closeApplication).then(stopped.resolve, stopped.reject);
-      }
-      return stopped.promise;
-    },
+    stop: () => stop({ type: "stopping" }),
     stopped: stopped.promise,
   });
 
@@ -426,6 +463,11 @@ export async function runApplication<
   try {
     // An abort before the listener was attached; afterwards the startup signal follows the run's signal.
     signal?.throwIfAborted();
+
+    await initializeResources(acquisitionsOf(observerResources), root, observerCleanup, startup.signal);
+
+    observers = root.resolve(keyFor(lifecycleObservers)) as readonly LifecycleObserver[];
+    notify({ type: "starting" });
 
     await initializeResources(acquisitionsOf(resources), root, resourceCleanup, startup.signal);
 
@@ -450,13 +492,17 @@ export async function runApplication<
     startup.signal.throwIfAborted();
 
     status = "ready";
+    notify({ type: "ready", durationMs: performance.now() - startedAt });
 
     return app;
   } catch (error) {
     const errors: unknown[] = [];
 
+    // A cancelled startup was asked to stop; any other error is its own failure.
+    const cancelled = startup.signal.aborted && error === startup.signal.reason;
+
     try {
-      await app.stop();
+      await stop(cancelled ? { type: "stopping", reason: error } : { type: "failed", error });
     } catch (cleanupError) {
       if (cleanupError instanceof AggregateError) {
         errors.push(...cleanupError.errors);

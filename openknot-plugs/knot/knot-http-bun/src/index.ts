@@ -2,6 +2,8 @@ import type { HttpHandler, HttpMiddleware } from "./handler.ts";
 import { httpHandler, httpMiddleware } from "./handler.ts";
 import type { UnattendedFailures } from "@openknot-ts/error-reporting";
 import { unattendedFailures } from "@openknot-ts/error-reporting/wire";
+import type { Logger } from "@openknot-ts/logging";
+import { logger } from "@openknot-ts/logging/wire";
 import type {
   CancellationOptions,
   ManagedResource,
@@ -59,6 +61,7 @@ type ServerRequirements<H extends HandlerReference, R extends Requirements, Defa
   BunHttpServerReferences<H> & {
     readonly middleware: typeof httpMiddleware;
     readonly __failures: typeof unattendedFailures;
+    readonly __logger: typeof logger;
   } & (Default extends true ? { readonly __httpConfig: typeof httpConfig } : {});
 
 export type BunHttpServer<
@@ -78,6 +81,7 @@ async function listenBunHttpServer<Data, Route extends string>(
   options: BunHttpOptions<Data, Route>,
   middleware: readonly HttpMiddleware[],
   failures: UnattendedFailures,
+  logger: Logger,
   { signal }: CancellationOptions,
 ): Promise<ResourceHandle<HttpServer<Data>>> {
   if (options.unix !== undefined && (settings?.PORT !== undefined || settings?.HTTP_HOST !== undefined)) {
@@ -151,6 +155,8 @@ async function listenBunHttpServer<Data, Route extends string>(
     },
     // fetch is supplied by DI independently of the native WebSocket/route option union.
   } as Serve.Options<Data, Route>);
+
+  logger.info(`HTTP server listening on ${native.url.href}`);
 
   return {
     value: Object.freeze({
@@ -227,6 +233,7 @@ export function bunHttpServer<
     handler,
     middleware: httpMiddleware,
     __failures: unattendedFailures,
+    __logger: logger,
   } as ServerRequirements<H, R, boolean>;
   return resource({
     requirements,
@@ -235,11 +242,20 @@ export function bunHttpServer<
         readonly handler: HttpHandler<HandlerData<H>>;
         readonly middleware: readonly HttpMiddleware[];
         readonly __failures: UnattendedFailures;
+        readonly __logger: Logger;
         readonly __httpConfig: Resolved<typeof httpConfig>;
       };
       const settings = typeof nativeOptions === "function" ? undefined : values.__httpConfig;
       const selected = typeof nativeOptions === "function" ? nativeOptions(values) : nativeOptions;
-      return listenBunHttpServer(values.handler, settings, selected, values.middleware, values.__failures, acquisition);
+      return listenBunHttpServer(
+        values.handler,
+        settings,
+        selected,
+        values.middleware,
+        values.__failures,
+        values.__logger,
+        acquisition,
+      );
     },
   });
 }

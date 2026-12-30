@@ -19,6 +19,7 @@ import { Server, createServer } from "node:http";
 import type { ListenOptions } from "node:net";
 import { connect } from "node:net";
 import { test } from "node:test";
+import { format, stripVTControlCharacters } from "node:util";
 
 // A free port, read like any other environment.
 const env = { PORT: "0" };
@@ -50,7 +51,7 @@ test("the server runs the application's request listener through the container l
 });
 
 test("a handler or middleware that fails answers 500 without its private headers, and the host keeps serving", async (t) => {
-  const reported = t.mock.method(console, "error", () => undefined);
+  const reported = t.mock.method(console, "error", (..._written: unknown[]) => undefined);
   const reports: ErrorReport[] = [];
   const reporter = unit({ provides: errorReporter, factory: () => (report: ErrorReport) => reports.push(report) });
   const failure = new Error("private failure");
@@ -92,8 +93,13 @@ test("a handler or middleware that fails answers 500 without its private headers
       assert.equal(await response.text(), "Internal Server Error");
     }
     assert.deepEqual(
-      reported.mock.calls.map((call) => [String(call.arguments[0]).replace(/^\S+ /, ""), call.arguments[1]]),
-      Array.from({ length: 3 }, () => ["ERROR openknot.http failed", { error: failure }]),
+      reported.mock.calls.map(({ arguments: written }) => [
+        stripVTControlCharacters(format(...written)).includes(
+          " ERROR openknot.http failed\n  error: Error: private failure",
+        ),
+        written.includes(failure),
+      ]),
+      Array.from({ length: 3 }, () => [true, true]),
     );
     assert.deepEqual(
       reports.map((report) => [report.error, report.source, report.expected]),

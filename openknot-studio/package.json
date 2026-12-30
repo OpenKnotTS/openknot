@@ -1,6 +1,6 @@
 {
   "name": "@openknot-ts/studio",
-  "version": "0.0.7-preview",
+  "version": "0.0.8-preview",
   "private": true,
   "type": "module",
   "description": "Dev-only OpenKnot Studio: an MCP server whose card sends architecture notes to the chat that hosts it.",

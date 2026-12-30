@@ -1,6 +1,6 @@
 {
   "name": "@openknot-ts/drizzle-writer",
-  "version": "0.0.7-preview",
+  "version": "0.0.8-preview",
   "type": "module",
   "description": "Generic Drizzle model writers with capability contributions.",
   "license": "MIT",

@@ -16,27 +16,32 @@ import { resource } from "@openknot-ts/wire";
 import type { Pool } from "pg";
 
 /**
- * Ends a pool once every connection it opened has closed. `end()` settles once no client is checked out, and
- * `totalCount` drops before a socket closes, so connections are counted from `connect` to their own `remove`.
+ * Ends a pool once every connection it opened has closed. `end()` settles once no client is checked out,
+ * before their sockets close, so connections are counted from `connect` to their own `remove`.
  */
 function closing(pool: Pool): () => Promise<void> {
-  // Connections the application opened in `create`, before these listeners attached, count as well.
-  let open = pool.totalCount;
-  const waiting = new Set<() => void>();
+  // Connections the application opened in `create`, before these listeners attached, count as well; one that it is still
+  // opening is not idle yet and has its `connect` ahead.
+  let open = pool.idleCount;
+  const closed = Promise.withResolvers<void>();
+  let ended = false;
+  const settle = () => {
+    if (ended && open <= 0) {
+      closed.resolve();
+    }
+  };
   pool.on("connect", () => {
     open++;
   });
   pool.on("remove", () => {
-    if (--open === 0) {
-      for (const resolve of waiting) {
-        resolve();
-      }
-    }
+    open--;
+    settle();
   });
   return async () => {
-    const closed = open === 0 ? undefined : new Promise<void>((resolve) => waiting.add(resolve));
     await pool.end();
-    await closed;
+    ended = true;
+    settle();
+    await closed.promise;
   };
 }
 

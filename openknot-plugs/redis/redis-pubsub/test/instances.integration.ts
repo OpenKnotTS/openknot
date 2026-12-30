@@ -5,6 +5,9 @@ import { redisClient } from "@openknot-ts/redis-client";
 import { defineApplication, plug, providePlugs, resource, runApplication } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { connect, createServer } from "node:net";
+import type { Socket } from "node:net";
 import { test } from "node:test";
 import { createClient } from "redis";
 
@@ -14,11 +17,11 @@ const skip = url === "" ? "set REDIS_URL to run against Redis" : false;
 type RoleChanged = { readonly roleId: string; readonly name: string };
 const roles = topic<string, RoleChanged>()({});
 
-async function instance(run: string, name: string) {
+async function instance(run: string, name: string, server = url) {
   const redis = redisClient({
     create: () => ({
-      commands: createClient({ url }),
-      subscriber: createClient({ url, name: `${run}-${name}-subscriber` }),
+      commands: createClient({ url: server }),
+      subscriber: createClient({ url: server, name: `${run}-${name}-subscriber` }),
     }),
   });
   const roleDelivery = resource({
@@ -93,5 +96,60 @@ test(
     } finally {
       await Promise.all([a.app.stop(), b.app.stop()]);
     }
+  },
+);
+
+test(
+  "a stop does not wait for a server that is out of reach, and an earlier outage does not fail it",
+  { skip },
+  async (t) => {
+    const target = new URL(url);
+    const sockets = new Set<Socket>();
+    let down = false;
+    const proxy = createServer((client) => {
+      if (down) {
+        client.destroy();
+        return;
+      }
+      const upstream = connect(Number(target.port || 6379), target.hostname);
+      for (const [from, to] of [
+        [client, upstream],
+        [upstream, client],
+      ] as const) {
+        sockets.add(from);
+        from.pipe(to);
+        from.on("error", () => to.destroy());
+        from.on("close", () => {
+          sockets.delete(from);
+          to.destroy();
+        });
+      }
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise((resolve) => proxy.close(resolve)));
+    const { port } = proxy.address() as { readonly port: number };
+    const outage = () => {
+      down = true;
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+    };
+    const run = `openknot-test:${randomUUID()}`;
+
+    const recovered = await instance(run, "recovered", `redis://127.0.0.1:${port}`);
+    const messages = await subscribe(recovered.app, "roles");
+    outage();
+    await assert.rejects(messages.next(), SubscriptionLostError.is);
+    down = false;
+    await once(recovered.redis.subscriber, "ready");
+    await recovered.app.stop();
+
+    const unreachable = await instance(run, "unreachable", `redis://127.0.0.1:${port}`);
+    const waiting = await subscribe(unreachable.app, "roles");
+    outage();
+    await assert.rejects(waiting.next(), SubscriptionLostError.is);
+    const began = performance.now();
+    await unreachable.app.stop();
+    assert.ok(performance.now() - began < 2_000);
   },
 );

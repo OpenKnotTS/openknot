@@ -45,6 +45,65 @@ export async function rabbitmqListener<Message>(
     held = new AbortController();
   };
 
+  // Resolves while the connection is lost.
+  let outage = Promise.withResolvers<void>();
+  const active = new Set<Promise<ConsumerStatus>>();
+
+  const consume = async (delivery: RabbitDelivery): Promise<ConsumerStatus> => {
+    const { signal: holding } = held;
+    let input: Message;
+
+    try {
+      input = await decode(delivery);
+    } catch (error) {
+      onError(error, delivery);
+      return ConsumerStatus.DROP;
+    }
+
+    // Source lifetime stops intake. Admitted work has its own Flow execution lifetime.
+    const request: ListenerRequest<Message> = {
+      input,
+      propagation: deliveryPropagation(delivery, propagationFields(invoke.tracing)),
+      traceAttributes: messagingAttributes(
+        "process",
+        delivery.exchange,
+        delivery.routingKey,
+        delivery.messageId,
+        consumerOptions.queue,
+        delivery.correlationId,
+      ),
+      trigger: deliveryTrigger(delivery),
+    };
+
+    for (let retries = 0; ; retries++) {
+      try {
+        await invoke(request);
+        return ConsumerStatus.ACK;
+      } catch (error) {
+        // The work is committed: running it again would repeat it.
+        if (PostCommitError.is(error)) {
+          return ConsumerStatus.ACK;
+        }
+        // An input that no longer admits work, as once intake stops, processed nothing: the queue keeps the delivery.
+        if (InputUnavailableError.is(error)) {
+          return ConsumerStatus.REQUEUE;
+        }
+      }
+
+      const delayMs = retryDelaysMs[retries];
+
+      if (delayMs === undefined) {
+        return ConsumerStatus.DROP;
+      }
+
+      try {
+        await setTimeout(delayMs, undefined, { signal: holding });
+      } catch {
+        return ConsumerStatus.REQUEUE;
+      }
+    }
+  };
+
   const consumer = connection.createConsumer(
     {
       ...consumerOptions,
@@ -52,59 +111,10 @@ export async function rabbitmqListener<Message>(
       noAck: false,
       requeue: false,
     },
-    async (delivery) => {
-      const { signal: holding } = held;
-      let input: Message;
-
-      try {
-        input = await decode(delivery);
-      } catch (error) {
-        onError(error, delivery);
-        return ConsumerStatus.DROP;
-      }
-
-      // Source lifetime stops intake. Admitted work has its own Flow execution lifetime.
-      const request: ListenerRequest<Message> = {
-        input,
-        propagation: deliveryPropagation(delivery, propagationFields(invoke.tracing)),
-        traceAttributes: messagingAttributes(
-          "process",
-          delivery.exchange,
-          delivery.routingKey,
-          delivery.messageId,
-          consumerOptions.queue,
-          delivery.correlationId,
-        ),
-        trigger: deliveryTrigger(delivery),
-      };
-
-      for (let retries = 0; ; retries++) {
-        try {
-          await invoke(request);
-          return ConsumerStatus.ACK;
-        } catch (error) {
-          // The work is committed: running it again would repeat it.
-          if (PostCommitError.is(error)) {
-            return ConsumerStatus.ACK;
-          }
-          // An input that no longer admits work, as once intake stops, processed nothing: the queue keeps the delivery.
-          if (InputUnavailableError.is(error)) {
-            return ConsumerStatus.REQUEUE;
-          }
-        }
-
-        const delayMs = retryDelaysMs[retries];
-
-        if (delayMs === undefined) {
-          return ConsumerStatus.DROP;
-        }
-
-        try {
-          await setTimeout(delayMs, undefined, { signal: holding });
-        } catch {
-          return ConsumerStatus.REQUEUE;
-        }
-      }
+    (delivery) => {
+      const work = consume(delivery);
+      active.add(work);
+      return work.finally(() => active.delete(work));
     },
   );
 
@@ -128,10 +138,16 @@ export async function rabbitmqListener<Message>(
   const release = (): Promise<void> => {
     if (releasing === undefined) {
       signal.removeEventListener("abort", onAbort);
-      unwatch();
       consumer.off("error", lost);
       held.abort();
-      releasing = consumer.close();
+      const closing = consumer.close();
+      // The native consumer may wait for a channel that only a new connection would give it. Once the connection is lost
+      // only the admitted work is waited for; releasing the connection ends the consumer.
+      const { promise: disconnected } = outage;
+      releasing = Promise.race([
+        closing,
+        disconnected.then(async () => void (await Promise.allSettled(active))),
+      ]).finally(unwatch);
     }
     return releasing;
   };
@@ -144,7 +160,15 @@ export async function rabbitmqListener<Message>(
   consumer.on("ready", onReady);
   consumer.on("error", onConsumerError);
   consumer.on("error", lost);
-  const unwatch = watch.watch({ lost, restored: () => undefined });
+  const unwatch = watch.watch({
+    lost() {
+      lost();
+      outage.resolve();
+    },
+    restored() {
+      outage = Promise.withResolvers<void>();
+    },
+  });
 
   signal.addEventListener("abort", onAbort, { once: true });
 

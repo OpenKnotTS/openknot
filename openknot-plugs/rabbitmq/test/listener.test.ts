@@ -369,3 +369,53 @@ test("omitted consumer tuning retains native defaults", async () => {
     await handle.release(unlimited);
   }
 });
+
+for (const when of ["before", "during"] as const) {
+  test(
+    `a connection lost ${when} the stop does not hold it, once the admitted work is done`,
+    { timeout: 5_000 },
+    async () => {
+      const connection = fakeConsumerConnection();
+      // The native consumer waits for a channel, which only a new connection could give it.
+      connection.setup = (consumer) => {
+        consumer.close = () => new Promise(() => {});
+      };
+      const entered = Promise.withResolvers<void>();
+      const working = Promise.withResolvers<void>();
+      let lose = () => {};
+      const watch: ConnectionWatch = {
+        watch({ lost }) {
+          lose = lost;
+          return () => undefined;
+        },
+      };
+      const handle = await rabbitmqListener(
+        { ...options(connection), watch },
+        {
+          ...context(),
+          invoke: async () => {
+            entered.resolve();
+            await working.promise;
+          },
+        },
+      );
+      const delivery = connection.consumer!.deliver();
+      await entered.promise;
+      if (when === "before") {
+        lose();
+      }
+      let released = false;
+      const releasing = Promise.resolve(handle.release(unlimited)).then(() => {
+        released = true;
+      });
+      if (when === "during") {
+        lose();
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(released, false);
+      working.resolve();
+      await releasing;
+      assert.equal(await delivery, 0);
+    },
+  );
+}

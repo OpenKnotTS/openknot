@@ -106,17 +106,44 @@ test("a lost subscriber connection ends every subscription and refuses new ones 
   const delivery = managed.value;
   const messages = await delivery.subscribe("roles");
   const waiting = messages.next();
-  const left = native.left("roles");
   native.outages.emit("lost");
   await assert.rejects(waiting, SubscriptionLostError.is);
-  await left;
   await assert.rejects(delivery.subscribe("roles"), SubscriptionLostError.is);
+  // Nothing is asked of a connection that is lost.
+  assert.deepEqual(native.calls, ["SSUBSCRIBE roles"]);
 
+  // The client subscribes its channels again as it reconnects, so the one nobody listens to is left then.
+  const left = native.left("roles");
   native.outages.emit("restored");
+  await left;
   const restored = await delivery.subscribe("roles");
   await delivery.publish("roles", "after");
   assert.deepEqual(await restored.next(), { done: false, value: "after" });
   assert.deepEqual(native.calls.slice(0, 3), ["SSUBSCRIBE roles", "SUNSUBSCRIBE roles", "SSUBSCRIBE roles"]);
+});
+
+test("a stop after an outage succeeds, and one during an outage does not wait for the connection", async () => {
+  const after = redis();
+  const recovered = await redisTopic<string, string>({ ...after.clients, channel: (key) => key });
+  const messages = await recovered.value.subscribe("roles");
+  after.fault.unsubscribe = new Error("Socket closed unexpectedly");
+  after.outages.emit("lost");
+  await assert.rejects(messages.next(), SubscriptionLostError.is);
+  delete after.fault.unsubscribe;
+  after.outages.emit("restored");
+  await recovered.release(unlimited);
+  assert.equal(after.channels.has("roles"), false);
+
+  // An unsubscription sent just before the loss waits in the client for a connection.
+  const during = redis();
+  during.clients.subscriber.sUnsubscribe = () => new Promise(() => {});
+  const lost = await redisTopic<string, string>({ ...during.clients, channel: (key) => key });
+  const pending = await lost.value.subscribe("roles");
+  await pending.return!();
+  await new Promise((resolve) => setImmediate(resolve));
+  const releasing = lost.release(unlimited);
+  during.outages.emit("lost");
+  await releasing;
 });
 
 test("a refused channel subscription rejects subscribe and a later subscription subscribes again", async (t) => {

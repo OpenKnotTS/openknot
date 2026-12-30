@@ -9,7 +9,6 @@ import { test } from "node:test";
 const unlimited = { signal: new AbortController().signal };
 
 const encode = (message: { id: number }) => Buffer.from(JSON.stringify(message));
-const signal = new AbortController().signal;
 
 test("fresh injection clears stale propagation fields without mutating native headers and preserves caller-owned native headers", async () => {
   const connection = fakePublisherConnection();
@@ -36,7 +35,6 @@ test("fresh injection clears stale propagation fields without mutating native he
     routingKey: "changed",
     encode,
     properties: () => ({ headers }),
-    signal,
   });
   try {
     await managed.value.publish({ id: 1 }, { tracing });
@@ -68,7 +66,6 @@ test("publication awaits the native confirmation and preserves payload, routing,
       headers,
     }),
     topology: { exchanges: [{ exchange: "roles", type: "topic" }] },
-    signal,
   });
   const message = Object.freeze({ id: 7 });
   let settled = false;
@@ -100,40 +97,22 @@ test("publication awaits the native confirmation and preserves payload, routing,
   assert.equal(connection.publisher.closed, 1);
 });
 
-test("the topology is declared in its native order before the publisher exists; a refused or cancelled declaration fails initialization", async () => {
+test("the native publisher gets the topology to declare on each channel, with one confirmed attempt", async () => {
   const topology = {
     queues: [{ queue: "audit" }],
     exchanges: [{ exchange: "roles", type: "topic", arguments: { "alternate-exchange": "unrouted" } }],
     queueBindings: [{ queue: "audit", exchange: "roles", routingKey: "#" }],
     exchangeBindings: [{ source: "roles", destination: "mirror" }],
   };
-  const options = { exchange: "roles", routingKey: "changed", encode, topology };
   const connection = fakePublisherConnection();
-  const managed = await rabbitmqPublisher({ ...options, connection, signal });
-  assert.deepEqual(connection.declared, ["queue audit", "exchange roles", "bind roles → audit", "bind roles → mirror"]);
-  // The native publisher declares the same topology again on every channel it opens.
+  const managed = await rabbitmqPublisher({ connection, exchange: "roles", routingKey: "changed", encode, topology });
   assert.deepEqual(connection.options, { ...topology, confirm: true, maxAttempts: 1 });
   await managed.release(unlimited);
-
-  const refusing = fakePublisherConnection();
-  refusing.declaration = Promise.reject(new Error("PRECONDITION_FAILED"));
-  await assert.rejects(rabbitmqPublisher({ ...options, connection: refusing, signal }), /PRECONDITION_FAILED/);
-  assert.equal(refusing.options, undefined);
-
-  // An unreachable broker holds the declaration; cancelling the startup stops waiting for it.
-  const unreachable = fakePublisherConnection();
-  unreachable.declaration = new Promise(() => {});
-  const startup = new AbortController();
-  const initializing = rabbitmqPublisher({ ...options, connection: unreachable, signal: startup.signal });
-  startup.abort(new Error("startup cancelled"));
-  await assert.rejects(initializing, /startup cancelled/);
-  assert.deepEqual(unreachable.declared, ["queue audit"]);
-  assert.equal(unreachable.options, undefined);
 });
 
 test("confirm and codec failures propagate, pre-send cancellation sends nothing, and release waits for in-flight sends", async () => {
   const connection = fakePublisherConnection();
-  const managed = await rabbitmqPublisher({ connection, exchange: "", routingKey: "q", encode, signal });
+  const managed = await rabbitmqPublisher({ connection, exchange: "", routingKey: "q", encode });
   const cancelled = AbortSignal.abort(new Error("cancelled"));
   await assert.rejects(managed.value.publish({ id: 0 }, { signal: cancelled }), /cancelled/);
   assert.equal(connection.publisher.sent.length, 0);
@@ -157,7 +136,6 @@ test("confirm and codec failures propagate, pre-send cancellation sends nothing,
     encode: () => {
       throw new Error("codec");
     },
-    signal,
   });
   await assert.rejects(invalid.value.publish(undefined), /codec/);
   await invalid.release(unlimited);
@@ -165,7 +143,7 @@ test("confirm and codec failures propagate, pre-send cancellation sends nothing,
 
 test("in-flight publication still waits for a definitive confirm after cancellation", async () => {
   const connection = fakePublisherConnection();
-  const managed = await rabbitmqPublisher({ connection, exchange: "", routingKey: "q", encode, signal });
+  const managed = await rabbitmqPublisher({ connection, exchange: "", routingKey: "q", encode });
   const controller = new AbortController();
   let complete = false;
   const published = managed.value.publish({ id: 1 }, { signal: controller.signal }).then(() => {
@@ -187,7 +165,6 @@ test("nothing is written to a blocked connection until the broker unblocks it, a
     routingKey: "q",
     encode,
     confirmTimeoutMs: 30,
-    signal,
   });
   connection.emit("connection.blocked");
   await assert.rejects(managed.value.publish({ id: 1 }), /blocked publications for 30 ms; the message was not sent/);
@@ -215,7 +192,7 @@ test("nothing is written to a blocked connection until the broker unblocks it, a
 
 test("a confirm that never comes rejects the publication at the limit, and an invalid limit fails initialization", async () => {
   const connection = fakePublisherConnection();
-  const options = { connection, exchange: "", routingKey: "q", encode, signal };
+  const options = { connection, exchange: "", routingKey: "q", encode };
   const managed = await rabbitmqPublisher({ ...options, confirmTimeoutMs: 20 });
   await assert.rejects(managed.value.publish({ id: 1 }), /did not confirm the publication within 20 ms/);
   assert.equal(connection.publisher.sent.length, 1);
@@ -228,7 +205,7 @@ test("a confirm that never comes rejects the publication at the limit, and an in
 
 test("release leaves the native channel to its connection when nothing can answer its close", async () => {
   const connection = fakePublisherConnection();
-  const managed = await rabbitmqPublisher({ connection, exchange: "", routingKey: "q", encode, signal });
+  const managed = await rabbitmqPublisher({ connection, exchange: "", routingKey: "q", encode });
   connection.ready = false;
   await managed.release(unlimited);
   assert.equal(connection.publisher.closed, 0);

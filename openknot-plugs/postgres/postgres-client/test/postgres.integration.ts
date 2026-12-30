@@ -67,6 +67,22 @@ test("a pool the application already queried in create still closes every connec
   );
 });
 
+test("a pool whose first queries still run as create returns closes on stop", { skip, timeout: 5_000 }, async () => {
+  let pool: pg.Pool | undefined;
+  const queries: Promise<unknown>[] = [];
+  const postgres = postgresClient({
+    create: () => {
+      pool = new pg.Pool({ connectionString: url });
+      queries.push(pool.query("SELECT 1"), pool.query("SELECT 2"));
+      return pool;
+    },
+  });
+  const app = await runApplication(defineApplication({ modules: [providePlugs([postgres])] }), { stopOn: [] });
+  await Promise.all(queries);
+  await app.stop();
+  assert.equal(pool!.totalCount, 0);
+});
+
 test("a transaction whose connection the server ends fails alone, and the pool goes on", { skip }, async () => {
   const failures: UnattendedFailure[] = [];
   const receiver = unit({

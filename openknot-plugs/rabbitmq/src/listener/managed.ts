@@ -109,7 +109,8 @@ export function bindRabbitListener(
             exchanges: [...declarations.exchanges],
             queueBindings: (declarations.queueBindings ?? []).filter((binding) => binding.queue === queue.queue),
             exchangeBindings: [...(declarations.exchangeBindings ?? [])],
-            qos: { prefetchCount: 8, ...consumerOptions.qos },
+            // Fewer deliveries than the listener's concurrency would leave some of it idle.
+            qos: { prefetchCount: Math.max(8, consumerOptions.concurrency ?? 0), ...consumerOptions.qos },
           },
           async decode({ body }) {
             const value: unknown = Buffer.isBuffer(body) ? JSON.parse(body.toString("utf8")) : body;

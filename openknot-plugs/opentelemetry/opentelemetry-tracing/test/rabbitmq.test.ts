@@ -23,20 +23,11 @@ import { promisify } from "node:util";
 /** A release outside an application, which no shutdown limit bounds. */
 const unlimited = { signal: new AbortController().signal };
 
-// These publishers declare no topology, so nothing calls the connection's declarations.
-const undeclared = async (): Promise<never> => {
-  throw new Error("No topology is declared");
-};
-const declarations = {
-  queueDeclare: undeclared,
-  exchangeDeclare: undeclared,
-  queueBind: undeclared,
-  exchangeBind: undeclared,
+const connected = {
   ready: true,
   on: () => undefined,
   off: () => undefined,
 };
-const signal = new AbortController().signal;
 
 test("container tracing automatically instruments AMQP across separate SDKs and real child processes", async () => {
   const producer = telemetry();
@@ -49,14 +40,13 @@ test("container tracing automatically instruments AMQP across separate SDKs and 
     },
     async close() {},
   });
-  const connection: RabbitPublisherConnection = { ...declarations, createPublisher: () => native };
+  const connection: RabbitPublisherConnection = { ...connected, createPublisher: () => native };
   const managed = await rabbitmqPublisher<number>({
     connection,
     exchange: "roles",
     routingKey: "created",
     encode: (value) => Buffer.from(String(value)),
     properties: () => ({ correlationId: "native-conversation", headers: { custom: "native" } }),
-    signal,
   });
   const output = publisher<number>();
   const work = command({
@@ -188,7 +178,7 @@ test("one native publisher serves traced and untraced containers without sharing
     second = telemetry();
   const sent = new Map<number, RabbitEnvelope>();
   const connection: RabbitPublisherConnection = {
-    ...declarations,
+    ...connected,
     createPublisher: () =>
       Object.assign(new EventEmitter(), {
         async send(envelope: RabbitEnvelope | string, body: unknown) {
@@ -203,7 +193,6 @@ test("one native publisher serves traced and untraced containers without sharing
     exchange: "roles",
     routingKey: "created",
     encode: (value: number) => Buffer.from(String(value)),
-    signal,
   });
   const output = publisher<number>();
   const work = command<number>()({

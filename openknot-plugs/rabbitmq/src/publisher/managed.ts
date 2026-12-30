@@ -50,7 +50,7 @@ export function bindRabbitPublisher<Message, C extends RabbitResource, D extends
 ): RabbitPublisherBinding<Message, C, D> {
   const sending = resource({
     requirements: { topology },
-    initialize({ topology }, { signal }) {
+    initialize({ topology }) {
       const { connection, declarations, dependencies } = topology;
       const config = configure(dependencies);
       const route = selectRabbitRoute(declarations, config);
@@ -81,7 +81,6 @@ export function bindRabbitPublisher<Message, C extends RabbitResource, D extends
         ...(config?.confirmTimeoutMs === undefined ? {} : { confirmTimeoutMs: config.confirmTimeoutMs }),
         ...(config?.publisher === undefined ? {} : { publisher: config.publisher }),
         ...(config?.configure === undefined ? {} : { configure: config.configure }),
-        signal,
       });
     },
   });

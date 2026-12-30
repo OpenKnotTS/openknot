@@ -104,3 +104,21 @@ test("by default a connection failure is written through the logger and reported
     }),
   );
 });
+
+test("a startup that times out tells why the connection failed", async () => {
+  const closed = createServer();
+  await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+  const { port } = closed.address() as { readonly port: number };
+  await new Promise<void>((resolve) => closed.close(() => resolve()));
+  const { rabbitConnection } = rabbitTopology({ exchanges: [], queues: [{ queue: "events" }], routes: [] });
+  await assert.rejects(
+    runApplication(defineApplication({ modules: [providePlugs([rabbitConnection.publishing])] }), {
+      env: { RABBITMQ_URL: `amqp://127.0.0.1:${port}`, RABBITMQ_STARTUP_TIMEOUT_MS: "100", LOG_LEVEL: "fatal" },
+      stopOn: [],
+    }),
+    (error) =>
+      error instanceof Error &&
+      /startup timed out/.test(error.message) &&
+      (error.cause as { readonly code?: string }).code === "ECONNREFUSED",
+  );
+});

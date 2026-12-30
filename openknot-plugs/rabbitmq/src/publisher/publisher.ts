@@ -19,7 +19,7 @@ export interface RabbitPublisherOptions<Message> {
   readonly routingKey: string | ((message: Message) => string);
   readonly encode: (message: Message) => Buffer;
   readonly properties?: (message: Message, options: PublishOptions) => RabbitProperties;
-  /** Declared while the resource initializes; the native publisher declares it again on each new channel. */
+  /** What the connection already declared; the native publisher declares it again on each channel it opens. */
   readonly topology?: RabbitTopology & { queues?: RabbitQueue[] };
   /** Native send attempts. Defaults to one; retries can duplicate a publication. */
   readonly maxAttempts?: number;
@@ -28,46 +28,13 @@ export interface RabbitPublisherOptions<Message> {
   readonly mandatory?: boolean;
   /** How long a publication waits for the broker to accept and confirm it. 20 seconds by default. */
   readonly confirmTimeoutMs?: number;
-  /** The initializer's signal: aborting stops waiting for the topology, for instance while the broker is down. */
-  readonly signal: AbortSignal;
-}
-
-/** Settles with the native work, or rejects once the signal aborts; the work itself cannot be cancelled. */
-async function until<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  const aborted = Promise.withResolvers<never>();
-  const abort = () => aborted.reject(signal.reason);
-  signal.addEventListener("abort", abort, { once: true });
-  return Promise.race([work, aborted.promise]).finally(() => signal.removeEventListener("abort", abort));
-}
-
-/**
- * Declares the topology on the connection, in the order the native publisher repeats it, so a conflicting
- * declaration fails startup instead of the first publication. Routing is a property of this topology:
- * messages no binding accepts reach the exchange's `alternate-exchange` when one is declared.
- */
-async function declareTopology(
-  connection: RabbitPublisherConnection,
-  topology: RabbitTopology & { queues?: RabbitQueue[] },
-  signal: AbortSignal,
-): Promise<void> {
-  const declarations = [
-    ...(topology.queues ?? []).map((queue) => () => connection.queueDeclare(queue)),
-    ...(topology.exchanges ?? []).map((exchange) => () => connection.exchangeDeclare(exchange)),
-    ...(topology.queueBindings ?? []).map((binding) => () => connection.queueBind(binding)),
-    ...(topology.exchangeBindings ?? []).map((binding) => () => connection.exchangeBind(binding)),
-  ];
-
-  for (const declare of declarations) {
-    signal.throwIfAborted();
-    await until<unknown>(declare(), signal);
-  }
 }
 
 /** A Wire resource initializer: closes its native publisher, never the supplied connection. */
 export function rabbitmqPublisher<Message>(
   options: RabbitPublisherOptions<Message>,
 ): Promise<ResourceHandle<RabbitPublisher<Message>>> {
-  const { connection, exchange, routingKey, encode, properties, topology, signal } = options;
+  const { connection, exchange, routingKey, encode, properties, topology } = options;
   const maxAttempts = options.publisher?.maxAttempts ?? options.maxAttempts ?? 1;
 
   if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1) {
@@ -118,12 +85,6 @@ export function rabbitmqPublisher<Message>(
   }
 
   async function open(): Promise<ResourceHandle<RabbitPublisher<Message>>> {
-    signal.throwIfAborted();
-
-    if (topology !== undefined) {
-      await declareTopology(connection, topology, signal);
-    }
-
     const publisher = connection.createPublisher({ ...topology, ...options.publisher, confirm: true, maxAttempts });
     const returned = new Map<string, ReturnedMessage>();
 

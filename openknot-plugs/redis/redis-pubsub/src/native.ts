@@ -37,7 +37,7 @@ export interface RedisPubSub<Key, Message> {
   subscribe(key: Key, options?: DeliveryOptions): Promise<AsyncIterableIterator<Message, void>>;
 }
 
-function until<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+async function until<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted();
   const aborted = Promise.withResolvers<never>();
   const abort = () => aborted.reject(signal.reason);
@@ -64,7 +64,8 @@ export async function redisPubSub<Key, Message>(
   // Channels with a local subscriber, and the last Redis call per channel: a channel's calls run one after another.
   const joined = new Set<string>();
   const pending = new Map<string, Promise<void>>();
-  const failures: unknown[] = [];
+  /** Channels with no local subscriber that the client may still be subscribed to, and what kept it from leaving. */
+  const abandoned = new Map<string, unknown>();
   let outage = new AbortController();
   let released = false;
 
@@ -75,7 +76,10 @@ export async function redisPubSub<Key, Message>(
     } catch {
       return;
     }
-    events.emit(name, message);
+    // An emitter throws an `error` event that nobody listens to.
+    if (events.listenerCount(name) > 0) {
+      events.emit(name, message);
+    }
   }
 
   function enqueue(name: string, call: () => Promise<void>): Promise<void> {
@@ -108,11 +112,21 @@ export async function redisPubSub<Key, Message>(
     if (typeof name !== "string" || events.listenerCount(name) > 0 || !joined.delete(name)) {
       return;
     }
+    unsubscribe(name);
+  }
+
+  function unsubscribe(name: string): void {
+    // The client would queue the call, or reject it, and subscribe the channel again as it reconnects: it is left then.
+    if (outage.signal.aborted) {
+      abandoned.set(name, outage.signal.reason);
+      return;
+    }
     // A failed unsubscription keeps the channel's messages arriving with no listener; release reports it.
     enqueue(name, () =>
-      subscriber.sUnsubscribe(name, relay).catch((error: unknown) => {
-        failures.push(error);
-      }),
+      subscriber.sUnsubscribe(name, relay).then(
+        () => void abandoned.delete(name),
+        (error: unknown) => void abandoned.set(name, error),
+      ),
     );
   }
 
@@ -130,6 +144,9 @@ export async function redisPubSub<Key, Message>(
     },
     restored() {
       outage = new AbortController();
+      for (const name of abandoned.keys()) {
+        unsubscribe(name);
+      }
     },
   });
 
@@ -169,16 +186,23 @@ export async function redisPubSub<Key, Message>(
     }),
     async release(options): Promise<void> {
       released = true;
-      unwatch();
       const errors: unknown[] = [];
       try {
         await local.release(options);
       } catch (error) {
         errors.push(error);
       }
-      await Promise.allSettled(pending.values());
+      // A lost connection answers nothing, and its subscriptions ended with it.
+      const { signal: lost } = outage;
+      const connected = await until(Promise.allSettled(pending.values()), lost).then(
+        () => true,
+        () => false,
+      );
+      unwatch();
       events.off("removeListener", leave);
-      errors.push(...failures);
+      if (connected) {
+        errors.push(...abandoned.values());
+      }
       if (errors.length > 0) {
         throw new AggregateError(errors, "Redis pub/sub release failed");
       }

@@ -14,6 +14,7 @@ import type {
   ResolvedReferences,
 } from "@openknot-ts/wire";
 import { connectionWatch, resource } from "@openknot-ts/wire";
+import { addAbortListener } from "node:events";
 import type { RedisClient, RedisClientType } from "redis";
 
 /** Raw command replies are untrusted until the adapter decodes them. */
@@ -44,10 +45,13 @@ export type RedisManagedClient = Pick<RedisClientType, "close" | "destroy" | "is
 export function redisConnectionOf(client: Pick<RedisManagedClient, "on" | "off">): ConnectionWatch {
   return connectionWatch(({ lost, restored }) => {
     client.on("reconnecting", lost);
+    // A client whose reconnection strategy gives up emits neither of the other two.
+    client.on("terminated", lost);
     client.on("end", lost);
     client.on("ready", restored);
     return () => {
       client.off("reconnecting", lost);
+      client.off("terminated", lost);
       client.off("end", lost);
       client.off("ready", restored);
     };
@@ -230,7 +234,13 @@ export function redisClient<const R extends Requirements = {}, C extends RedisCo
       });
       return {
         value: Object.assign(clients, { connection }),
-        async release() {
+        async release({ signal }) {
+          // Past the application's limit a server that no longer answers is not waited for.
+          addAbortListener(signal, () => {
+            for (const client of native) {
+              client.destroy();
+            }
+          });
           // A failure while closing ends the release with it, which reports it instead.
           ignore();
           const results = await Promise.allSettled(native.map(closed));

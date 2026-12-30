@@ -8,7 +8,12 @@ export async function brokerProxy(t: TestContext, url: string) {
   const port = Number(target.port || 5672);
   const hostname = target.hostname;
   const sockets = new Set<Socket>();
+  let down = false;
   const server = createServer((client) => {
+    if (down) {
+      client.destroy();
+      return;
+    }
     const upstream = connect(port, hostname);
     sockets.add(client);
     sockets.add(upstream);
@@ -40,6 +45,11 @@ export async function brokerProxy(t: TestContext, url: string) {
   target.port = String(address.port);
   return {
     url: target.href,
+    /** Ends the open connections and every later one at once. */
+    outage() {
+      down = true;
+      this.disconnect();
+    },
     disconnect() {
       for (const socket of sockets) {
         socket.destroy();

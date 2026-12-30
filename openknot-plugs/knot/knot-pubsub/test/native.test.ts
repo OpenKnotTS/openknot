@@ -315,3 +315,12 @@ test("a subscriber that never reads is detached once full and keeps no messages 
     await managed.release(unlimited);
   }
 });
+
+test("a route named error publishes to nobody like any other", async (t) => {
+  const managed = await inMemoryTopic<string, string>({ events: new EventEmitter(), event: (key) => key });
+  t.after(() => managed.release(unlimited));
+  assert.doesNotThrow(() => managed.value.publish("error", "nobody listens"));
+  const messages = managed.value.subscribe("error");
+  managed.value.publish("error", "delivered");
+  assert.deepEqual(await messages.next(), { done: false, value: "delivered" });
+});

@@ -60,7 +60,11 @@ export function inMemoryPubSub<Key, Message>(
         publish(key: Key, message: Message, execution: DeliveryOptions = {}): void {
           available();
           execution.signal?.throwIfAborted();
-          events.emit(event(key), message);
+          const name = event(key);
+          // An emitter throws an `error` event that nobody listens to.
+          if (events.listenerCount(name) > 0) {
+            events.emit(name, message);
+          }
         },
         subscribe(key: Key, execution: DeliveryOptions = {}): AsyncIterableIterator<Message, void> {
           available();

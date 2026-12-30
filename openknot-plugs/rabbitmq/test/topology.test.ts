@@ -7,17 +7,22 @@ import { config, defineApplication, providePlugs, resource, runApplication } fro
 import type { Plug } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import type { Connection } from "rabbitmq-client";
 import { z } from "zod";
 
 /** Stands for the broker: records what is declared on it. */
-function recordingConnection() {
+function recordingConnection(refuse?: Error) {
   const declared: unknown[] = [];
   const state = { acquired: 0 };
   const channel = {
     exchangeDeclare: async (options: unknown) => declared.push(options),
-    queueDeclare: async (options: unknown) => declared.push(options),
+    queueDeclare: async (options: unknown) => {
+      if (refuse !== undefined) {
+        throw refuse;
+      }
+      declared.push(options);
+    },
     exchangeBind: async (options: unknown) => declared.push(options),
     queueBind: async (options: unknown) => declared.push(options),
     close: async () => undefined,
@@ -229,6 +234,21 @@ test("an exclusive queue is declared only where it is consumed, and each role op
   assert.equal(consuming.declared.length, 5);
 });
 
+test("a declaration the broker refuses fails startup before the publisher exists", async () => {
+  const { connection, native } = recordingConnection(new Error("PRECONDITION_FAILED"));
+  const createPublisher = mock.fn();
+  Object.assign(native, { createPublisher });
+  const events = publisher<number>();
+  const { rabbitPublisher } = rabbitTopology({
+    connection,
+    exchanges: [],
+    queues: [{ queue: "roles" }],
+    routes: [{ exchange: "", routingKey: "roles" }],
+  });
+  await assert.rejects(start(rabbitPublisher(events), {}), /PRECONDITION_FAILED/);
+  assert.equal(createPublisher.mock.callCount(), 0);
+});
+
 test("the health check follows the connections in use and opens none", async () => {
   const consuming = recordingConnection();
   const publishing = recordingConnection();
@@ -251,4 +271,39 @@ test("the health check follows the connections in use and opens none", async () 
   publishing.native.ready = true;
   assert.equal(await checked(), "up");
   await app.stop();
+});
+
+test("the default prefetch fills the listener's concurrency", async () => {
+  for (const { config, expected } of [
+    { config: {}, expected: 8 },
+    { config: { concurrency: 2 }, expected: 8 },
+    { config: { concurrency: 20 }, expected: 20 },
+    { config: { concurrency: 20, qos: { prefetchCount: 5 } }, expected: 5 },
+  ]) {
+    const { connection, native } = recordingConnection();
+    const prefetched: unknown[] = [];
+    Object.assign(native, {
+      createConsumer: ({ qos }: { readonly qos: { readonly prefetchCount: number } }) => {
+        prefetched.push(qos.prefetchCount);
+        const consumer = new EventEmitter();
+        return Object.assign(consumer, {
+          start: () => queueMicrotask(() => consumer.emit("ready")),
+          close: async () => undefined,
+        });
+      },
+    });
+    const received = listener({ run: () => success() });
+    const { rabbitListener } = rabbitTopology({ connection, exchanges: [], queues: [{ queue: "roles" }], routes: [] });
+    const app = await runApplication(
+      defineApplication({
+        modules: [
+          provideFlow([received]),
+          providePlugs([rabbitListener({ queue: "roles", deadLetter: false, ...config }, received)]),
+        ],
+      }),
+      { env: {}, stopOn: [] },
+    );
+    await app.stop();
+    assert.deepEqual(prefetched, [expected]);
+  }
 });

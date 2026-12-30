@@ -9,7 +9,6 @@ import { Connection } from "rabbitmq-client";
 const unlimited = { signal: new AbortController().signal };
 
 const encode = (input: number) => Buffer.from(String(input));
-const signal = new AbortController().signal;
 const decode = ({ body }: { body: unknown }) => {
   const number = Number((body as Buffer).toString());
   if (!Number.isFinite(number)) {
@@ -58,7 +57,7 @@ async function broker(t: TestContext) {
 }
 
 test(
-  "real broker: initialization declares the topology, an alternate exchange keeps unroutable messages, and missing exchanges and nacks reject",
+  "real broker: a publisher declares its topology on its channel, an alternate exchange keeps unroutable messages, and missing exchanges and nacks reject",
   {
     timeout: 15_000,
   },
@@ -83,34 +82,17 @@ test(
         ],
         queueBindings: [{ queue: kept, exchange: unrouted }],
       },
-      signal,
     });
     cleanup(() => managed.release(unlimited));
-    // The exchange exists before anything is published.
-    await channel.exchangeDeclare({ exchange: routed, passive: true });
     // No binding accepts the routing key: the broker routes the message to the alternate exchange.
     await managed.value.publish(1);
     const retained = await connection.basicGet({ queue: kept, noAck: true });
     assert.equal(retained === undefined ? undefined : decode(retained), 1);
-    // A declaration the broker refuses fails initialization, before a native publisher exists.
-    await assert.rejects(
-      rabbitmqPublisher({
-        connection,
-        exchange: "",
-        routingKey: queue,
-        encode,
-        topology: { queues: [{ queue }] },
-        signal,
-      }),
-      /PRECONDITION_FAILED/,
-    );
-
     const missing = await rabbitmqPublisher({
       connection,
       exchange: `${queue}.absent`,
       routingKey: "any",
       encode,
-      signal,
     });
     cleanup(() => missing.release(unlimited));
     await assert.rejects(missing.value.publish(1), /NOT_FOUND/);
@@ -126,7 +108,7 @@ test(
       arguments: { "x-max-length": 1, "x-overflow": "reject-publish" },
     });
     cleanup(() => connection.queueDelete({ queue: fullQueue }));
-    const bounded = await rabbitmqPublisher({ connection, exchange: "", routingKey: fullQueue, encode, signal });
+    const bounded = await rabbitmqPublisher({ connection, exchange: "", routingKey: fullQueue, encode });
     cleanup(() => bounded.release(unlimited));
     await bounded.value.publish(1);
     await assert.rejects(

@@ -13,6 +13,7 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { Connection } from "rabbitmq-client";
 import type { Consumer } from "rabbitmq-client";
 
@@ -361,3 +362,20 @@ test(
     assert.equal(runs, 2);
   },
 );
+
+test("an application stops at once while its broker is out of reach", { timeout: 15_000 }, async (t) => {
+  const { connection, queue, cleanup, env } = await observer(t);
+  const proxy = await brokerProxy(t, env.RABBITMQ_URL);
+  const { app } = await publishingApplication(
+    queue,
+    { ...env, RABBITMQ_URL: proxy.url, LOG_LEVEL: "fatal" },
+    async () => success(),
+  );
+  cleanup(() => connection.queueDelete({ queue }));
+  proxy.outage();
+  // The native consumer asks for a channel on a new connection within 2 seconds, and waits for it from then on.
+  await setTimeout(2_500);
+  const began = performance.now();
+  await app.stop();
+  assert.ok(performance.now() - began < 2_000, `stop() took ${Math.round(performance.now() - began)} ms`);
+});

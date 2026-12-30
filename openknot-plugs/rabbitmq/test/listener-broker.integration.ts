@@ -18,7 +18,6 @@ import type { Consumer } from "rabbitmq-client";
 const unlimited = { signal: new AbortController().signal };
 
 const encode = (input: number) => Buffer.from(String(input));
-const signal = new AbortController().signal;
 const decode = ({ body }: { body: unknown }) => {
   const number = Number((body as Buffer).toString());
   if (!Number.isFinite(number)) {
@@ -111,10 +110,9 @@ test(
     const sendInput = expose<number>()({ requirements: { send }, run: (input, ctx) => ctx.send(input) });
     const sending = resource({
       requirements: { supplied },
-      initialize: ({ supplied }, { signal }) =>
+      initialize: ({ supplied }) =>
         rabbitmqPublisher({
           connection: supplied,
-          signal,
           exchange: "",
           routingKey: queue,
           encode,
@@ -248,7 +246,7 @@ test(
       },
     );
     cleanup(() => handle.release(unlimited));
-    const sender = await rabbitmqPublisher({ connection, exchange: "", routingKey: work, encode, signal });
+    const sender = await rabbitmqPublisher({ connection, exchange: "", routingKey: work, encode });
     cleanup(() => sender.release(unlimited));
     await sender.value.publish(NaN);
     await sender.value.publish(1);
@@ -301,7 +299,7 @@ test(
       release.resolve();
       await handle.release(unlimited);
     });
-    const sending = await rabbitmqPublisher({ connection, exchange: "", routingKey: queue, encode, signal });
+    const sending = await rabbitmqPublisher({ connection, exchange: "", routingKey: queue, encode });
     cleanup(() => sending.release(unlimited));
     await sending.value.publish(1);
     await admitted.promise;
@@ -397,7 +395,7 @@ test(
     await channel.queueDelete({ queue });
     await cancelled;
     await ready;
-    const sending = await rabbitmqPublisher({ connection, exchange: "", routingKey: queue, encode, signal });
+    const sending = await rabbitmqPublisher({ connection, exchange: "", routingKey: queue, encode });
     cleanup(() => sending.release(unlimited));
     await sending.value.publish(1);
     await observed.promise;
@@ -416,7 +414,7 @@ test(
     const quorum = `${queue}.quorum`;
     await channel.queueDeclare({ queue: quorum, durable: true, arguments: { "x-queue-type": "quorum" } });
     cleanup(() => connection.queueDelete({ queue: quorum }));
-    const sending = await rabbitmqPublisher({ connection, exchange: "", routingKey: quorum, encode, signal });
+    const sending = await rabbitmqPublisher({ connection, exchange: "", routingKey: quorum, encode });
     cleanup(() => sending.release(unlimited));
     await sending.value.publish(1);
     const first = await channel.basicGet({ queue: quorum, noAck: false });

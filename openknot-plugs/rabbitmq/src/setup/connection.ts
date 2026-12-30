@@ -85,13 +85,22 @@ function rabbitConnection<R extends Requirements, C extends Connection>(
       }
       const connection = options.create(dependencies, acquisition);
       connection.on("error", report);
+      let failure: unknown;
+      const onFailure = (error: unknown) => {
+        failure = error;
+      };
+      connection.on("error", onFailure);
 
       const connected = Promise.withResolvers<void>();
       const onConnection = () => connected.resolve();
 
       connection.on("connection", onConnection);
 
-      const timer = setTimeout(() => connected.reject(new Error("RabbitMQ connection startup timed out")), timeoutMs);
+      // The client goes on trying, as while the broker still starts, so only the limit says that its failure is final.
+      const timer = setTimeout(
+        () => connected.reject(new Error("RabbitMQ connection startup timed out", { cause: failure })),
+        timeoutMs,
+      );
 
       const cancelled = Promise.withResolvers<never>();
 
@@ -136,6 +145,7 @@ function rabbitConnection<R extends Requirements, C extends Connection>(
       } finally {
         clearTimeout(timer);
         connection.off("connection", onConnection);
+        connection.off("error", onFailure);
         signal.removeEventListener("abort", abort);
       }
     },

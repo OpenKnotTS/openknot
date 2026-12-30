@@ -83,7 +83,7 @@ With `declare`, the `config` of each binding is a function of the same requireme
 | Variable | Default |
 | --- | --- |
 | `RABBITMQ_URL` | Required `amqp://` or `amqps://` URL |
-| `RABBITMQ_STARTUP_TIMEOUT_MS` | `10000` |
+| `RABBITMQ_STARTUP_TIMEOUT_MS` | `10000`; past it startup fails, with the connection's last error as `cause` |
 | `RABBITMQ_HEARTBEAT_SECONDS` | `60`; `0` disables heartbeats |
 | `RABBITMQ_ACQUIRE_TIMEOUT_MS` | `20000` |
 
@@ -116,7 +116,7 @@ const bindings = rabbitTopology({ connection, exchanges, queues, routes });
 - Publications are JSON, persistent, confirmed and mandatory: an unroutable message or a negative confirm rejects the call. One send attempt by default.
 - A publication waits at most `confirmTimeoutMs`, 20 seconds by default. While the broker blocks the connection nothing is written, so a publication that reaches the limit there was not sent; one that was written without a confirm may still be delivered.
 - Unreturnable failures (connection errors, topology recovery, and deliveries that fail to decode before reaching Flow, with the queue and message id; a connection error names its connection in `openknot.rabbitmq.connection`) go to `rabbitErrors`, which hands each to [`unattendedFailures`](../../openknot-capabilities/error-reporting/README.md#failures-no-caller-receives): logged as `openknot.rabbitmq failed` and reported when a reporter is bound. Rebind `rabbitErrors` with `unit({ provides: rabbitErrors, factory })` to handle them elsewhere. A listener's own failures are logged and reported once by Flow.
-- Shutdown stops intake, drains admitted deliveries, closes publishers after outstanding confirms, then the connections. A blocked connection is closed at once, since the broker answers nothing on it, and one that stops answering when the application's `stopTimeoutMs` passes.
+- Shutdown stops intake, drains admitted deliveries, closes publishers after outstanding confirms, then the connections. While the broker is out of reach it waits for the admitted deliveries only. A blocked connection is closed at once, since the broker answers nothing on it, and one that stops answering when the application's `stopTimeoutMs` passes.
 - With tracing, publications create producer spans and propagate only the configured fields; the actor never enters headers.
 - In rabbitmq-client 5.0.5 the declared `onReturn` publisher option is unused; listen with `configure: (publisher) => publisher.on("basic.return", handler)`.
 
@@ -129,7 +129,7 @@ const bindings = rabbitTopology({ connection, exchanges, queues, routes });
 | The execution fails after its commit | Acknowledged, so committed work does not repeat. |
 | The application stops, or loses the channel, before the next retry | Returned to the queue. |
 
-- `retryDelaysMs` replaces the waits, one for each retry; `[]` retries nothing. A delivery that waits holds its place in the `prefetchCount` (8 by default) and in `concurrency`, so messages behind it may be processed first, or wait when every place is taken.
+- `retryDelaysMs` replaces the waits, one for each retry; `[]` retries nothing. A delivery that waits holds its place in the `prefetchCount` (by default 8, or the listener's `concurrency` when that is higher) and in `concurrency`, so messages behind it may be processed first, or wait when every place is taken.
 - The queue of a listener declares `x-dead-letter-exchange`; without it the binding is refused, since a rejected message would be lost. `deadLetter: false` accepts such a queue: one whose messages may be lost, a dead-letter queue itself, or one that a broker policy dead-letters.
 - RabbitMQ refuses to declare an existing queue with other arguments. To dead-letter one that exists, set `dead-letter-exchange` by policy with `deadLetter: false`, or delete the queue first.
 

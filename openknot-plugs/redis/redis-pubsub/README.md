@@ -61,7 +61,8 @@ const logBinding = plug({ port: logBroadcast, requirements: { logDelivery }, bin
 The subscriber connection's outage is the delivery's:
 
 - On `lost`, every active subscription ends with `SubscriptionLostError`, since messages published meanwhile are missed, and new subscriptions are refused with it.
-- On `restored`, subscriptions open again.
+- On `restored`, subscriptions open again, and the channels whose subscriptions ended meanwhile are left.
+- Stopping during an outage does not wait for the connection.
 - The resource's health check reports down while the subscriber client is not ready, so a load balancer that probes it moves new connections to other instances.
 
 Publishing follows the commands client: during its outage, node-redis queues or rejects the command as configured.

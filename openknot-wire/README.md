@@ -214,7 +214,7 @@ const application = defineApplication({
 ### Startup
 
 1. Validate the graph and the configuration.
-2. Acquire reachable resources in parallel, each after those it depends on (`resourceOrder` first, one by one). The first failure aborts the others through their signal and releases what was acquired.
+2. Acquire reachable resources in parallel, each after those it depends on (`resourceOrder` first, one by one). What the lifecycle observers need comes before the rest. The first failure aborts the others through their signal and releases what was acquired.
 3. Build reachable singletons.
 4. Open the intake: sources (such as Flow's listeners) then hosts (such as an HTTP server reaching Flow exposures), each in module order.
 5. Run startup tasks in order, then become `ready`.
@@ -289,6 +289,7 @@ Startup validation stays the complete check: same-signature contracts are one st
 ## Application status and connections
 
 - `applicationStatus` resolves to `() => ApplicationStatus`: `starting`, `ready`, `stopping` (synchronously inside `stop()`), `stopped`. Each application has its own; [`@openknot-ts/health`](../openknot-capabilities/health/README.md) builds on it.
+- `lifecycleObservers` collects `(event: LifecycleEvent) => void` units the modules list. They receive `starting`, `ready` or `failed`, `stopping` with the signal's reason, and `stopped`, with durations and the shutdown's errors. What they need opens before the other resources and closes after them. [`lifecycleLogs`](../openknot-capabilities/logging/README.md#lifecycle-logs) writes them to the application's log.
 - `ConnectionWatch` reports a native connection's outages: `watch({ lost, restored })` returns an unsubscribe. Plugs build one with `connectionWatch(attach)`, which attaches to the client with the first watcher, detaches with the last and reports each outage once. Examples: `@openknot-ts/redis-client`'s `connection.commands` and `connection.subscriber`, and `@openknot-ts/rabbitmq`'s `rabbitConnection`; the cache, replication and outbox accept one.
 
 ## Introspection

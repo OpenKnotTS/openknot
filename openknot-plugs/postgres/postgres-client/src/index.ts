@@ -1,5 +1,7 @@
 import type { HealthCheckDefinition } from "@openknot-ts/health";
 import { healthCheck } from "@openknot-ts/health";
+import type { Logger } from "@openknot-ts/logging";
+import { logger } from "@openknot-ts/logging/wire";
 import type {
   CancellationOptions,
   ManagedResource,
@@ -65,7 +67,8 @@ export function postgresClient<const R extends Requirements = {}, P extends Pool
 ) {
   return resource({
     ...options,
-    async initialize(dependencies: ResolvedReferences<R>, acquisition) {
+    requirements: { ...options.requirements, __logger: logger } as R & { readonly __logger: typeof logger },
+    async initialize(dependencies, acquisition) {
       const pool = await options.create(dependencies, acquisition);
       const close = closing(pool);
       let ending: Promise<void> | undefined;
@@ -84,6 +87,7 @@ export function postgresClient<const R extends Requirements = {}, P extends Pool
         throw error;
       }
 
+      (dependencies.__logger as Logger).info("Connected to PostgreSQL");
       return { value: pool, release: end };
     },
   });

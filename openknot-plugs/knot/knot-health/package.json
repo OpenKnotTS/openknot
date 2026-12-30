@@ -43,6 +43,7 @@
     "@openknot-ts/fastify-server": "workspace:^",
     "@openknot-ts/health": "workspace:^",
     "@openknot-ts/knot-http-node": "workspace:^",
+    "@openknot-ts/logging": "workspace:^",
     "@openknot-ts/wire": "workspace:^",
     "fastify": ">=5 <6"
   },
@@ -64,6 +65,7 @@
     "@openknot-ts/fastify-server": "workspace:*",
     "@openknot-ts/health": "workspace:*",
     "@openknot-ts/knot-http-node": "workspace:*",
+    "@openknot-ts/logging": "workspace:*",
     "@openknot-ts/wire": "workspace:*",
     "@types/node": "catalog:",
     "fastify": "catalog:",

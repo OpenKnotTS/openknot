@@ -29,6 +29,4 @@ const hello = unit({
 const application = defineApplication({ modules: [providePlugs([hello, server])] });
 const app = await runApplication(application);
 
-console.log(`Fastify listening at ${app.resolve(server).url}`);
-
 await app.stopped;

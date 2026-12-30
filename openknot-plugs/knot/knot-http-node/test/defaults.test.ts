@@ -1,4 +1,6 @@
 import { http, httpHandler, httpServer } from "../src/index.ts";
+import type { LogRecord } from "@openknot-ts/logging";
+import { logging } from "@openknot-ts/logging/wire";
 import { defineApplication, providePlugs, resource, runApplication, unit } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -40,4 +42,23 @@ test("a plain native handler binds to the default host without any protocol pack
     await app.stop();
   }
   assert.equal(server.listening, false);
+});
+
+test("the host logs the address it listens at", async () => {
+  const implementation = unit({ provides: httpHandler, factory: () => (_request, response) => void response.end() });
+  const records: LogRecord[] = [];
+  const recorded = unit({
+    provides: logging,
+    factory: () => ({ write: (record: LogRecord) => void records.push(record) }),
+  });
+  const app = await runApplication(defineApplication({ modules: [http, implementation, recorded] }), {
+    env: { PORT: "0" },
+  });
+  try {
+    assert.deepEqual(records, [
+      { level: "info", message: `HTTP server listening on ${app.resolve(httpServer).url}`, attributes: {} },
+    ]);
+  } finally {
+    await app.stop();
+  }
 });

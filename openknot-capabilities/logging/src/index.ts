@@ -99,25 +99,60 @@ export function createLogger(logging: Logging, options: LoggerOptions = {}): Log
   return create(Object.freeze({ ...options.attributes }));
 }
 
-/** `console.trace` would print a stack, and the console has no fatal method. */
-const consoleMethods = Object.freeze({
-  trace: "debug",
-  debug: "debug",
-  info: "info",
-  warn: "warn",
-  error: "error",
-  fatal: "error",
-} as const satisfies Record<LogLevel, keyof Console>);
+/** `console.trace` would print a stack, and the console has no fatal method. Colors are the terminal's SGR codes. */
+const consoleLevels = Object.freeze({
+  trace: { method: "debug", stream: "stdout", color: "90" },
+  debug: { method: "debug", stream: "stdout", color: "36" },
+  info: { method: "info", stream: "stdout", color: "32" },
+  warn: { method: "warn", stream: "stderr", color: "33" },
+  error: { method: "error", stream: "stderr", color: "31" },
+  fatal: { method: "error", stream: "stderr", color: "1;31" },
+} as const satisfies Record<LogLevel, { method: keyof Console; stream: "stdout" | "stderr"; color: string }>);
 
-/** The default implementation: one line per record on the console, warnings and above on stderr. */
+const dim = "2";
+
+function isStructured(value: unknown): boolean {
+  return (typeof value === "object" && value !== null) || typeof value === "function";
+}
+
+/** A plain value as it is, quoted when it would not read as one word. */
+function inline(value: unknown): string {
+  const text = String(value);
+  return typeof value === "string" && !/^[^\s"=]+$/.test(text) ? JSON.stringify(text) : text;
+}
+
+/** The local date and time, such as `2026-12-30 11:41:04.708`. */
+function localTime(): string {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 23).replace("T", " ");
+}
+
+/**
+ * The default implementation, for people: `time LEVEL message  name=value`, warnings and above on stderr. Errors and
+ * other objects follow on lines of their own, as the console inspects them. Colors appear only on a terminal that shows
+ * them, which honors `NO_COLOR`.
+ */
 export const consoleLogging: Logging = Object.freeze({
   write({ level, message, attributes }: LogRecord): void {
-    const method = consoleMethods[level];
-    const line = `${new Date().toISOString()} ${level.toUpperCase()} ${message}`;
-    if (Object.keys(attributes).length === 0) {
-      console[method](line);
-    } else {
-      console[method](line, attributes);
-    }
+    const { method, stream, color } = consoleLevels[level];
+    const colored = globalThis.process?.[stream]?.hasColors?.() === true;
+    const paint = (code: string, text: string): string => (colored ? `\u001b[${code}m${text}\u001b[0m` : text);
+
+    const entries = Object.entries(attributes);
+    const values = entries
+      .filter(([, value]) => !isStructured(value))
+      .map(([name, value]) => ` ${paint(dim, `${name}=`)}${inline(value)}`);
+    const details = entries.filter(([, value]) => isStructured(value));
+
+    const time = paint(dim, localTime());
+    const label = paint(color, level.toUpperCase().padEnd(5));
+    const line = `${time} ${label} ${message}${values.length === 0 ? "" : ` ${values.join("")}`}`;
+
+    // The line is an argument of the format, so a `%` in it stays as written.
+    console[method](
+      `%s${"\n  %s %O".repeat(details.length)}`,
+      line,
+      ...details.flatMap(([name, value]) => [paint(dim, `${name}:`), value]),
+    );
   },
 });

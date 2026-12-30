@@ -12,6 +12,7 @@ stop / SIGTERM → stopping   liveness up   readiness down  (switches inside app
 - **Liveness** is up while the application can serve. Checks never affect it, so a database outage does not restart the process.
 - **Readiness** is up only while the application is `ready`: down during startup and from the moment stopping begins.
 - **Health** is readiness combined with every check. Checks run concurrently; a check that rejects or throws counts as down.
+- **Logs.** Whatever a check covers, a probe that finds it down writes `Health check 'database' is down` at `warn` with its error through the application's `logger`, and the first one that finds it up again writes `Health check 'database' is up again` at `info`. Only changes are written, and only while something asks for health.
 
 ## Declare checks
 

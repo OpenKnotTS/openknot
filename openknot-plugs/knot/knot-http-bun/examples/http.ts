@@ -26,6 +26,4 @@ const server = bunHttpServer({
 const application = defineApplication({ modules: [providePlugs([server])] });
 const app = await runApplication(application);
 
-console.log(`Bun HTTP listening at ${app.resolve(server).url}`);
-
 await app.stopped;

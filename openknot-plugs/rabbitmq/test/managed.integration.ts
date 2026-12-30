@@ -7,6 +7,7 @@ import { config, defineApplication, providePlugs, runApplication } from "@openkn
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
+import { format, stripVTControlCharacters } from "node:util";
 import { Connection } from "rabbitmq-client";
 import { z } from "zod";
 
@@ -160,9 +161,9 @@ test(
     const deadQueue = `${queue}.failed`;
     await connection.queueDeclare({ queue: deadQueue, durable: true });
     cleanup(() => connection.queueDelete({ queue: deadQueue }));
-    const reports: unknown[][] = [];
+    const reports: string[] = [];
     t.mock.method(console, "error", (...args: unknown[]) => {
-      reports.push(args);
+      reports.push(stripVTControlCharacters(format(...args)));
     });
     const rejected = Promise.withResolvers<string>();
     const handled = Promise.withResolvers<string>();
@@ -230,13 +231,7 @@ test(
     await sender.send({ routingKey: queue, contentType: "application/json" }, Buffer.from("-1"));
     assert.equal(await Promise.race([rejected.promise, handled.promise]), "dead-lettered");
     assert.deepEqual(bodies.sort(), ["-1", "not-json"]);
-    assert.equal(
-      reports.filter(
-        ([, attributes]) =>
-          (attributes as Readonly<Record<string, unknown>> | undefined)?.["messaging.destination.name"] === queue,
-      ).length,
-      2,
-    );
+    assert.equal(reports.filter((report) => report.includes(`messaging.destination.name=${queue}`)).length, 2);
   },
 );
 

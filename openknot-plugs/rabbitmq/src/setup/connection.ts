@@ -1,5 +1,8 @@
+import { rabbitConnectionOf } from "./watch.ts";
 import type { ErrorReport } from "@openknot-ts/error-reporting";
 import { unattendedFailures } from "@openknot-ts/error-reporting/wire";
+import type { Logger } from "@openknot-ts/logging";
+import { logger } from "@openknot-ts/logging/wire";
 import { config, resource, unit } from "@openknot-ts/wire";
 import type { CancellationOptions, Requirements, RequirementsOptions, ResolvedReferences } from "@openknot-ts/wire";
 import { Connection } from "rabbitmq-client";
@@ -40,11 +43,15 @@ export function rabbitClient<const R extends Requirements = {}, C extends Connec
   },
 ) {
   return resource({
-    requirements: { ...options.requirements, __report: rabbitErrors } as R & { readonly __report: typeof rabbitErrors },
+    requirements: { ...options.requirements, __report: rabbitErrors, __logger: logger } as R & {
+      readonly __report: typeof rabbitErrors;
+      readonly __logger: typeof logger;
+    },
     async initialize(dependencies, acquisition) {
       const { signal } = acquisition;
       signal.throwIfAborted();
       const report = dependencies.__report as RabbitErrors;
+      const log = dependencies.__logger as Logger;
       const timeoutMs = options.startupTimeoutMs?.(dependencies) ?? 10_000;
       if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
         throw new TypeError("Rabbit startup timeout must be a positive signed 32-bit integer.");
@@ -74,7 +81,19 @@ export function rabbitClient<const R extends Requirements = {}, C extends Connec
           await Promise.race([connected.promise, cancelled.promise]);
         }
         signal.throwIfAborted();
-        return { value: connection, release: () => connection.close() };
+        log.info("Connected to RabbitMQ");
+        // The connection reports its own errors, so only the end of an outage is left to log.
+        const unwatch = rabbitConnectionOf(connection).watch({
+          lost: () => undefined,
+          restored: () => log.info("RabbitMQ connection restored"),
+        });
+        return {
+          value: connection,
+          release() {
+            unwatch();
+            return connection.close();
+          },
+        };
       } catch (error) {
         connection.unsafeDestroy();
         throw error;

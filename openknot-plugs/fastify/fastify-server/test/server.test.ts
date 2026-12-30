@@ -100,7 +100,9 @@ test("a handler failure answered with a server error is logged and reported once
     assert.equal((await fetch(`${url}/fails`)).status, 500);
     assert.equal((await fetch(`${url}/rejects`)).status, 400);
     assert.deepEqual(
-      records.map((record) => [record.level, record.message, record.attributes.error]),
+      records
+        .filter(({ level }) => level === "error")
+        .map((record) => [record.level, record.message, record.attributes.error]),
       [["error", "openknot.http failed", failure]],
     );
     assert.deepEqual(
@@ -258,6 +260,22 @@ test("omitting listen on a custom Fastify factory selects the validated default 
     assert.match(value.url, /^http:\/\/127\.0\.0\.1:\d+$/);
     const response = await fetch(`${value.url}/default`, { headers: { "x-custom-id": "native-id" } });
     assert.deepEqual([response.status, await response.json()], [200, { id: "native-id" }]);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("the host logs the address it listens at", async () => {
+  const records: LogRecord[] = [];
+  const recorded = unit({
+    provides: logging,
+    factory: () => ({ write: (record: LogRecord) => void records.push(record) }),
+  });
+  const app = await runApplication(defineApplication({ modules: [fastifyHttp, recorded] }), { env: { PORT: "0" } });
+  try {
+    assert.deepEqual(records, [
+      { level: "info", message: `HTTP server listening on ${app.resolve(fastifyServer).url}`, attributes: {} },
+    ]);
   } finally {
     await app.stop();
   }

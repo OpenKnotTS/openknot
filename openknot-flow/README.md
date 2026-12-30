@@ -321,7 +321,7 @@ const delivery = plug({
 
   ```text
   LOG_LEVEL_COMMAND=info LOG_DURATION=true
-  2026-11-11T19:40:00.000Z INFO command role.rename succeeded { kind: 'command', tag: 'role.rename', durationMs: 1.42 }
+  2026-11-11 21:40:00.000 INFO  command role.rename succeeded  kind=command tag=role.rename durationMs=1.42
   ```
 
 ## Provision

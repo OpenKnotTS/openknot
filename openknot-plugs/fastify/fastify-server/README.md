@@ -70,6 +70,7 @@ Select it with `providePlugs([server])` instead of `fastifyHttp`; it can run bes
 
 ## Lifecycle
 
+- Once it listens, the host writes its address through the application's `logger`, as `HTTP server listening on http://127.0.0.1:3000`.
 - Plugins register during acquisition; a plugin that fails rejects startup and closes the instance, as does a cancelled startup.
 - A host whose plugins serve Flow exposures starts after Flow's listeners and drains before them.
 - Release closes the instance through Fastify. HTTP/1 responses in flight get `Connection: close`; HTTP/2 sessions follow Fastify.

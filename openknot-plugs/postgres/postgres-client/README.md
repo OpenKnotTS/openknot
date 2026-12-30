@@ -35,7 +35,7 @@ export const io = providePlugs([postgres, postgresHealthCheck({ postgres }), tra
 ## Lifecycle
 
 - `create` chooses the pool's settings. Attach an `error` listener there: an unhandled idle-client error ends the process.
-- Acquisition checks out one connection, so an unreachable server or bad credentials fail startup.
+- Acquisition checks out one connection, so an unreachable server or bad credentials fail startup; a successful one logs `Connected to PostgreSQL`. The pool then opens connections on its own, so an outage shows in the health check.
 - A failed or cancelled startup ends the pool. node-postgres cannot cancel a connection attempt, so set `connectionTimeoutMillis` to bound every attempt.
 - Release ends the pool once and completes only when every connection has closed its socket.
 

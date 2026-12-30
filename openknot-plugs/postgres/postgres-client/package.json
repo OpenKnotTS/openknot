@@ -38,7 +38,11 @@
     "@types/pg": "catalog:",
     "pg": "catalog:"
   },
+  "peerDependencies": {
+    "@openknot-ts/logging": "workspace:^"
+  },
   "devDependencies": {
+    "@openknot-ts/logging": "workspace:*",
     "@types/node": "catalog:",
     "typescript": "catalog:"
   }

@@ -1,6 +1,6 @@
 {
   "name": "@openknot-ts/knot-pubsub",
-  "version": "0.0.8-preview",
+  "version": "0.0.9-preview",
   "type": "module",
   "description": "In-memory pub/sub delivery for OpenKnot topic and broadcast ports.",
   "license": "MIT",

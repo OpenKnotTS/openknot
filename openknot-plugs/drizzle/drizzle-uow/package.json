@@ -1,6 +1,6 @@
 {
   "name": "@openknot-ts/drizzle-uow",
-  "version": "0.0.8-preview",
+  "version": "0.0.9-preview",
   "type": "module",
   "description": "Drizzle transaction sessions for OpenKnot Unit of Work.",
   "license": "MIT",

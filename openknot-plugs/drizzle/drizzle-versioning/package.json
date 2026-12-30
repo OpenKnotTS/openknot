@@ -1,6 +1,6 @@
 {
   "name": "@openknot-ts/drizzle-versioning",
-  "version": "0.0.8-preview",
+  "version": "0.0.9-preview",
   "type": "module",
   "description": "Conditional Drizzle writes for OpenKnot optimistic concurrency, in the model of Spring's @Version.",
   "license": "MIT",

@@ -18,6 +18,9 @@ import { config, providePlugs, resource } from "@openknot-ts/wire";
 import type { Serve, Server, ServerWebSocket, WebSocketHandler } from "bun";
 import { z } from "zod";
 
+export { accessLogMiddleware, httpAccessLog } from "./access-log.ts";
+export { bunCorsMiddleware, corsMiddleware, httpCors, httpCorsConfig } from "./cors.ts";
+export type { CorsOptions, CorsPolicy } from "./cors.ts";
 export { httpHandler, httpMiddleware } from "./handler.ts";
 export type { HttpHandler, HttpMiddleware } from "./handler.ts";
 
@@ -75,6 +78,50 @@ export type BunHttpServer<
   ServerRequirements<H, R, Default>
 >;
 
+/**
+ * A callback that fails is reported and costs only its own message. Bun hands its native `error` what a callback throws,
+ * and leaves what an async one rejects with to end the process.
+ */
+function reportedWebSocket<Data>(
+  native: WebSocketHandler<Data>,
+  report: (error: unknown) => void,
+): WebSocketHandler<Data> {
+  const error = (error: Error, socket: ServerWebSocket<Data>) => {
+    report(error);
+    return native.error?.(error, socket);
+  };
+  type Callback = (this: unknown, socket: ServerWebSocket<Data>, ...values: unknown[]) => void | Promise<void>;
+  const reported = (callback: Callback): Callback =>
+    function (socket, ...values) {
+      const result = callback.call(this, socket, ...values);
+      return result instanceof Promise ? result.catch((reason) => error(reason, socket)) : result;
+    };
+  const callbacks = Object.fromEntries(
+    Object.entries(native).map(([name, option]) => [
+      name,
+      typeof option === "function" ? reported(option as Callback) : option,
+    ]),
+  ) as unknown as WebSocketHandler<Data>;
+  return { ...callbacks, error };
+}
+
+function trackedWebSocket<Data>(
+  handler: WebSocketHandler<Data>,
+  sockets: Set<ServerWebSocket<Data>>,
+): WebSocketHandler<Data> {
+  return {
+    ...handler,
+    open(socket) {
+      sockets.add(socket);
+      return handler.open?.call(this, socket);
+    },
+    close(socket, code, reason) {
+      sockets.delete(socket);
+      return handler.close?.call(this, socket, code, reason);
+    },
+  };
+}
+
 async function listenBunHttpServer<Data, Route extends string>(
   handler: HttpHandler<Data>,
   settings: Resolved<typeof httpConfig> | undefined,
@@ -101,29 +148,16 @@ async function listenBunHttpServer<Data, Route extends string>(
   let listening = true;
   let stopping = false;
 
+  const report = (error: unknown) => failures({ error, source: "openknot.http" });
+
   // A WebSocket never ends by itself: the host tracks the open ones to close them as it stops.
   const sockets = new Set<ServerWebSocket<Data>>();
   const nativeWebSocket = (options as { readonly websocket?: WebSocketHandler<Data> }).websocket;
-  const websocket: WebSocketHandler<Data> | undefined =
-    nativeWebSocket === undefined
-      ? undefined
-      : {
-          ...nativeWebSocket,
-          open(socket) {
-            sockets.add(socket);
-            return nativeWebSocket.open?.call(this, socket);
-          },
-          close(socket, code, reason) {
-            sockets.delete(socket);
-            return nativeWebSocket.close?.call(this, socket, code, reason);
-          },
-        };
+  const websocket =
+    nativeWebSocket === undefined ? undefined : trackedWebSocket(reportedWebSocket(nativeWebSocket, report), sockets);
 
   const native = Bun.serve<Data, Route>({
     development: false,
-    // Answers a failure the host has already logged and reported, as Node's rejection capture does; a native error
-    // handler replaces it.
-    error: () => new Response("Internal Server Error", { status: 500 }),
     ...options,
     ...(settings !== undefined && options.unix === undefined
       ? {
@@ -136,22 +170,19 @@ async function listenBunHttpServer<Data, Route extends string>(
       ? {}
       : { maxRequestBodySize: settings.HTTP_MAX_REQUEST_BODY_SIZE }),
     ...(websocket === undefined ? {} : { websocket }),
+    // Bun hands it every failure of the fallback fetch and of the native routes; a native error handler answers instead.
+    error(error) {
+      report(error);
+      return options.error === undefined
+        ? new Response("Internal Server Error", { status: 500 })
+        : options.error.call(this, error);
+    },
     fetch(request, server) {
       if (stopping) {
         return new Response("Service Unavailable", { status: 503 });
       }
 
-      // A failing handler is logged and reported, then answered by the server's error handler.
-      const reported = (error: unknown): never => {
-        failures({ error, source: "openknot.http" });
-        throw error;
-      };
-      try {
-        const response = dispatch.call(server, request, server);
-        return response instanceof Promise ? response.catch(reported) : response;
-      } catch (error) {
-        return reported(error);
-      }
+      return dispatch.call(server, request, server);
     },
     // fetch is supplied by DI independently of the native WebSocket/route option union.
   } as Serve.Options<Data, Route>);

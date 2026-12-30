@@ -73,3 +73,60 @@ test("the host logs the address it listens at", async () => {
     await app.stop();
   }
 });
+
+test("failures of native routes and WebSocket callbacks are logged and reported like the handler's", async () => {
+  const route = new Error("route");
+  const sync = new Error("sync");
+  const rejected = new Error("async");
+  const natively: unknown[] = [];
+  const handler = unit({
+    factory: (): HttpHandler => (request, server) =>
+      server.upgrade(request) ? undefined : new Response("Expected upgrade", { status: 426 }),
+  });
+  const server = bunHttpServer({
+    handler,
+    options: {
+      routes: {
+        "/route": () => {
+          throw route;
+        },
+      },
+      websocket: {
+        message(socket, message) {
+          if (message === "sync") {
+            throw sync;
+          }
+          return message === "async" ? Promise.reject(rejected) : void socket.send(message);
+        },
+        error(error) {
+          natively.push(error);
+        },
+      },
+    },
+  });
+  const reports: ErrorReport[] = [];
+  const reporter = unit({ provides: errorReporter, factory: () => (report: ErrorReport) => reports.push(report) });
+  const app = await runApplication(defineApplication({ modules: [server, reporter] }), {
+    env: { PORT: "0" },
+    stopOn: [],
+  });
+  try {
+    const { url } = app.resolve(server);
+    assert.equal((await fetch(new URL("/route", url))).status, 500);
+    const socket = new WebSocket(url.replace("http:", "ws:"));
+    const echoed = await new Promise((resolve, reject) => {
+      socket.onopen = () => ["sync", "async", "ok"].forEach((message) => socket.send(message));
+      socket.onmessage = ({ data }) => resolve(data);
+      socket.onclose = () => reject(new Error("The failing callback closed the connection"));
+    });
+    assert.equal(echoed, "ok");
+    socket.onclose = null;
+    assert.deepEqual(
+      reports.map(({ error, source }) => [error, source]),
+      [route, sync, rejected].map((error) => [error, "openknot.http"]),
+    );
+    assert.deepEqual(natively, [sync, rejected]);
+  } finally {
+    await app.stop();
+  }
+});

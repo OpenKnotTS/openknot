@@ -23,3 +23,6 @@ void native;
 nodeHttpServer({ handler, listen: () => ({ port: "not-a-number" }) });
 // @ts-expect-error options receives exactly the declared requirements.
 nodeHttpServer({ handler, requirements: { settings }, options: ({ missing }) => ({ requestTimeout: missing }) });
+nodeHttpServer({ handler, requirements: { settings }, tls: ({ settings }) => ({ handshakeTimeout: settings.port }) });
+// @ts-expect-error tls retains Node's native option types.
+nodeHttpServer({ handler, tls: { handshakeTimeout: "soon" } });

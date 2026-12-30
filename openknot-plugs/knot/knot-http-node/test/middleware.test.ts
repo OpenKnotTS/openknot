@@ -1,5 +1,7 @@
 import type { HttpMiddleware } from "../src/index.ts";
 import { http, httpHandler, httpMiddleware, httpServer } from "../src/index.ts";
+import type { ErrorReport } from "@openknot-ts/error-reporting";
+import { errorReporter } from "@openknot-ts/error-reporting/wire";
 import { defineApplication, providePlugs, runApplication, unit } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
 import type { RequestListener, Server } from "node:http";
@@ -61,6 +63,38 @@ test("selected native middleware preserves order, server context, streaming and 
     order.length = 0;
     assert.equal(await (await fetch(`${server.url}/intercept`)).text(), "intercepted");
     assert.deepEqual(order, ["first", "second"]);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("Connect-style middleware may fail a request through next, and loses no failure behind an unreturned next", async (t) => {
+  t.mock.method(console, "error", () => undefined);
+  const refused = new Error("refused");
+  const rejected = new Error("rejected");
+  const reports: unknown[] = [];
+  const reporter = unit({
+    provides: errorReporter,
+    factory: () => (report: ErrorReport) => reports.push(report.error),
+  });
+  const connect = unit({
+    provides: httpMiddleware,
+    factory: (): HttpMiddleware => (request, _response, next) => {
+      next(request.url === "/refused" ? refused : undefined);
+    },
+  });
+  const handler = unit({ provides: httpHandler, factory: (): RequestListener => () => Promise.reject(rejected) });
+  const app = await runApplication(defineApplication({ modules: [http, providePlugs([connect, handler, reporter])] }), {
+    env: { PORT: "0" },
+    stopOn: [],
+  });
+  try {
+    const { url } = app.resolve(httpServer);
+    for (const path of ["/refused", "/rejected"]) {
+      const response = await fetch(`${url}${path}`);
+      assert.deepEqual([response.status, await response.text()], [500, "Internal Server Error"]);
+    }
+    assert.deepEqual(reports, [refused, rejected]);
   } finally {
     await app.stop();
   }

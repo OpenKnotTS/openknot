@@ -1,6 +1,6 @@
 # @openknot-ts/knot-http-bun
 
-A native `Bun.serve` host with Wire lifecycle, environment configuration and graceful draining. Protocols implement its Fetch handler contract; the host has no protocol, health or Node HTTP dependency.
+A native `Bun.serve` host with Wire lifecycle, environment configuration, middleware, CORS, an access log and graceful draining. Protocols implement its Fetch handler contract; the host has no protocol, health or Node HTTP dependency.
 
 ## Usage
 
@@ -29,6 +29,9 @@ await app.stopped;
 | `httpConfig` | The default host's environment configuration. |
 | `httpHandler`, `HttpHandler<Data>` | Contract for the fallback `fetch` handler; it receives the native `Request` and `Server<Data>`. |
 | `httpMiddleware`, `HttpMiddleware` | Collection contract for `(request, server, next)` middleware. |
+| `httpCors`, `corsMiddleware`, `httpCorsConfig` | Opt-in CORS module, its middleware and its environment configuration. |
+| `bunCorsMiddleware({ requirements?, policy? })`, `CorsPolicy` | CORS with a policy from the application's own requirements. |
+| `httpAccessLog`, `accessLogMiddleware` | Opt-in access log module and its middleware. |
 
 The handler and middleware contracts are also exported from `@openknot-ts/knot-http-bun/handler`, without the host.
 
@@ -82,14 +85,38 @@ const socketServer = bunHttpServer({
 });
 ```
 
+HTTPS is the native `tls` option, `options: ({ certificates }) => ({ tls: { key: certificates.key, cert: certificates.cert } })`, and Bun's experimental `http2: true` serves HTTP/2 beside it.
+
 ## Middleware
 
 Units that provide `httpMiddleware` run in module order and return a response or `next()`'s result. **Middleware wraps the fallback `fetch`; native `routes` bypass it.** A middleware reached only as a dependency does not join. [`@openknot-ts/knot-health-bun`](../knot-health-bun/README.md) serves the health probes this way.
 
+### CORS
+
+Select `httpCors` before the middleware that answers requests. It answers preflights itself and lets the named origins read the responses:
+
+```ts
+modules: [transport, httpAccessLog, httpCors, http, restBunHttp];
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HTTP_CORS_ORIGINS` | required | Comma-separated origins, such as `https://app.example.com`, or `*`. |
+| `HTTP_CORS_CREDENTIALS` | `false` | Lets those pages send cookies; rejected with `*`. |
+| `HTTP_CORS_EXPOSED_HEADERS` | none | Comma-separated response headers a page may read. |
+| `HTTP_CORS_MAX_AGE_SECONDS` | browser default | How long a browser keeps a preflight's answer. |
+
+`bunCorsMiddleware({ requirements, policy })` takes the policy from the application's own settings instead, and reads none of these. The routes still decide which methods and headers they take.
+
+### Access log
+
+`httpAccessLog` writes one `info` record for each request once its response is ready, as `GET /roles 200` with `method`, `path`, `status`, `durationMs` and, when the client went away, `aborted`. A streamed body is sent after its record. A request that fails is logged as `GET /roles failed`, since the host's error handler answers it later. The query is left out, and middleware selected before it, such as the health probes, stays out of the log.
+
 ## Lifecycle
 
 - Once it listens, the host writes its address through the application's `logger`, as `HTTP server listening on http://127.0.0.1:3000`.
-- A handler or middleware that throws fails only its own request: the host hands the failure to `unattendedFailures`, which logs it and reports it when a reporter is bound, and answers 500 unless a native `error` option answers it. A handler answers the failures of the executions it invokes, as `trpcHttp` and `restRouter` do: Flow has already logged and reported them, so one it lets through is logged and reported twice.
+- A handler, middleware or native route that throws fails only its own request: the host hands the failure to `unattendedFailures`, which logs it and reports it when a reporter is bound, and answers 500 unless a native `error` option answers it. A handler answers the failures of the executions it invokes, as `trpcHttp` and `restRouter` do: Flow has already logged and reported them, so one it lets through is logged and reported twice.
+- A WebSocket callback that throws or rejects is reported the same way and leaves its connection open; the native `websocket.error` runs after the report.
 - `Bun.serve()` listens when constructed, inside the resource's `initialize`, so `native` is available from then on. Missing handlers and invalid configuration fail before acquisition; bind failures and cancelled startups unwind.
 - `url` is the bound URL with a trailing slash; build paths with `new URL("/path", server.url)`.
 - `app.stop()` awaits native `server.stop()`, which waits for active responses. Open WebSockets are closed with 1001 (going away). Other indefinite streams end in shutdown tasks.
@@ -106,5 +133,5 @@ pnpm --filter @openknot-ts/knot-http-bun example
 ```
 
 - [examples/http.ts](examples/http.ts) serves JSON with its own `API_PORT`/`API_HOST`.
-- [test/server.test.ts](test/server.test.ts) lifecycle and drain; [test/config.test.ts](test/config.test.ts) custom configuration; [test/native.test.ts](test/native.test.ts) middleware, WebSockets and Unix sockets; [test/types.ts](test/types.ts) inference; [test/integration.test.ts](test/integration.test.ts) tRPC's Fetch adapter calling Flow exposures with health middleware.
+- [test/server.test.ts](test/server.test.ts) lifecycle and drain; [test/config.test.ts](test/config.test.ts) custom configuration; [test/native.test.ts](test/native.test.ts) middleware, WebSockets and Unix sockets; [test/cors.test.ts](test/cors.test.ts) CORS; [test/access-log.test.ts](test/access-log.test.ts) the access log; [test/error-reporting.test.ts](test/error-reporting.test.ts) failures; [test/tls.test.ts](test/tls.test.ts) HTTPS; [test/types.ts](test/types.ts) inference; [test/integration.test.ts](test/integration.test.ts) tRPC's Fetch adapter calling Flow exposures with health middleware. The certificate under `test/fixtures` is public test material.
 - See [`@openknot-ts/knot-http-node`](../knot-http-node/README.md) for the Node host.

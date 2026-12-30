@@ -1,7 +1,9 @@
-import { expose, InternalFlowError, listener, publisher } from "../src/index.ts";
+import type { BrokerSendOptions } from "../src/index.ts";
+import { expose, InternalFlowError, isBroker, listener, publisher } from "../src/index.ts";
 import { provideFlow } from "../src/wire.ts";
 import { reader, success } from "@openknot-ts/behavior";
 import { plug, composeModule, defineApplication, override, runApplication, unit } from "@openknot-ts/wire";
+import { BindPort } from "@openknot-ts/wire/internal/marker";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -177,4 +179,54 @@ test("publisher output plugs validate identity coverage, conflicts and native li
     runApplication(defineApplication({ modules: [composeModule({ providers: { output, root } })] })),
     /shorter lifetime/,
   );
+});
+
+test("a publisher over a broker sends through it, with the caller's message id or a new one", async () => {
+  const messages = publisher<{ readonly id: string }>();
+  const sent: { readonly message: unknown; readonly messageId: string }[] = [];
+  class Client {
+    readonly connection = undefined;
+    readonly #sent = sent;
+    async send(message: unknown, { messageId }: BrokerSendOptions): Promise<void> {
+      this.#sent.push({ message, messageId });
+    }
+  }
+  const app = await runApplication(
+    defineApplication({
+      modules: [composeModule({ providers: { output: plug({ port: messages, bind: () => new Client() }) } })],
+    }),
+    { stopOn: [] },
+  );
+  try {
+    await app.withScope(async (scope) => {
+      await scope.resolve(messages).publish({ id: "r1" }, { messageId: "chosen" });
+      await scope.resolve(messages).publish({ id: "r2" });
+      await scope.resolve(messages).publish({ id: "r3" });
+    });
+  } finally {
+    await app.stop();
+  }
+  assert.deepEqual(
+    sent.map(({ message }) => message),
+    [{ id: "r1" }, { id: "r2" }, { id: "r3" }],
+  );
+  assert.equal(sent[0]!.messageId, "chosen");
+  assert.match(sent[1]!.messageId, /^[0-9a-f-]{36}$/);
+  assert.notEqual(sent[1]!.messageId, sent[2]!.messageId);
+});
+
+test("an object that is no whole broker is refused as a publisher's implementation", () => {
+  const messages = publisher<string>();
+  const send = async () => undefined;
+  for (const incomplete of [
+    { send },
+    { connection: undefined },
+    { send, connection: {} },
+    { send, connection: null },
+  ]) {
+    assert.equal(isBroker(incomplete), false);
+    assert.throws(() => Reflect.apply(messages[BindPort], messages, [incomplete]), /a broker with send\(\)/);
+  }
+  assert.equal(isBroker({ send, connection: undefined }), true);
+  assert.equal(isBroker({ send, connection: { watch: () => () => undefined } }), true);
 });

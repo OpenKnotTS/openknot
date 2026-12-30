@@ -5,7 +5,7 @@ import type { HandlerDefinition } from "./handlers.ts";
 import type { HookDefinition } from "./hook.ts";
 import type { FlowResolved } from "./internal/resolved.ts";
 import type { OutputPort, OutputBindings, OutputImplementation, OutputImplementations } from "./output.ts";
-import type { PublisherDefinition } from "./publisher.ts";
+import type { Broker, Publisher, PublisherDefinition } from "./publisher.ts";
 import type { SubscriptionDefinition } from "./subscription.ts";
 import type { UnitOfWorkDefinition } from "./unit-of-work.ts";
 import type { CapabilityBindings, ModelWriter, WitnessesCapabilities, WriterComposition } from "./writer.ts";
@@ -41,6 +41,10 @@ type WriterImplementations<P> =
             (Members[K] extends ModelWriter<infer M> ? WitnessesCapabilities<M> : unknown);
         }
       : OutputImplementations<P>;
+
+/** A plug over a message broker, which is what `outbox()` accepts. */
+export type BrokerPlug<Message, R extends Requirements = {}> = Plug<Publisher<Message>, R, Broker<Message>>;
+
 declare const FlowPlugOptions: unique symbol;
 
 declare module "@openknot-ts/wire" {

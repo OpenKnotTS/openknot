@@ -2,14 +2,18 @@ import type { RabbitDeclarations, RabbitResource, RabbitRoute, RabbitTopologyRes
 import { rabbitmqPublisher } from "./publisher.ts";
 import type { RabbitPublisher } from "./publisher.ts";
 import type { Publisher, PublishOptions } from "@openknot-ts/flow";
+import type { BrokerPlug } from "@openknot-ts/flow/wire";
 import { plug, resource } from "@openknot-ts/wire";
-import type { ManagedResource, Plug, Provider, Requirements, ResolvedReferences } from "@openknot-ts/wire";
+import type { ManagedResource, Provider, Requirements, ResolvedReferences } from "@openknot-ts/wire";
 import type { HeaderFields, PublisherProps, Publisher as NativePublisher } from "rabbitmq-client";
+
+/** AMQP fields of a message; its id is given with it, as `publish(message, { messageId })`. */
+type MessageProperties = Omit<HeaderFields, "messageId">;
 
 export interface RabbitPublisherConfig<Message = unknown> extends RabbitRoute {
   /** How long a publication waits for the broker to accept and confirm it. 20 seconds by default. */
   readonly confirmTimeoutMs?: number;
-  readonly properties?: HeaderFields | ((message: Message, options: PublishOptions) => HeaderFields);
+  readonly properties?: MessageProperties | ((message: Message, options: PublishOptions) => MessageProperties);
   readonly publisher?: Omit<PublisherProps, "confirm" | "exchanges" | "queues" | "queueBindings" | "exchangeBindings">;
   readonly configure?: (publisher: NativePublisher) => void;
 }
@@ -24,7 +28,7 @@ export type RabbitPublisherBinding<
   Message,
   C extends RabbitResource = RabbitResource,
   D extends Requirements = {},
-> = Plug<Publisher<Message>, { readonly sending: Sending<Message, C, D> }>;
+> = BrokerPlug<Message, { readonly sending: Sending<Message, C, D>; readonly topology: RabbitTopologyResource<C, D> }>;
 
 /** The declared route the config names, or the only one when it names none. */
 export function selectRabbitRoute(declarations: RabbitDeclarations, config: RabbitRoute | undefined) {
@@ -84,5 +88,9 @@ export function bindRabbitPublisher<Message, C extends RabbitResource, D extends
       });
     },
   });
-  return plug({ port, requirements: { sending }, bind: ({ sending }) => sending.publish });
+  return plug({
+    port,
+    requirements: { sending, topology },
+    bind: ({ sending, topology }) => ({ send: sending.publish, connection: topology.watch }),
+  });
 }

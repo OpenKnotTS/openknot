@@ -2,7 +2,7 @@ import { drizzleOutbox } from "../src/sqlite.ts";
 import { createClient } from "@libsql/client";
 import { error, failure, success } from "@openknot-ts/behavior";
 import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow";
-import type { PublishOptions } from "@openknot-ts/flow";
+import type { BrokerSendOptions } from "@openknot-ts/flow";
 import { command, defaultUnitOfWork, InternalFlowError, publisher, writer } from "@openknot-ts/flow";
 import type {} from "@openknot-ts/flow/wire";
 import { outbox, outboxStore } from "@openknot-ts/outbox";
@@ -84,8 +84,13 @@ function application(db: ReturnType<typeof drizzle>, options: { readonly drizzle
   });
   const native = plug({
     port: events,
-    bind: () => (message: { readonly name: string }, publishOptions: PublishOptions) =>
-      void (sent.push({ message, id: publishOptions.messageId }), delivered.resolve()),
+    bind: () => ({
+      connection: undefined,
+      async send(message: { readonly name: string }, { messageId }: BrokerSendOptions) {
+        sent.push({ message, id: messageId });
+        delivered.resolve();
+      },
+    }),
   });
   const roleWriter = plug({
     port: saveRole,

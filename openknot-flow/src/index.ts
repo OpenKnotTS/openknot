@@ -68,8 +68,10 @@ export type {
   HookResult,
   ResolvedHook,
 } from "./hook.ts";
-export { isPublisher, isPublisherBinding, publisher } from "./publisher.ts";
+export { isBroker, isPublisher, isPublisherBinding, publisher } from "./publisher.ts";
 export type {
+  Broker,
+  BrokerSendOptions,
   PublicationFactory,
   Publish,
   Publisher,

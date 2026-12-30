@@ -194,6 +194,37 @@ const roleWriters = plug({
 - Plugs return data or throw; they never return Outcomes.
 - A port supplied by an `override` or `unit({ provides })` is taken as given when a plain unit or a scope calls it: a writer's calls are not recorded or validated, and a publisher's are not staged. A handler, hook or guard stages an unmanaged publisher. A unit that forwards a plug-bound port keeps its behavior: a writer is recorded and validated, and a publication stages and sends as its own port. If a decorator made the publication a new object, the consumer stages it as an unmanaged publisher.
 
+### Brokers
+
+A publisher's plug returns one of two things from `bind`:
+
+| `bind` returns | For | [`outbox()`](../openknot-capabilities/outbox/README.md) |
+| --- | --- | --- |
+| a function `(message, options) => …` | any way out: an event bus, an email, a log | refuses it |
+| `{ send, connection }`, a `Broker` | a message broker, which confirms what it took | takes it |
+
+```ts
+const roleEventsPlug = plug({
+  port: roleEvents,
+  requirements: { client },
+  bind: ({ client }) => ({
+    connection: client.connection,
+    send: async (event, { messageId, signal }) => {
+      await client.publishAndConfirm("roles", event, { messageId, signal });
+    },
+  }),
+});
+```
+
+Commands publish through both alike. A broker promises more, and whoever sends through it relies on that to forget a message:
+
+- `send` resolves only once the broker has taken the message, and rejects when it refused it or when nobody can tell.
+- `messageId` travels with the message, so a consumer recognises one that was sent twice. It is always given.
+- When `signal` aborts and no answer can come any more, as without a connection, `send` rejects at once.
+- `connection` is a `ConnectionWatch` from `@openknot-ts/wire`, which reports when the connection is lost and when it is back. A broker without a lasting one, as over HTTP, says `connection: undefined`.
+
+Types cannot check these promises, so a package with a broker plug must run `brokerTests` from `@openknot-ts/flow/testing` against the real broker. The setup gives the plug, one whose messages the broker refuses, a consumer of its own and a way to cut the connection, as [RabbitMQ's](../openknot-plugs/rabbitmq/test/broker-contract.integration.ts) does. A plug's return type is `BrokerPlug<Message, Requirements>` from `/wire`, for a package that writes it out.
+
 ### Model writers
 
 `writer(Model)` declares one writer whose resolved value has `upsert`, `upsertAll`, `delete` and `deleteAll`. A handler, hook or guard validates each upsert draft at the call; the plug validates what reaches it unless the call it runs directly inside, of the same writer, already checked that same object. A plain unit or scope checks only what reaches the plug. An in-place change to a draft that call already checked is not checked again, and neither is the state a mutation of a model with a schema returned: the schema produced it, and may not take its own output. Any other draft, such as a copy of that state, goes through the schema, so with a schema whose output is not valid input, write what the mutation returned. Invalid state is a defect in the execution: the call throws an `InternalFlowError` with the invariant's error as cause, and nothing reaches the plug; a Flow boundary the error crosses later may wrap it again. Deletes take stored state. The plug must have implementations for the model's capabilities at startup; its `bind` receives them as an ordered `capabilities` list of `{ capability, implementation }`. For a `writer.compose`, the list is keyed by model writer member. Use `writer<F>()` for non-model data such as metrics or projections.

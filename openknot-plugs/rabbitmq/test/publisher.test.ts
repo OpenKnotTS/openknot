@@ -157,6 +157,25 @@ test("in-flight publication still waits for a definitive confirm after cancellat
   await managed.release(unlimited);
 });
 
+test("cancellation ends a publication that no answer can reach: on a lost connection, or before anything is written", async () => {
+  const connection = fakePublisherConnection();
+  const managed = await rabbitmqPublisher({ connection, exchange: "", routingKey: "q", encode });
+  const lost = new AbortController();
+  const written = managed.value.publish({ id: 1 }, { signal: lost.signal });
+  connection.ready = false;
+  lost.abort(new Error("given up"));
+  await assert.rejects(written, /given up/);
+
+  connection.ready = true;
+  connection.emit("connection.blocked");
+  const held = new AbortController();
+  const waiting = managed.value.publish({ id: 2 }, { signal: held.signal });
+  held.abort(new Error("not sent"));
+  await assert.rejects(waiting, /not sent/);
+  assert.equal(connection.publisher.sent.length, 1);
+  await managed.release(unlimited);
+});
+
 test("nothing is written to a blocked connection until the broker unblocks it, and a wait past the limit sends nothing", async () => {
   const connection = fakePublisherConnection();
   const managed = await rabbitmqPublisher({

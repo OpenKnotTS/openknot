@@ -27,6 +27,10 @@
       "types": "./dist/wire.d.ts",
       "import": "./dist/wire.js"
     },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

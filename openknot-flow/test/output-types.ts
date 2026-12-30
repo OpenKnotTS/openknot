@@ -100,9 +100,9 @@ plug({
 plug({ port: [find, count], bind: () => (id) => Promise.resolve({ id }) });
 // @ts-expect-error A single-element array is not a port composition.
 plug({ port: [find], bind: () => (id) => Promise.resolve({ id }) });
-// @ts-expect-error A namespace is not an explicit port composition.
 plug({
   port: { find, count },
+  // @ts-expect-error A namespace is not an explicit port composition.
   bind: () => ({ find: (id: string) => Promise.resolve({ id }), count: () => 1 }),
 });
 operation({

@@ -127,25 +127,25 @@ modelWriter bind(four methods one non-function) -> TypeError: A model writer req
 modelWriter bind(prototype methods) -> ok
 modelWriter detached -> TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions. | ok
 modelWriter other receiver -> ok | TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.
-publisher bind(undefined) -> TypeError: A publisher's implementation must be a function.
-publisher bind(null) -> TypeError: A publisher's implementation must be a function.
-publisher bind(number) -> TypeError: A publisher's implementation must be a function.
-publisher bind(string) -> TypeError: A publisher's implementation must be a function.
+publisher bind(undefined) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher bind(null) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher bind(number) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher bind(string) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
 publisher bind(function) -> ok
-publisher bind(object) -> TypeError: A publisher's implementation must be a function.
-publisher bind(array) -> TypeError: A publisher's implementation must be a function.
-publisher bind(subscribe only) -> TypeError: A publisher's implementation must be a function.
-publisher bind(publish only) -> TypeError: A publisher's implementation must be a function.
-publisher bind(subscribe+publish) -> TypeError: A publisher's implementation must be a function.
-publisher bind(subscribe+publish non-function) -> TypeError: A publisher's implementation must be a function.
-publisher bind(transaction) -> TypeError: A publisher's implementation must be a function.
-publisher bind(transaction non-function) -> TypeError: A publisher's implementation must be a function.
-publisher bind(four methods) -> TypeError: A publisher's implementation must be a function.
-publisher bind(four methods one missing) -> TypeError: A publisher's implementation must be a function.
-publisher bind(four methods one non-function) -> TypeError: A publisher's implementation must be a function.
-publisher bind(prototype methods) -> TypeError: A publisher's implementation must be a function.
-publisher detached -> ok | TypeError: A publisher's implementation must be a function.
-publisher other receiver -> TypeError: A publisher's implementation must be a function. | ok
+publisher bind(object) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher bind(array) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher bind(subscribe only) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher bind(publish only) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher bind(subscribe+publish) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher bind(subscribe+publish non-function) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher bind(transaction) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher bind(transaction non-function) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher bind(four methods) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher bind(four methods one missing) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher bind(four methods one non-function) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher bind(prototype methods) -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher detached -> ok | TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.
+publisher other receiver -> TypeError: A publisher's implementation must be a function, or a broker with send() and its connection. | ok
 topic bind(undefined) -> TypeError: A topic's implementation requires subscribe and publish functions
 topic bind(null) -> TypeError: A topic's implementation requires subscribe and publish functions
 topic bind(number) -> TypeError: A topic's implementation requires subscribe and publish functions
@@ -929,15 +929,15 @@ modelWriter bind(three methods) => TypeError: A model writer requires upsert, up
 modelWriter bind(a method that is not one) => TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.: get upsert, get upsertAll, get delete
 modelWriter bind(empty) => TypeError: A model writer requires upsert, upsertAll, delete and deleteAll functions.: get upsert
 publisher bind(function) => ok kept=given: nothing
-publisher bind(methods of its own) => TypeError: A publisher's implementation must be a function.: nothing
-publisher bind(methods of its prototype) => TypeError: A publisher's implementation must be a function.: nothing
-publisher bind(subscribe only) => TypeError: A publisher's implementation must be a function.: nothing
-publisher bind(publish only) => TypeError: A publisher's implementation must be a function.: nothing
-publisher bind(subscribe+publish non-function) => TypeError: A publisher's implementation must be a function.: nothing
-publisher bind(transaction non-function) => TypeError: A publisher's implementation must be a function.: nothing
-publisher bind(three methods) => TypeError: A publisher's implementation must be a function.: nothing
-publisher bind(a method that is not one) => TypeError: A publisher's implementation must be a function.: nothing
-publisher bind(empty) => TypeError: A publisher's implementation must be a function.: nothing
+publisher bind(methods of its own) => TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.: get send
+publisher bind(methods of its prototype) => TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.: get send
+publisher bind(subscribe only) => TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.: get send
+publisher bind(publish only) => TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.: get send
+publisher bind(subscribe+publish non-function) => TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.: get send
+publisher bind(transaction non-function) => TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.: get send
+publisher bind(three methods) => TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.: get send
+publisher bind(a method that is not one) => TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.: get send
+publisher bind(empty) => TypeError: A publisher's implementation must be a function, or a broker with send() and its connection.: get send
 topic bind(function) => TypeError: A topic's implementation requires subscribe and publish functions: nothing
 topic bind(methods of its own) => TypeError: A topic's implementation requires subscribe and publish functions: get subscribe, get publish
 topic bind(methods of its prototype) => ok kept=new: get subscribe, get publish

@@ -20,20 +20,40 @@ export interface PlugDefinition {
   readonly options: Readonly<Record<string, unknown>>;
 }
 
-export interface Plug<P extends object = object, R extends Requirements = NoRequirements> extends PlugDefinition {
+/** `Implementation` is what its bind() returns, for a consumer that accepts only some implementations of the port. */
+export interface Plug<
+  P extends object = object,
+  R extends Requirements = NoRequirements,
+  Implementation = unknown,
+> extends PlugDefinition {
   readonly port: P;
   readonly requirements: R;
+  readonly bind: (ctx: never) => Implementation;
 }
 
 /** Optional port integrations contribute their typed declaration signatures. */
 export interface PlugOptions<_P extends object, _R extends Requirements> {}
+
+type Contributed<P extends object, R extends Requirements> = PlugOptions<P, R>[keyof PlugOptions<P, R>];
+
+/** The bind() that the integration of a port contributed; never for a value that is no port. */
+type Bind<P extends object, R extends Requirements> = [Contributed<P, R>] extends [never]
+  ? never
+  : Contributed<P, R> extends { readonly bind: infer B extends (ctx: never) => unknown }
+    ? B
+    : never;
+
 export interface PlugFactory {
-  <const P extends object, const R extends Requirements = NoRequirements>(
-    options: RequirementsOptions<R> & { readonly port: P } & PlugOptions<NoInfer<P>, NoInfer<R>>[keyof PlugOptions<
-        NoInfer<P>,
-        NoInfer<R>
-      >],
-  ): Plug<P, NoInfer<R>>;
+  <
+    const P extends object,
+    Implementation extends ReturnType<Bind<NoInfer<P>, NoInfer<R>>>,
+    const R extends Requirements = NoRequirements,
+  >(
+    options: RequirementsOptions<R> & {
+      readonly port: P;
+      readonly bind: (ctx: Parameters<Bind<NoInfer<P>, NoInfer<R>>>[0]) => Implementation;
+    },
+  ): Plug<P, NoInfer<R>, Implementation>;
 }
 
 function declarePlug(

@@ -1,7 +1,7 @@
 import { success } from "@openknot-ts/behavior";
 import { drizzleOutbox } from "@openknot-ts/drizzle-outbox/pg";
 import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow";
-import type { Publish } from "@openknot-ts/flow";
+import type { Broker, BrokerSendOptions } from "@openknot-ts/flow";
 import { command, defaultUnitOfWork, expose, listener, publisher, writer } from "@openknot-ts/flow";
 import { provideFlow } from "@openknot-ts/flow/wire";
 import { health } from "@openknot-ts/health";
@@ -116,7 +116,7 @@ export async function rows(schema: string, query: string): Promise<readonly Reco
 const orders = pgTable("orders", { id: text().primaryKey(), name: text().notNull() });
 const exchange = `openknot-outbox-e2e-${run}`;
 const queue = `${exchange}.orders`;
-const { rabbitConnection, rabbitHealthCheck, rabbitListener, rabbitPublisher } = rabbitTopology({
+const { rabbitHealthCheck, rabbitListener, rabbitPublisher } = rabbitTopology({
   exchanges: [{ exchange, type: "topic", autoDelete: true }],
   queues: [{ queue, arguments: { "x-expires": 60_000 } }],
   routes: [{ exchange, routingKey: "order.placed" }],
@@ -175,25 +175,28 @@ export function outboxApplication(options: OutboxApplicationOptions) {
   });
 
   const rabbit = rabbitPublisher({ exchange, routingKey: "order.placed" }, orderEvents);
-  // The native publisher, observed: every send the outbox makes, and how it ended.
+  // The broker, observed: every send the outbox makes, and how it ended.
   const observed = plug({
     port: orderEvents,
     requirements: rabbit.requirements,
     bind: (dependencies) => {
-      const send = (rabbit.bind as (context: typeof dependencies) => Publish<OrderPlaced>)(dependencies);
-      return async (event, publishOptions) => {
-        const messageId = publishOptions.messageId!;
-        if (hold) {
-          attempts.push({ messageId, order: event.id, outcome: "held" });
-          await new Promise(() => undefined);
-        }
-        try {
-          await send(event, publishOptions);
-        } catch (error) {
-          attempts.push({ messageId, order: event.id, outcome: "failed" });
-          throw error;
-        }
-        attempts.push({ messageId, order: event.id, outcome: "sent" });
+      const broker = (rabbit.bind as (context: typeof dependencies) => Broker<OrderPlaced>)(dependencies);
+      return {
+        connection: broker.connection,
+        async send(event: OrderPlaced, sendOptions: BrokerSendOptions) {
+          const { messageId } = sendOptions;
+          if (hold) {
+            attempts.push({ messageId, order: event.id, outcome: "held" });
+            await new Promise(() => undefined);
+          }
+          try {
+            await broker.send(event, sendOptions);
+          } catch (error) {
+            attempts.push({ messageId, order: event.id, outcome: "failed" });
+            throw error;
+          }
+          attempts.push({ messageId, order: event.id, outcome: "sent" });
+        },
       };
     },
   });
@@ -220,7 +223,7 @@ export function outboxApplication(options: OutboxApplicationOptions) {
                 await (await transaction.current()).insert(orders).values(order);
               },
           }),
-          outbox({ name: "orders", plug: observed, connection: rabbitConnection.publishing }),
+          outbox({ name: "orders", plug: observed }),
           drizzleOutbox({ transaction, ...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }) }),
           outboxControl,
           rabbitListener({ queue, deadLetter: false }, orderPlaced),

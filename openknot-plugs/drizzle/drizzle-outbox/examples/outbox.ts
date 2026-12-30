@@ -48,7 +48,7 @@ const createRole = command<{ readonly id: string; readonly name: string }>()({
   },
 });
 
-// The native "broker" the outbox delivers to after the commit
+// The "broker" the outbox delivers to after the commit: its send() resolves once the message is taken
 const bus = new EventEmitter<{ roleCreated: [RoleCreated, string | undefined] }>();
 bus.on("roleCreated", (event, messageId) => console.log(`delivered ${event.name} as ${messageId}`));
 
@@ -56,7 +56,10 @@ const transaction = unit({ factory: () => drizzleUnitOfWork({ database }) });
 
 const roleEventsBus = plug({
   port: roleEvents,
-  bind: () => (event, options) => void bus.emit("roleCreated", event, options.messageId),
+  bind: () => ({
+    connection: undefined,
+    send: async (event, { messageId }) => void bus.emit("roleCreated", event, messageId),
+  }),
 });
 
 const application = defineApplication({

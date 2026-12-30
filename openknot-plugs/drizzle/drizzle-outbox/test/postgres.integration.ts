@@ -1,7 +1,6 @@
 import { drizzleOutbox } from "../src/pg.ts";
 import { reader, success } from "@openknot-ts/behavior";
 import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow";
-import type { PublishOptions } from "@openknot-ts/flow";
 import { command, defaultUnitOfWork, publisher, UnitOfWorkError, writer } from "@openknot-ts/flow";
 import type {} from "@openknot-ts/flow/wire";
 import { outbox, outboxStore } from "@openknot-ts/outbox";
@@ -65,8 +64,13 @@ function application() {
   });
   const native = plug({
     port: events,
-    bind: () => (message: { readonly name: string }, _options: PublishOptions) =>
-      void (sent.push(message), delivered.resolve()),
+    bind: () => ({
+      connection: undefined,
+      async send(message: { readonly name: string }) {
+        sent.push(message);
+        delivered.resolve();
+      },
+    }),
   });
   const definitions = [
     change,

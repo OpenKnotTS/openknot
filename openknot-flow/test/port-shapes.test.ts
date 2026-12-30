@@ -84,7 +84,7 @@ test("model writer, publisher, topic, broadcast and unit of work keep their own 
       same: true,
       bindingMarker: "@openknot-ts/flow/publisher-binding",
       key: "publisher",
-      message: "A publisher's implementation must be a function.",
+      message: "A publisher's implementation must be a function, or a broker with send() and its connection.",
     },
   ] as const;
   for (const { port, kind, marker, extra, implementation, same, bindingMarker, key, message } of cases) {

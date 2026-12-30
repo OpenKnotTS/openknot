@@ -4,7 +4,7 @@ import { outbox, outboxControl, outboxStore } from "../src/index.ts";
 import { error, failure, success } from "@openknot-ts/behavior";
 import type { ErrorReport } from "@openknot-ts/error-reporting";
 import { errorReporter } from "@openknot-ts/error-reporting/wire";
-import type { PublishOptions, UnitOfWorkImplementation } from "@openknot-ts/flow";
+import type { BrokerSendOptions, PublishOptions, UnitOfWorkImplementation } from "@openknot-ts/flow";
 import { command, defaultUnitOfWork, PostCommitError, publisher } from "@openknot-ts/flow";
 import type {} from "@openknot-ts/flow/wire";
 import { health, healthProbes } from "@openknot-ts/health";
@@ -90,6 +90,9 @@ function memory() {
     },
     async renew(ids, owner) {
       const owned = rows.filter((row) => ids.includes(row.id) && row.owner === owner);
+      for (const row of owned) {
+        row.until = Date.now() + lease;
+      }
       return owned.length === ids.length;
     },
     async heldFor(name, owner) {
@@ -161,31 +164,44 @@ function memory() {
   return { rows, uow, store, until, seed };
 }
 
-/**
- * Counts the timers the dispatcher sets to deliver again, for as long as the test runs; they are what a claim that
- * could have been repeated at once would otherwise have needed.
- */
-function watchDeliveryTimers() {
+/** Records the waits after which the dispatcher reads its name again, for as long as the test runs. */
+function watchWaits() {
   const original = globalThis.setTimeout;
-  let count = 0;
+  const waits: unknown[] = [];
   globalThis.setTimeout = ((handler: unknown, ...rest: unknown[]) => {
     if (typeof handler === "function" && handler.name === "deliver") {
-      count++;
+      waits.push(rest[0]);
     }
     return (original as (...args: unknown[]) => unknown)(handler, ...rest);
   }) as typeof setTimeout;
   return {
-    get count() {
-      return count;
-    },
+    waits,
     stop() {
       globalThis.setTimeout = original;
     },
   };
 }
 
+/** Lets everything that waits for no timer happen: the fakes answer within microtasks. */
+const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** A broker's connection, lost and restored by the test. */
+function fakeConnection() {
+  const watchers = new Set<Parameters<ConnectionWatch["watch"]>[0]>();
+  return {
+    watchers,
+    watch(handlers: Parameters<ConnectionWatch["watch"]>[0]) {
+      watchers.add(handlers);
+      return () => void watchers.delete(handlers);
+    },
+    lost: () => watchers.forEach((each) => each.lost()),
+    restored: () => watchers.forEach((each) => each.restored()),
+  };
+}
+
 /**
- * Watches a scenario's delivery rounds through its store: what heldFor answered, and the failures a round reported.
+ * Watches a scenario's delivery rounds through its store: what heldFor answered about who holds the name, leaving out
+ * the question how long a claim lasts, and the failures a round reported.
  * Wrap the store's other stubs first, then call this. `finished` waits for the answer that ends a round, the normal end
  * of a drain, and asserts that nothing failed and that the answer was undefined.
  */
@@ -196,6 +212,9 @@ function watchRounds(store: OutboxStore) {
   const heldFor = store.heldFor;
   store.heldFor = async (...args) => {
     const held = await heldFor(...args);
+    if (args[1].endsWith(":lease")) {
+      return held;
+    }
     answers.push(held);
     if (held === undefined) {
       ended.resolve();
@@ -211,7 +230,7 @@ function watchRounds(store: OutboxStore) {
     reporter,
     async finished(label?: string) {
       await ended.promise;
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await settled();
       assert.deepEqual(
         failures.map((report) => report.error),
         [],
@@ -233,8 +252,8 @@ const Rejected = error("Rejected");
 
 function scenario(
   options: {
-    readonly send?: (message: Event, options: PublishOptions) => void | Promise<void>;
-    readonly connection?: Definition;
+    readonly send?: (message: Event, options: BrokerSendOptions) => void | Promise<void>;
+    readonly connection?: ConnectionWatch;
     readonly batchSize?: number;
   } = {},
 ) {
@@ -247,11 +266,14 @@ function scenario(
   const events = publisher<Event>();
   const native = plug({
     port: events,
-    bind: () => async (message: Event, publishOptions: PublishOptions) => {
-      await options.send?.(message, publishOptions);
-      const { messageId: id, propagation } = publishOptions;
-      sent.push({ message, id, ...(propagation === undefined ? {} : { propagation }) });
-    },
+    bind: () => ({
+      connection: options.connection,
+      async send(message: Event, sendOptions: BrokerSendOptions) {
+        await options.send?.(message, sendOptions);
+        const { messageId: id, propagation } = sendOptions;
+        sent.push({ message, id, ...(propagation === undefined ? {} : { propagation }) });
+      },
+    }),
   });
   const change = command<Event>()({
     requirements: { events },
@@ -267,7 +289,6 @@ function scenario(
       name: "events",
       plug: native,
       ...(options.batchSize === undefined ? {} : { batchSize: options.batchSize }),
-      ...(options.connection === undefined ? {} : { connection: options.connection as never }),
     }),
     unit({ provides: outboxStore, factory: () => state.store }),
     plug({ port: defaultUnitOfWork, bind: () => state.uow }),
@@ -467,7 +488,7 @@ test("a delivery requested at any moment while a round ends gets another round",
     const requested = Promise.withResolvers<void>();
     const app = await start();
     try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await settled();
       store.heldFor = (...args) => {
         store.heldFor = heldFor;
         const answer = heldFor(...args);
@@ -484,7 +505,7 @@ test("a delivery requested at any moment while a round ends gets another round",
       };
       app.resolve(outboxControl).deliver("events");
       await requested.promise;
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await settled();
       assert.equal(sent.length, 1, `requested ${microtasks} microtasks after the last read`);
     } finally {
       await app.stop();
@@ -549,10 +570,10 @@ test("a record a crashed instance still holds leaves once that instance's lease 
 });
 
 test(
-  "a lease expiring between claim and heldFor is claimed again at once, without a timer",
+  "a lease expiring between claim and heldFor is claimed again at once, without a wait",
   { timeout: 1000 },
   async () => {
-    const timers = watchDeliveryTimers();
+    const timers = watchWaits();
     const { start, sent, seed, store, rows, until } = scenario();
     seed("events", { name: "orphaned" }, { owner: "crashed", until: Date.now() + 60_000 });
     const heldFor = store.heldFor;
@@ -571,7 +592,7 @@ test(
       assert.deepEqual(sent[0]!.message, { name: "orphaned" });
       await rounds.finished();
       assert.deepEqual(rounds.answers, [0, undefined]);
-      assert.equal(timers.count, 0);
+      assert.deepEqual(timers.waits, [30_000]);
     } finally {
       timers.stop();
       await app.stop();
@@ -582,9 +603,7 @@ test(
 test("stopping during heldFor prevents a new claim when the lease expires", { timeout: 1000 }, async () => {
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
-  const unwatched = Promise.withResolvers<void>();
-  const connection = unit({ factory: () => ({ watch: () => () => unwatched.resolve() }) });
-  const { start, seed, store, rows } = scenario({ connection });
+  const { start, seed, store, rows } = scenario();
   seed("events", { name: "held" }, { owner: "other", until: Date.now() + lease });
   const claim = store.claim;
   let claims = 0;
@@ -603,7 +622,7 @@ test("stopping during heldFor prevents a new claim when the lease expires", { ti
   try {
     await entered.promise;
     const stopped = app.stop();
-    await unwatched.promise;
+    await settled();
     resume.resolve();
     await stopped;
     assert.equal(claims, 1);
@@ -632,7 +651,7 @@ test("an active lease does not cause immediate claim retries", { timeout: 1000 }
   const app = await start();
   try {
     await checked.promise;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await settled();
     assert.equal(claims, 1);
     assert.equal(sent.length, 0);
   } finally {
@@ -641,11 +660,11 @@ test("an active lease does not cause immediate claim retries", { timeout: 1000 }
 });
 
 test(
-  "a lease that changes again during the second claim is still claimed again, without a timer",
+  "a lease that changes again during the second claim is still claimed again, without a wait",
   { timeout: 2000 },
   async () => {
     for (const second of ["released", "expires"] as const) {
-      const timers = watchDeliveryTimers();
+      const timers = watchWaits();
       const { start, sent, seed, store, rows, until } = scenario();
       seed("events", { name: "orphaned" }, { owner: "crashed", until: Date.now() + 60_000 });
       const claim = store.claim;
@@ -677,7 +696,7 @@ test(
         await until(() => sent.length === 1 && rows.length === 0);
         assert.deepEqual(sent[0]!.message, { name: "orphaned" }, second);
         await rounds.finished(second);
-        assert.equal(timers.count, 0, second);
+        assert.deepEqual(timers.waits, [30_000], second);
       } finally {
         timers.stop();
         await app.stop();
@@ -763,15 +782,7 @@ test(
 
 test("a restored connection delivers what a failed send left, and stopping stops watching", async () => {
   let down = true;
-  const watchers = new Set<{ readonly restored: () => void }>();
-  const connection = unit({
-    factory: () => ({
-      watch(handlers: { readonly lost: () => void; readonly restored: () => void }) {
-        watchers.add(handlers);
-        return () => void watchers.delete(handlers);
-      },
-    }),
-  });
+  const connection = fakeConnection();
   const { start, change, sent, rows, until } = scenario({
     connection,
     send: () => {
@@ -784,16 +795,14 @@ test("a restored connection delivers what a failed send left, and stopping stops
   try {
     await app.withScope((scope) => scope.resolve(change)({ name: "waiting" }));
     await until(() => rows[0]?.attempts === 1);
-    assert.equal(watchers.size, 1);
+    assert.equal(connection.watchers.size, 1);
     down = false;
-    for (const watcher of watchers) {
-      watcher.restored();
-    }
+    connection.restored();
     await until(() => sent.length === 1 && rows.length === 0);
   } finally {
     await app.stop();
   }
-  assert.equal(watchers.size, 0);
+  assert.equal(connection.watchers.size, 0);
 });
 
 test("a claim another owner takes over during a send stops the batch before its next record", async () => {
@@ -873,10 +882,8 @@ test("deliveries do not run in the async context of the request that committed",
 test("stopping waits for a send in flight and leaves the rest pending", async () => {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  // The dispatcher stops watching its connection as it begins to stop: only then does the send in flight end.
-  const connection = unit({ factory: (): ConnectionWatch => ({ watch: () => release.resolve }) });
   const { start, sent, rows, seed } = scenario({
-    connection,
+    connection: fakeConnection(),
     send: async () => {
       entered.resolve();
       await release.promise;
@@ -884,9 +891,13 @@ test("stopping waits for a send in flight and leaves the rest pending", async ()
   });
   seed("events", { name: "one" });
   seed("events", { name: "two" });
-  const app = await start([connection]);
+  const app = await start();
   await entered.promise;
-  await app.stop();
+  const stopped = app.stop();
+  await settled();
+  assert.equal(sent.length, 0);
+  release.resolve();
+  await stopped;
   assert.deepEqual(
     sent.map((each) => each.message.name),
     ["one"],
@@ -899,7 +910,13 @@ test("stopping waits for a send in flight and leaves the rest pending", async ()
 
 test("a name is declared once, and a publication needs a Unit of Work", async () => {
   const { start, events } = scenario();
-  const duplicate = outbox({ name: "events", plug: plug({ port: publisher<Event>(), bind: () => () => undefined }) });
+  const duplicate = outbox({
+    name: "events",
+    plug: plug({
+      port: publisher<Event>(),
+      bind: () => ({ connection: undefined, send: async () => undefined }),
+    }),
+  });
   await assert.rejects(start([duplicate]), /'events' is declared more than once/);
 
   const app = await start();
@@ -910,6 +927,210 @@ test("a name is declared once, and a publication needs a Unit of Work", async ()
     );
   } finally {
     await app.stop();
+  }
+});
+
+test("an outbox takes only a broker's plug", async () => {
+  const { start } = scenario();
+  const ordinary = plug({ port: publisher<Event>(), bind: () => async () => undefined });
+  // @ts-expect-error its bind() returns a function, which says nothing about whether a message was taken.
+  const refused = outbox({ name: "ordinary", plug: ordinary });
+  await assert.rejects(start([refused]), /'ordinary' requires a plug whose bind\(\) returns a broker/);
+});
+
+test("failed sends are repeated after 2 seconds, doubling up to 60, until one succeeds", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let down = true;
+  let sends = 0;
+  const { start, seed, sent } = scenario({
+    send: () => {
+      sends++;
+      if (down) {
+        throw new Error("broker unavailable");
+      }
+    },
+  });
+  seed("events", { name: "first" });
+  const app = await start();
+  try {
+    await settled();
+    let expected = 1;
+    for (const wait of [2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000]) {
+      t.mock.timers.tick(wait - 1);
+      await settled();
+      assert.equal(sends, expected, `before ${wait}`);
+      t.mock.timers.tick(1);
+      await settled();
+      assert.equal(sends, ++expected, `after ${wait}`);
+    }
+    down = false;
+    t.mock.timers.tick(60_000);
+    await settled();
+    assert.equal(sent.length, 1);
+
+    // A success starts the waits over.
+    down = true;
+    seed("events", { name: "second" });
+    app.resolve(outboxControl).deliver("events");
+    await settled();
+    down = false;
+    t.mock.timers.tick(2_000);
+    await settled();
+    assert.deepEqual(
+      sent.map((each) => each.message.name),
+      ["first", "second"],
+    );
+  } finally {
+    await app.stop();
+  }
+});
+
+test("a round that fails on the store is repeated without new traffic", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { start, seed, sent, store } = scenario();
+  const claim = store.claim;
+  store.claim = async () => {
+    store.claim = claim;
+    throw new Error("store unavailable");
+  };
+  seed("events", { name: "left" });
+  const reporter = unit({ provides: errorReporter, factory: () => () => undefined });
+  const app = await start([reporter]);
+  try {
+    await settled();
+    assert.equal(sent.length, 0);
+    t.mock.timers.tick(2_000);
+    await settled();
+    assert.equal(sent.length, 1);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("an idle instance delivers within 30 seconds what another one left, and a stopped one reads no more", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { start, seed, sent, store } = scenario();
+  let claims = 0;
+  const claim = store.claim;
+  store.claim = (...args) => {
+    claims++;
+    return claim(...args);
+  };
+  const app = await start();
+  try {
+    await settled();
+    seed("events", { name: "orphaned" }, { owner: "crashed", until: 0 });
+    t.mock.timers.tick(30_000);
+    await settled();
+    assert.equal(sent.length, 1);
+  } finally {
+    await app.stop();
+  }
+  const before = claims;
+  t.mock.timers.tick(120_000);
+  await settled();
+  assert.equal(claims, before);
+});
+
+test(
+  "a send the broker does not answer while its claim lasts is given up and repeated",
+  { timeout: 5_000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const signals: (AbortSignal | undefined)[] = [];
+    const { start, seed, sent, rows } = scenario({
+      send: (_message, { signal }) => {
+        signals.push(signal);
+        return signals.length === 1 ? new Promise<void>(() => undefined) : undefined;
+      },
+    });
+    seed("events", { name: "first" });
+    seed("events", { name: "second" });
+    const app = await start();
+    try {
+      await settled();
+      assert.deepEqual([signals.length, signals[0]!.aborted], [1, false]);
+      // A claim lasts through the millisecond it ends in.
+      t.mock.timers.tick(lease + 1);
+      await settled();
+      assert.equal(signals[0]!.aborted, true);
+      assert.deepEqual(
+        rows.map((row) => [row.attempts, row.owner]),
+        [
+          [1, undefined],
+          [0, undefined],
+        ],
+      );
+      t.mock.timers.tick(2_000);
+      await settled();
+      assert.deepEqual(
+        sent.map((each) => [each.message.name, each.id]),
+        [
+          ["first", "seed-1"],
+          ["second", "seed-2"],
+        ],
+      );
+    } finally {
+      await app.stop();
+    }
+  },
+);
+
+test("a delivery renews only the record it sends next, before it removes the one it sent", async () => {
+  const { start, seed, store, rows, until } = scenario();
+  const calls: string[] = [];
+  const { renew, complete } = store;
+  store.renew = (ids, owner) => {
+    calls.push(`renew ${ids.join()}`);
+    return renew(ids, owner);
+  };
+  store.complete = (ids) => {
+    calls.push(`complete ${ids.join()}`);
+    return complete(ids);
+  };
+  for (const name of ["one", "two", "three"]) {
+    seed("events", { name });
+  }
+  const app = await start();
+  try {
+    await until(() => rows.length === 0);
+    assert.deepEqual(calls, ["renew seed-2", "complete seed-1", "renew seed-3", "complete seed-2", "complete seed-3"]);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("stopping does not wait for a message whose connection is lost", { timeout: 5_000 }, async () => {
+  for (const when of ["before", "during"] as const) {
+    const connection = fakeConnection();
+    const entered = Promise.withResolvers<void>();
+    const { start, seed, sent, rows } = scenario({
+      connection,
+      send: () => {
+        entered.resolve();
+        return new Promise<void>(() => undefined);
+      },
+    });
+    seed("events", { name: "unanswered" });
+    const app = await start();
+    await entered.promise;
+    if (when === "before") {
+      connection.lost();
+    }
+    const stopped = app.stop();
+    if (when === "during") {
+      await settled();
+      connection.lost();
+    }
+    await stopped;
+    assert.equal(sent.length, 0, when);
+    // It is stored for the next start, and nobody holds it.
+    assert.deepEqual(
+      rows.map((row) => [row.id, row.owner]),
+      [["seed-1", undefined]],
+      when,
+    );
+    assert.equal(connection.watchers.size, 0, when);
   }
 });
 

@@ -1,9 +1,10 @@
 import type { ResolvedPublisher, ResolvedRequirement } from "../src/index.ts";
 import { expose, publisher } from "../src/index.ts";
+import type { BrokerPlug } from "../src/wire.ts";
 import { provideFlow } from "../src/wire.ts";
 import { operation, success, updated } from "@openknot-ts/behavior";
-import { plug } from "@openknot-ts/wire";
-import type { Resolved } from "@openknot-ts/wire";
+import { plug, unit } from "@openknot-ts/wire";
+import type { ConnectionWatch, Resolved } from "@openknot-ts/wire";
 
 type Message = { readonly type: "changed"; readonly id: string } | { readonly type: "deleted"; readonly id: string };
 const changes = publisher<Message>();
@@ -29,6 +30,33 @@ plug({
 });
 // @ts-expect-error The publisher retains its authored message type.
 plug({ port: changes, bind: () => (_message: number) => {} });
+const client = unit({
+  factory: () => ({
+    watch: { watch: () => () => undefined } satisfies ConnectionWatch,
+    send: async (_message: string, _id: string): Promise<void> => undefined,
+  }),
+});
+declare function takesBroker<M>(plug: BrokerPlug<M, any>): void;
+// A broker is recognised by what its bind() returns, without a declaration.
+const brokered = plug({
+  port: changes,
+  requirements: { client },
+  bind: ({ client }) => ({
+    connection: client.watch,
+    send: (message, { messageId }) => client.send(message.id, messageId),
+  }),
+});
+takesBroker<Message>(brokered);
+takesBroker<Message>(plug({ port: changes, bind: () => ({ connection: undefined, send: async () => undefined }) }));
+const ordinary = plug({ port: changes, bind: () => (message) => void message.id });
+// @ts-expect-error A publisher that is a function says nothing about when its message is taken.
+takesBroker<Message>(ordinary);
+// @ts-expect-error A broker names its connection, or says that it has none.
+plug({ port: changes, bind: () => ({ send: async () => undefined }) });
+// @ts-expect-error A broker's send answers with a promise.
+plug({ port: changes, bind: () => ({ connection: undefined, send: () => undefined }) });
+// @ts-expect-error A broker keeps the publisher's message type.
+plug({ port: changes, bind: () => ({ connection: undefined, send: async (_message: number) => undefined }) });
 // @ts-expect-error Business operations cannot publish infrastructure messages.
 operation({ requirements: { changes }, run: () => success({ output: updated(1) }) });
 expose<string>()({

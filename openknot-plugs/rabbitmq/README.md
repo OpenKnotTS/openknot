@@ -67,9 +67,9 @@ const publishing = rabbitPublisher(roleEvents);
 | Member | Description |
 | --- | --- |
 | `rabbitListener(config?, listener)` | A listener binding. `config` names the queue (optional with one queue) and native consumer fields: `qos`, `concurrency`, `consumerTag`, `exclusive`, a Standard Schema `schema`, `retryDelaysMs` and `deadLetter` ([failures](#failures)). |
-| `rabbitPublisher(config?, publisher)` | A publisher binding. `config` names the route (optional with one route), `properties` (AMQP fields or a function of the message), native `publisher` options such as `maxAttempts`, `confirmTimeoutMs`, and `configure(publisher)` for native setup and events. |
+| `rabbitPublisher(config?, publisher)` | A publisher binding, which is a [broker](../../openknot-flow/README.md#brokers): `outbox()` takes it as it is. `config` names the route (optional with one route), `properties` (AMQP fields or a function of the message), native `publisher` options such as `maxAttempts`, `confirmTimeoutMs`, and `configure(publisher)` for native setup and events. |
 | `rabbitHealthCheck({ name?, timeoutMs? })` | Up while every connection the selected bindings opened is ready; down while one is lost or blocked by the broker. It opens none itself. |
-| `rabbitConnection.publishing`, `rabbitConnection.consuming` | Each connection as a `ConnectionWatch`; the outbox takes `publishing`. It is lost while the broker blocks it as well. |
+| `rabbitConnection.publishing`, `rabbitConnection.consuming` | Each connection as a `ConnectionWatch`. It is lost while the broker blocks it as well. |
 | `rabbitNativeConnection.publishing`, `rabbitNativeConnection.consuming` | The native connection references. |
 
 Package exports: `rabbitTopology`, `rabbit` (the default connections), `rabbitClient({ requirements?, create, startupTimeoutMs? })`, `rabbitErrors`, `rabbitConnectionOf(connection)`.
@@ -114,7 +114,8 @@ const bindings = rabbitTopology({ connection, exchanges, queues, routes });
 - `Connected to RabbitMQ for consuming`, or `publishing`, is logged at startup, `RabbitMQ blocked the publishing connection` when the broker blocks it, and `RabbitMQ publishing connection restored` after each outage or block.
 - A delivery is acknowledged after the whole Flow execution: handler, Unit of Work, hooks, effects and confirmed publications.
 - Publications are JSON, persistent, confirmed and mandatory: an unroutable message or a negative confirm rejects the call. One send attempt by default.
-- A publication waits at most `confirmTimeoutMs`, 20 seconds by default. While the broker blocks the connection nothing is written, so a publication that reaches the limit there was not sent; one that was written without a confirm may still be delivered.
+- A publication waits at most `confirmTimeoutMs`, 20 seconds by default. While the broker blocks the connection nothing is written, so a publication that reaches the limit there was not sent; one that was written without a confirm may still be delivered. Cancelling its `signal` ends the wait only when no answer can come: before it is written, or once the connection is lost.
+- The `messageId` is the one given to `publish(message, { messageId })`, such as the outbox's, or else a new one.
 - Unreturnable failures (connection errors, topology recovery, and deliveries that fail to decode before reaching Flow, with the queue and message id; a connection error names its connection in `openknot.rabbitmq.connection`) go to `rabbitErrors`, which hands each to [`unattendedFailures`](../../openknot-capabilities/error-reporting/README.md#failures-no-caller-receives): logged as `openknot.rabbitmq failed` and reported when a reporter is bound. Rebind `rabbitErrors` with `unit({ provides: rabbitErrors, factory })` to handle them elsewhere. A listener's own failures are logged and reported once by Flow.
 - Shutdown stops intake, drains admitted deliveries, closes publishers after outstanding confirms, then the connections. While the broker is out of reach it waits for the admitted deliveries only. A blocked connection is closed at once, since the broker answers nothing on it, and one that stops answering when the application's `stopTimeoutMs` passes.
 - With tracing, publications create producer spans and propagate only the configured fields; the actor never enters headers.

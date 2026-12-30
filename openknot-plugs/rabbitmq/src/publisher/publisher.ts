@@ -58,10 +58,19 @@ export function rabbitmqPublisher<Message>(
     blocked = undefined;
   };
 
-  /** Runs send once the broker accepts publications; both share one limit, and only past the first is the outcome open. */
-  async function confirmed(send: () => Promise<void>): Promise<void> {
+  /**
+   * Runs send once the broker accepts publications; both share one limit, and only past the first is the outcome open.
+   * Cancellation ends the wait when no answer can come: before anything is written, or on a lost connection.
+   */
+  async function confirmed(send: () => Promise<void>, signal: AbortSignal | undefined): Promise<void> {
     const overdue = Promise.withResolvers<never>();
     let sent = false;
+    const cancel = () => {
+      if (!sent || !connection.ready) {
+        overdue.reject(signal?.reason);
+      }
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
     const timer = setTimeout(
       () =>
         overdue.reject(
@@ -80,6 +89,7 @@ export function rabbitmqPublisher<Message>(
       sent = true;
       await Promise.race([send(), overdue.promise]);
     } finally {
+      signal?.removeEventListener("abort", cancel);
       clearTimeout(timer);
     }
   }
@@ -148,18 +158,20 @@ export function rabbitmqPublisher<Message>(
           // The confirm settles the send: the broker took the message, and its topology decides where it goes.
           try {
             const body = encode(message);
-            await confirmed(() =>
-              publisher.send(
-                {
-                  ...supplied,
-                  messageId,
-                  headers: { ...headers, ...propagation },
-                  exchange,
-                  routingKey: key,
-                  ...(options.mandatory === undefined ? {} : { mandatory: options.mandatory }),
-                },
-                body,
-              ),
+            await confirmed(
+              () =>
+                publisher.send(
+                  {
+                    ...supplied,
+                    messageId,
+                    headers: { ...headers, ...propagation },
+                    exchange,
+                    routingKey: key,
+                    ...(options.mandatory === undefined ? {} : { mandatory: options.mandatory }),
+                  },
+                  body,
+                ),
+              execution.signal,
             );
             if (options.mandatory === true) {
               // The SDK dispatches basic.return with setImmediate, after resolving the native confirm.

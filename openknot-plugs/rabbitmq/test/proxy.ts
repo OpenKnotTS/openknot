@@ -50,6 +50,10 @@ export async function brokerProxy(t: TestContext, url: string) {
       down = true;
       this.disconnect();
     },
+    /** Accepts connections again after an outage. */
+    restore() {
+      down = false;
+    },
     disconnect() {
       for (const socket of sockets) {
         socket.destroy();

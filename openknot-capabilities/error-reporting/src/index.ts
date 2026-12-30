@@ -19,6 +19,7 @@ export interface ErrorReport {
   readonly attributes?: Readonly<Record<string, string | number | boolean>> | undefined;
 }
 
+/** It may be asynchronous: nothing waits for it, and its failure is logged. */
 export type ErrorReporter = (report: ErrorReport) => void;
 
 /** A failure no caller receives: where it failed, and what identifies the failing instance. */

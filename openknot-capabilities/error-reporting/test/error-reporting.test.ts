@@ -27,34 +27,44 @@ test("a custom kind selects expected failures by any rule", () => {
   assert.equal(isReported(report(new RangeError("bad"), true), [typeErrors]), false);
 });
 
-test("a failing reporter never fails the work that reports, and its failure is logged", async () => {
-  const records: LogRecord[] = [];
-  const crash = new Error("crash");
-  const down = new Error("reporter down");
-  const recorded = unit({
-    provides: logging,
-    factory: () => ({ write: (record: LogRecord) => void records.push(record) }),
-  });
-  const reporter = unit({
-    provides: errorReporter,
-    factory: () => () => {
-      throw down;
+for (const [kind, fail] of [
+  [
+    "synchronous",
+    (cause: Error) => {
+      throw cause;
     },
+  ],
+  ["asynchronous", (cause: Error) => Promise.reject(cause)],
+] as const) {
+  test(`a failing ${kind} reporter never fails the work that reports, and its failure is logged`, async () => {
+    const records: LogRecord[] = [];
+    const crash = new Error("crash");
+    const down = new Error("reporter down");
+    const recorded = unit({
+      provides: logging,
+      factory: () => ({ write: (record: LogRecord) => void records.push(record) }),
+    });
+    const reporter = unit({
+      provides: errorReporter,
+      factory: () => () => fail(down),
+    });
+    const app = await runApplication(
+      defineApplication({ modules: [composeModule({ providers: { reports: errorReports, recorded, reporter } })] }),
+      { env: { LOG_LEVEL: "warn" } },
+    );
+    try {
+      assert.doesNotThrow(() => app.resolve(errorReports)(report(crash, false)));
+      // An unhandled rejection would fail this test.
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      await app.stop();
+    }
+    assert.deepEqual(
+      records.map((record) => [record.level, record.message, record.attributes]),
+      [["error", "openknot.error-reporting failed", { error: down, reported: crash }]],
+    );
   });
-  const app = await runApplication(
-    defineApplication({ modules: [composeModule({ providers: { reports: errorReports, recorded, reporter } })] }),
-    { env: { LOG_LEVEL: "warn" } },
-  );
-  try {
-    assert.doesNotThrow(() => app.resolve(errorReports)(report(crash, false)));
-  } finally {
-    await app.stop();
-  }
-  assert.deepEqual(
-    records.map((record) => [record.level, record.message, record.attributes]),
-    [["error", "openknot.error-reporting failed", { error: down, reported: crash }]],
-  );
-});
+}
 
 test("an unattended failure is always logged, and reported as unexpected once a reporter is bound", async () => {
   const failure = new Error("connection lost");

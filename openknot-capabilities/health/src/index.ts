@@ -133,8 +133,15 @@ export const healthProbes = unit({
 
     // The checks whose last result was down: probes ask every few seconds, so only a change is logged.
     const down = new Set<string>();
+    // Probes overlap when a check is slow: a result older than the last one read is no change.
+    let probes = 0;
+    const latest = new Map<string, number>();
 
-    function logChange(name: string, { status, error }: CheckResult): void {
+    function logChange(name: string, probe: number, { status, error }: CheckResult): void {
+      if (probe < (latest.get(name) ?? 0)) {
+        return;
+      }
+      latest.set(name, probe);
       if (status === "up") {
         if (down.delete(name)) {
           logger.info(`Health check '${name}' is up again`);
@@ -149,12 +156,13 @@ export const healthProbes = unit({
       liveness: () => (applicationStatus() === "stopped" ? "down" : "up"),
       readiness: () => (applicationStatus() === "ready" ? "up" : "down"),
       async health(options: HealthCheckOptions): Promise<HealthReport> {
+        const probe = ++probes;
         const results = await Promise.all(
           healthChecks.map(async (check) => {
             const result = await run(check, options);
             // A check that its caller cut short says nothing about what it checks.
             if (!options.signal.aborted) {
-              logChange(check.name, result);
+              logChange(check.name, probe, result);
             }
             return [check.name, result.status] as const;
           }),

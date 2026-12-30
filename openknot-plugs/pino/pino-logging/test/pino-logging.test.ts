@@ -29,6 +29,14 @@ test("records reach pino with their level, message, attributes and serialized er
   );
 });
 
+test("a failed error report keeps the error that it was reporting", () => {
+  const { lines, instance } = capture();
+  const attributes = { error: new Error("reporter down"), reported: new Error("connection reset") };
+  pinoLogging(instance).write({ level: "error", message: "openknot.error-reporting failed", attributes });
+  const reported = lines[0]?.reported as { readonly message: string } | undefined;
+  assert.equal(reported?.message, "connection reset");
+});
+
 test("the module replaces the console default with the instance its requirements build", async () => {
   const { lines, instance } = capture();
   const native = unit({ factory: () => instance });

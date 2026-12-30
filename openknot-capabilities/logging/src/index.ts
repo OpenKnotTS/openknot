@@ -1,3 +1,5 @@
+import { isThenable } from "@openknot-ts/wire/internal/synchronous";
+
 /** Marks the `/wire` logger reference, so layers recognize it without loading Wire. */
 export const LoggerMarker = Symbol.for("@openknot-ts/logging/logger");
 
@@ -78,10 +80,15 @@ export function createLogger(logging: Logging, options: LoggerOptions = {}): Log
       if (levels.indexOf(level) < minimum) {
         return;
       }
+      const failed = (error: unknown) => console.error("A log record could not be written.", { level, message, error });
       try {
-        logging.write(Object.freeze({ level, message, attributes: merge(inherited, attributes, correlation?.()) }));
+        const record = Object.freeze({ level, message, attributes: merge(inherited, attributes, correlation?.()) });
+        const writing: unknown = logging.write(record);
+        if (isThenable(writing)) {
+          writing.then(undefined, failed);
+        }
       } catch (error) {
-        console.error("A log record could not be written.", { level, message, error });
+        failed(error);
       }
     };
 

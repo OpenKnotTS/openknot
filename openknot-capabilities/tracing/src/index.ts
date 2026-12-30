@@ -43,6 +43,15 @@ function once<T>(work: () => Promise<T>): () => Promise<T> {
   return () => (pending ??= Promise.resolve().then(work));
 }
 
+/** The work as instrumentation gets it: its rejection is the caller's, also while the instrumentation has yet to await it. */
+function observed<T>(execute: () => Promise<T>): () => Promise<T> {
+  return () => {
+    const pending = execute();
+    pending.catch(() => undefined);
+    return pending;
+  };
+}
+
 /**
  * Instrumentation must not fail business work or execute it more than once: whatever the instrumented call does,
  * the work runs once and its own result or rejection is the one returned.
@@ -61,7 +70,7 @@ export async function withTrace<T>(tracing: Tracing | undefined, span: TraceSpan
     return work();
   }
   const execute = once(work);
-  return shielded(() => tracing.run(span, execute), execute);
+  return shielded(() => tracing.run(span, observed(execute)), execute);
 }
 
 /** W3C Trace Context, the carrier fields transports select when no implementation names its own. */
@@ -93,13 +102,13 @@ export function capturePropagation(tracing: Tracing | undefined): PropagationCar
  * return the same result, and a binding that fails, now or when called, runs it without that context.
  */
 export function bindTrace<T>(tracing: Tracing | undefined, work: () => Promise<T>): () => Promise<T> {
-  if (tracing === undefined) {
-    return work;
-  }
   const execute = once(work);
+  if (tracing === undefined) {
+    return execute;
+  }
   let bound: () => Promise<T>;
   try {
-    bound = tracing.bind(execute);
+    bound = tracing.bind(observed(execute));
   } catch {
     return execute;
   }

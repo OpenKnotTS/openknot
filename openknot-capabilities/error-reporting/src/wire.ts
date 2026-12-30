@@ -1,6 +1,7 @@
 import type { ErrorReporter, UnattendedFailures } from "./index.ts";
 import { logger } from "@openknot-ts/logging/wire";
 import { optional, unit } from "@openknot-ts/wire";
+import { isThenable } from "@openknot-ts/wire/internal/synchronous";
 
 /**
  * Implementations provide it with ordinary Wire composition, such as `provideSentry()`; Flow and plugs hand their reports
@@ -10,7 +11,7 @@ export const errorReporter = unit.contract<ErrorReporter>();
 
 /**
  * Delivers a report to the application's reporter when one is bound. Reporting never fails the work that reports: a
- * reporter's own failure is logged through the application's `logger` with the error it was reporting.
+ * reporter's own failure, thrown or rejected, is logged through the application's `logger` with the error it was reporting.
  */
 export const errorReports = unit({
   requirements: { logger, reporter: optional(errorReporter) },
@@ -18,10 +19,15 @@ export const errorReports = unit({
     reporter === undefined
       ? () => undefined
       : (report) => {
-          try {
-            reporter(report);
-          } catch (failure) {
+          const failed = (failure: unknown) =>
             logger.error("openknot.error-reporting failed", { error: failure, reported: report.error });
+          try {
+            const reporting: unknown = reporter(report);
+            if (isThenable(reporting)) {
+              reporting.then(undefined, failed);
+            }
+          } catch (failure) {
+            failed(failure);
           }
         },
 });

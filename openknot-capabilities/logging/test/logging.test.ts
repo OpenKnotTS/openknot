@@ -53,6 +53,17 @@ test("a failing implementation never fails the caller and is reported", (t) => {
   );
 });
 
+test("a record whose asynchronous write rejects is reported, not left unhandled", async (t) => {
+  const reported = t.mock.method(console, "error", () => {});
+  const failure = new Error("disk full");
+  createLogger({ write: async () => Promise.reject(failure) }).error("lost");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    reported.mock.calls.map(({ arguments: [, details] }) => details),
+    [{ level: "error", message: "lost", error: failure }],
+  );
+});
+
 test("the console writes trace without a stack and fatal on stderr", (t) => {
   const debug = t.mock.method(console, "debug", () => {});
   const error = t.mock.method(console, "error", () => {});

@@ -79,7 +79,7 @@ test("capture and bind failures fall back to no carrier and the original work", 
   assert.equal(capturePropagation(broken), undefined);
   assert.equal(capturePropagation(undefined), undefined);
   assert.equal(await bindTrace(broken, work)(), 1);
-  assert.equal(bindTrace(undefined, work), work);
+  assert.equal(await bindTrace(undefined, work)(), 2);
 });
 
 test("correlation is read from the implementation, and is absent when it has none or fails", () => {
@@ -141,4 +141,28 @@ test("trace has no implementation of its own and optional consumers see the boun
   } finally {
     await Promise.all([absent.stop(), present.stop()]);
   }
+});
+
+test("a rejection that the instrumentation observes late is the caller's alone", async (t) => {
+  const unhandled: unknown[] = [];
+  const observe = (reason: unknown) => void unhandled.push(reason);
+  process.on("unhandledRejection", observe);
+  t.after(() => process.off("unhandledRejection", observe));
+  const failure = new Error("business failure");
+  const late = async <T>(work: () => Promise<T>) => {
+    const started = work();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return started;
+  };
+  const tracing: Tracing = { ...passthrough, run: (_span, work) => late(work), bind: (work) => () => late(work) };
+  const work = async () => Promise.reject(failure);
+  await assert.rejects(withTrace(tracing, span, work), failure);
+  await assert.rejects(bindTrace(tracing, work)(), failure);
+  assert.deepEqual(unhandled, []);
+});
+
+test("a bound work runs once without an implementation as well", async () => {
+  let calls = 0;
+  const bound = bindTrace(undefined, async () => ++calls);
+  assert.deepEqual([await bound(), await bound()], [1, 1]);
 });

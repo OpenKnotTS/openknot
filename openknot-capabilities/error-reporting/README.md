@@ -35,7 +35,7 @@ const tracker = unit({
 });
 ```
 
-A reporter is a function of an `ErrorReport`. `isReported(report, errors)` applies the usual selection: every unexpected failure, and the expected ones `errors` names, as an `error()` factory or any `{ is(error) }`. `errorReports` delivers a report when a reporter is bound, without letting a failing reporter fail the work that reported: the reporter's own failure is logged through the application's logger as `openknot.error-reporting failed`, with the error it was reporting.
+A reporter is a function of an `ErrorReport`. `isReported(report, errors)` applies the usual selection: every unexpected failure, and the expected ones `errors` names, as an `error()` factory or any `{ is(error) }`. `errorReports` delivers a report when a reporter is bound, without letting a failing reporter fail the work that reported: it does not wait for an asynchronous one, and the reporter's own failure, thrown or rejected, is logged through the application's logger as `openknot.error-reporting failed`, with the error it was reporting.
 
 ## Failures no caller receives
 

@@ -7,8 +7,8 @@ import { stdSerializers } from "pino";
  * selects records before they reach pino, so the instance's own level should not be stricter.
  */
 export function pinoLogging(instance: Logger): Logging {
-  // Records carry errors under `error`; pino serializes only `err` by default.
-  const target = instance.child({}, { serializers: { error: stdSerializers.err } });
+  // Records carry errors under `error`, and under `reported` one whose report failed; pino serializes only `err` by default.
+  const target = instance.child({}, { serializers: { error: stdSerializers.err, reported: stdSerializers.err } });
 
   return Object.freeze({
     write({ level, message, attributes }: LogRecord): void {

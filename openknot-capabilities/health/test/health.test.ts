@@ -273,3 +273,39 @@ test("a check is logged when it goes down and when it is up again, not at every 
     ],
   );
 });
+
+test("a probe that answers after a later one does not log its older result", async () => {
+  const slow = Promise.withResolvers<void>();
+  let checks = 0;
+  const database = healthCheck({
+    name: "database",
+    check: async () => {
+      if (++checks === 1) {
+        await slow.promise;
+        return "down";
+      }
+      return "up";
+    },
+  });
+  const records: LogRecord[] = [];
+  const recorded = unit({
+    provides: logging,
+    factory: () => ({ write: (record: LogRecord) => void records.push(record) }),
+  });
+  const app = await runApplication(
+    defineApplication({ modules: [health, composeModule({ providers: { database, recorded } })] }),
+  );
+  try {
+    const probes = app.resolve(healthProbes);
+    const first = probes.health({ signal });
+    assert.equal((await probes.health({ signal })).status, "up");
+    slow.resolve();
+    assert.equal((await first).status, "down");
+    assert.deepEqual(
+      records.filter(({ message }) => message.startsWith("Health check")),
+      [],
+    );
+  } finally {
+    await app.stop();
+  }
+});

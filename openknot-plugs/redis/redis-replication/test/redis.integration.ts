@@ -43,8 +43,6 @@ test("the store applies newer states and keeps tombstones", { skip }, async () =
       "r2",
     ]);
     assert.match(await store.runId(), /^[0-9a-f]+$/);
-    await store.mark(keyspace, { state: "complete", dirty: true, runId: "run" });
-    assert.deepEqual(await store.marker(keyspace), { state: "complete", dirty: true, runId: "run" });
     await store.drop(keyspace);
     assert.equal(await store.marker(keyspace), undefined);
     assert.deepEqual(await store.list(keyspace, "role"), []);
@@ -83,20 +81,39 @@ test("a fenced store rejects an older holder", { skip }, async () => {
   const store = redisReplicaStoreOf(connection.commands, { prefix, tombstoneTtl: 60_000 });
   const keyspace = "role:v1";
   try {
-    await store.mark(keyspace, { state: "loading", dirty: false, runId: "run-a", holder: "a" });
+    await store.begin(keyspace, { runId: "run-a", holder: "a" });
     assert.deepEqual(await store.apply(keyspace, [set("r1", 1)], "a"), [set("r1", 1)]);
     // Take over with holder b.
-    await store.mark(keyspace, { state: "loading", dirty: false, runId: "run-b", holder: "b" });
+    await store.begin(keyspace, { runId: "run-b", holder: "b" });
     await assert.rejects(() => store.apply(keyspace, [set("r2", 1)], "a"), ReplicaFenced.is);
-    await assert.rejects(
-      () => store.mark(keyspace, { state: "complete", dirty: false, runId: "run-a", holder: "a" }, "a"),
-      ReplicaFenced.is,
-    );
+    await assert.rejects(() => store.complete(keyspace, "a"), ReplicaFenced.is);
     await assert.rejects(() => store.clear(keyspace, "a"), ReplicaFenced.is);
     // Holder b can clear states while keeping the marker.
     await store.clear(keyspace, "b");
     assert.deepEqual(await store.list(keyspace, "role"), []);
     assert.ok((await store.marker(keyspace)) !== undefined);
+  } finally {
+    await store.drop(keyspace);
+    await connection.close();
+  }
+});
+
+test("a marker that became dirty during a load does not complete until the next load", { skip }, async () => {
+  const connection = await redisConnections(url!);
+  const store = redisReplicaStoreOf(connection.commands, { prefix: `openknot-test:${randomUUID()}` });
+  const keyspace = "role:v1";
+  try {
+    await store.invalidate(keyspace);
+    assert.equal(await store.marker(keyspace), undefined, "a missing marker stays missing");
+    await store.begin(keyspace, { runId: "run", holder: "a" });
+    await store.invalidate(keyspace);
+    assert.equal(await store.complete(keyspace, "a"), false);
+    assert.deepEqual(await store.marker(keyspace), { state: "loading", dirty: true, runId: "run", holder: "a" });
+    await store.begin(keyspace, { runId: "run", holder: "b" });
+    assert.equal(await store.complete(keyspace, "b"), true);
+    assert.deepEqual(await store.marker(keyspace), { state: "complete", dirty: false, runId: "run", holder: "b" });
+    await store.invalidate(keyspace);
+    assert.deepEqual(await store.marker(keyspace), { state: "complete", dirty: true, runId: "run", holder: "b" });
   } finally {
     await store.drop(keyspace);
     await connection.close();
@@ -125,7 +142,7 @@ test("drop leaves no keys", { skip }, async () => {
   const keyspace = "role:v1";
   try {
     await store.apply(keyspace, [set("r1", 1)]);
-    await store.mark(keyspace, { state: "complete", dirty: false, runId: "run" });
+    await store.begin(keyspace, { runId: "run", holder: "a" });
     await store.drop(keyspace);
     let cursor = "0";
     let foundCount = 0;
@@ -179,11 +196,11 @@ test("clear treats the keyspace literally", { skip }, async () => {
   const connection = await redisConnections(url!);
   const prefix = `openknot-test:${randomUUID()}`;
   const store = redisReplicaStoreOf(connection.commands, { prefix, tombstoneTtl: 60_000 });
-  const marked = { state: "loading", dirty: false, runId: "run", holder: "a" } as const;
+  const load = { runId: "run", holder: "a" };
   const keyspaces = ["ro[l]e:v1", "a*:v1", "ab:v1"];
   try {
     for (const keyspace of keyspaces) {
-      await store.mark(keyspace, marked);
+      await store.begin(keyspace, load);
       await store.apply(keyspace, [set("r1", 1)]);
     }
     await store.clear("ro[l]e:v1", "a");
@@ -191,7 +208,7 @@ test("clear treats the keyspace literally", { skip }, async () => {
     await store.clear("a*:v1", "a");
     assert.deepEqual(await store.list("a*:v1", "role"), []);
     assert.deepEqual(await store.list("ab:v1", "role"), [role("r1", 1)]);
-    assert.deepEqual(await store.marker("ab:v1"), marked);
+    assert.deepEqual(await store.marker("ab:v1"), { state: "loading", dirty: false, ...load });
   } finally {
     for (const keyspace of keyspaces) {
       await store.drop(keyspace);
@@ -208,7 +225,7 @@ test("a stale fence rejects even when there is nothing to write", { skip }, asyn
   try {
     await assert.rejects(() => store.clear(keyspace, "a"), ReplicaFenced.is, "a dropped marker has no holder");
     await assert.rejects(() => store.apply(keyspace, [], "a"), ReplicaFenced.is, "a dropped marker has no holder");
-    await store.mark(keyspace, { state: "loading", dirty: false, runId: "run", holder: "b" });
+    await store.begin(keyspace, { runId: "run", holder: "b" });
     await assert.rejects(() => store.clear(keyspace, "a"), ReplicaFenced.is);
     await assert.rejects(() => store.apply(keyspace, [], "a"), ReplicaFenced.is);
     await store.clear(keyspace, "b");

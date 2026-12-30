@@ -133,7 +133,10 @@ test(
         unit({
           provides: lock,
           requirements: { redis },
-          factory: ({ redis }) => counted(redisLockOf(redis.commands, { prefix: namespace })),
+          factory: ({ redis }) =>
+            counted(
+              redisLockOf(redis.commands, { prefix: namespace, failures: ({ error }) => assert.fail(error as Error) }),
+            ),
         }),
       ];
       const app = await runApplication(

@@ -38,7 +38,7 @@ Pass `connection` (such as `redis.connection.commands` from [`@openknot-ts/redis
 - Orders are non-negative integers below 10^20, or strings, which sort after integers.
 - A keyspace shares one hash tag, so it stays in one cluster slot. The marker is a hash; `runId` is the server's `run_id`.
 - States are JSON unless `encode`/`decode` are given.
-- Fenced `apply`, `mark` and every `clear` compare the marker's `holder` inside their script and reject with `ReplicaFenced`. An unfenced `mark` is one `HSET`, keeping the stored holder.
+- Fenced `apply` and every `clear` and `complete` compare the marker's `holder` inside their script and reject with `ReplicaFenced`. `complete` checks `dirty` in the same script, and `begin` is one `HSET`.
 - Scripts run through `EVALSHA` and fall back to `EVAL` on `NOSCRIPT`.
 - `clear` and `drop` walk the keyspace with `SCAN` and `UNLINK`; `clear` keeps the marker, `drop` removes it.
 

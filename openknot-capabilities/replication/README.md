@@ -57,17 +57,18 @@ The application also selects plugs for `replicaStore` and `replicationChannel` (
 - Each instance subscribes before reading the marker. When the marker is missing, loading, dirty or from another store run, the lock winner marks the keyspace `loading`, publishes `clear`, clears it, loads it through `load`, marks it complete and publishes `ready`. Others read the source until `ready`.
 - An instance becomes ready only from a marker read that started after the latest `clear`.
 - `startup: "blocking"` waits for this instance's attempt.
-- A failed hydration is retried by the next event: an instance starting, a commit, a shared read, a restored connection or `rebuild`. A hydration that ends dirty rebuilds instead of announcing `ready`.
+- A failed hydration is retried by the next event: an instance starting, a commit, a shared read, a restored connection or `rebuild`. A hydration whose keyspace became dirty meanwhile does not complete and loads again.
 - A failed instance reload or refresh turns health `down`; the next read or commit reloads after a marker check.
-- A failed shared write marks the keyspace dirty and rebuilds on the next event.
+- A failed shared write makes the keyspace dirty in the store and publishes `clear`, so every instance reads the source and the next event of any of them rebuilds, also when the one that failed stops. When the store cannot be told, the instance tells it with its next event, or while it stops.
+- A process that dies between its commit and the shared write, or a store outage that lasts until the instance stops, leaves nothing in the store: the others serve the older state until the entity's next commit or a `rebuild`.
 - A lost channel sends reads to the source, clears the instance layer and turns health `down` until its restoration.
 - `stop()` does not wait for an in-flight `load()`: the attempt ends, releases its lock and writes nothing more.
 
 ## Fencing
 
 - A hydration runs under `lock.tryRun` with a lease of `leaseMs` (one minute, not renewed). `leaseMs` must exceed the longest load.
-- Each attempt generates a fresh UUID `holder` and fences its `clear`, page `apply` calls and completing `mark` with it. A holder whose lease was taken over gets `ReplicaFenced` and ends without `ready`.
-- Commits and dirty marks are not fenced; set-if-newer keeps commits ordered.
+- Each attempt generates a fresh UUID `holder` and fences its `clear`, page `apply` calls and `complete` with it. A holder whose lease was taken over gets `ReplicaFenced` and ends without `ready`.
+- Commits and `invalidate` are not fenced; set-if-newer keeps commits ordered.
 
 ## Commits
 
@@ -75,7 +76,7 @@ A commit waits for its shared write and, on an instance that is not ready, for t
 
 ## Rebuild
 
-`roleReplication.rebuild` resolves when the attempt ends; failures report through `health` and a span. It runs after a hydration in progress; if a peer holds the lock it stays pending until that peer's `ready` or the next read or commit. During a store outage it runs after `restored`. A suspended instance reviews the newer revision instead; a superseded, disabled or stopped one does nothing.
+`roleReplication.rebuild` resolves when the attempt ends; failures report through `health` and a span. It runs after a hydration in progress; if a peer holds the lock, the next read or commit makes the keyspace dirty, so the peer loads again, or its `ready` starts the rebuild. During a store outage it runs after `restored`. A suspended instance reviews the newer revision instead; a superseded, disabled or stopped one does nothing.
 
 ## Store connection
 
@@ -110,8 +111,10 @@ Newer instances adopt keys that older ones publish, reading each from the source
 A fence is the holder a write expects: the write proceeds only while the stored marker's `holder` equals it, otherwise it rejects with `ReplicaFenced(keyspace)`. Each fence check is atomic with its write.
 
 - `runId()` identifies the store's run and changes when the store restarts empty.
-- `marker(keyspace)` returns `{ state, dirty, runId, holder? }` or `undefined`.
-- `mark(keyspace, marker, fence?)` writes it; an unfenced `mark` without `holder` keeps the stored holder.
+- `marker(keyspace)` returns `{ state, dirty, runId, holder }` or `undefined`.
+- `begin(keyspace, { runId, holder })` starts a load: the marker becomes `loading` and clean.
+- `complete(keyspace, fence)` ends it and answers `true`; on a marker that became dirty since `begin` it changes nothing and answers `false`.
+- `invalidate(keyspace)` makes an existing marker dirty and keeps the rest of it.
 - `apply(keyspace, changes, fence?)` stores changes newer than the stored state or tombstone, and deletes of the stored order, and returns those stored.
 - `clear(keyspace, fence)` removes states and tombstones, keeps the marker, and rejects a stale fence even when nothing matches.
 - `get(keyspace, entity, id)` and `list(keyspace, entity)` read states.

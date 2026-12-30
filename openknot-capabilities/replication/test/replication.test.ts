@@ -16,6 +16,7 @@ import type { Tracing } from "@openknot-ts/tracing";
 import { trace } from "@openknot-ts/tracing/wire";
 import { composeModule, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 
 interface Role {
@@ -616,82 +617,13 @@ test(
   },
 );
 
-test("a dirty mark from another instance does not fence the holder", { timeout: 10_000 }, async (t) => {
-  const w = world({ startup: "background" });
-  const original = role("r1", "admin");
-  w.database.set("r1", original);
-  const follower = world({ database: w.database });
-  const store = memoryStore();
-  const bus = memoryBus();
-  const shared = memoryLock();
-  const held = gate();
-  const started = gate();
-  w.load.gates.push(held.opened);
-  w.load.started = started.open;
-  const a = await instance(w, store, bus, shared);
-  const instances = [a];
-  try {
-    await started.opened;
-    const lease = shared.leases[0];
-    assert.ok(lease);
-    const holder = store.markers.get("test:role:v1")?.holder;
-    assert.equal(typeof holder, "string");
-    const b = await instance(follower, store, bus, shared);
-    instances.push(b);
-    const c = await instance(follower, store, bus, shared);
-    instances.push(c);
-    // Keep the dirty follower from requesting another rebuild on the holder's ready message.
-    c.bus.drop("ready");
-    c.store.failNextApply();
-    await c.save(role("r2", "editor", 0));
-    await c.save(role("r2", "editor", 1));
-    const dirtyMarker = store.markers.get("test:role:v1");
-    const runId = await c.store.store.runId();
-    // A store consumer may also omit the holder on an unfenced dirty mark.
-    await c.store.store.mark("test:role:v1", { state: "loading", dirty: true, runId });
-    const withoutHolder = store.markers.get("test:role:v1");
-    const ready = bus.next(isReady);
-    const reloaded = nextReload(w, await a.local());
-    held.open();
-    await ready;
-    await lease.finished;
-    await reloaded;
-    const observed = {
-      dirtyMarker,
-      withoutHolder,
-      marker: store.markers.get("test:role:v1"),
-      readyCount: instances.flatMap((each) => each.bus.published).filter(isReady).length,
-      applied: store.applies.flatMap((changes) => changes.map((change) => change.value)),
-      read: await a.read("r1"),
-      sourceReads: w.reads.byId,
-    };
-    t.diagnostic(JSON.stringify(observed));
-    assert.deepEqual(observed, {
-      dirtyMarker: { state: "loading", dirty: true, runId, holder },
-      withoutHolder: { state: "loading", dirty: true, runId, holder },
-      marker: { state: "complete", dirty: false, runId, holder },
-      readyCount: 1,
-      applied: [role("r2", "editor", 2), original],
-      read: original,
-      sourceReads: 0,
-    });
-  } finally {
-    held.open();
-    await Promise.all(instances.map((each) => each.app.stop()));
-  }
-});
-
 test(
-  "a delayed third-instance dirty mark must not restore an expired holder over a live successor",
-  {
-    timeout: 10_000,
-  },
+  "an invalidation that arrives late repeats the live successor's load and does not restore the expired holder",
+  { timeout: 10_000 },
   async (t) => {
     const w = world({ startup: "background" });
-    const older = role("r1", "older");
     const newer = role("r1", "newer", 2);
-    const editor = role("r2", "editor", 2);
-    w.database.set("r1", older);
+    w.database.set("r1", role("r1", "older"));
     const store = memoryStore();
     const bus = memoryBus();
     const shared = memoryLock();
@@ -699,85 +631,55 @@ test(
     const bGate = gate();
     const aStarted = gate();
     const bStarted = gate();
-    let dirtyMark: ReturnType<typeof store.holdNextMark> | undefined;
+    let late: ReturnType<typeof store.holdNextMark> | undefined;
     w.load.gates.push(aGate.opened, bGate.opened);
     w.load.started = aStarted.open;
     const a = await instance(w, store, bus, shared);
     const instances = [a];
-    try {
-      await aStarted.opened;
-      const aLease = shared.leases[0];
-      assert.ok(aLease);
-      const c = await instance(world({ database: w.database }), store, bus, shared);
-      instances.push(c);
-      c.bus.drop("ready");
-      c.store.failNextApply();
-      await c.save(role("r2", "editor", 0));
-      dirtyMark = store.holdNextMark();
-      const saving = c.save(role("r2", "editor", 1));
-      await dirtyMark.reading;
-
-      shared.expire("test:role:v1:hydration");
-      w.database.set("r1", newer);
-      w.load.started = bStarted.open;
-      const b = await instance(w, store, bus, shared);
-      instances.push(b);
-      await bStarted.opened;
-      const bLease = shared.leases[1];
-      assert.ok(bLease);
-      const bHolder = store.markers.get("test:role:v1")?.holder;
-      assert.equal(typeof bHolder, "string");
-      const beforeDirty = store.markers.get("test:role:v1");
-      dirtyMark.release();
-      await saving;
-      const afterDirty = store.markers.get("test:role:v1");
-      const aReloaded = nextReload(w, await a.local());
-      const bReloaded = nextReload(w, await b.local());
-      bGate.open();
-      await bLease.finished;
-      await bReloaded;
-      const afterB = store.markers.get("test:role:v1");
-      aGate.open();
-      await aLease.finished;
-      await aReloaded;
-      const observed = {
-        aToken: aLease.token,
-        bToken: bLease.token,
-        beforeDirty,
-        afterDirty,
-        afterB,
-        finalMarker: store.markers.get("test:role:v1"),
-        applied: store.applies.flatMap((changes) => changes.map((change) => change.value)),
-        readyCount: instances.flatMap((each) => each.bus.published).filter(isReady).length,
-        aReadyCount: a.bus.published.filter(isReady).length,
-        bReadyCount: b.bus.published.filter(isReady).length,
-        reads: [await a.read("r1"), await b.read("r1")],
-        sourceReads: w.reads.byId,
-      };
-      t.diagnostic(JSON.stringify(observed));
-      assert.equal(beforeDirty?.holder, bHolder);
-      assert.equal(
-        afterDirty?.holder,
-        bHolder,
-        "dirty mark must preserve the live B holder instead of restoring expired A",
-      );
-      assert.equal(afterDirty?.dirty, true);
-      const runId = await b.store.store.runId();
-      const complete = { state: "complete", dirty: false, runId, holder: bHolder };
-      assert.deepEqual(afterB, complete);
-      assert.deepEqual(observed.finalMarker, complete);
-      assert.deepEqual(observed.applied, [editor, newer, editor]);
-      assert.equal(observed.readyCount, 1);
-      assert.equal(observed.aReadyCount, 0);
-      assert.equal(observed.bReadyCount, 1);
-      assert.deepEqual(observed.reads, [newer, newer]);
-      assert.equal(observed.sourceReads, 0);
-    } finally {
-      dirtyMark?.release();
+    t.after(async () => {
+      late?.release();
       aGate.open();
       bGate.open();
       await Promise.all(instances.map((each) => each.app.stop()));
-    }
+    });
+    await aStarted.opened;
+    const c = await instance(world({ database: w.database }), store, bus, shared);
+    instances.push(c);
+    late = store.holdNextMark();
+    c.store.failNextApply();
+    await c.save(role("r2", "editor", 0));
+    await late.reading;
+
+    shared.expire("test:role:v1:hydration");
+    w.database.set("r1", newer);
+    w.load.started = bStarted.open;
+    const b = await instance(w, store, bus, shared);
+    instances.push(b);
+    await bStarted.opened;
+    const loading = store.markers.get("test:role:v1");
+    const invalidated = bus.next((message) => message.type === "clear");
+    late.release();
+    await invalidated;
+    assert.deepEqual(store.markers.get("test:role:v1"), { ...loading, dirty: true });
+
+    const ready = bus.next(isReady);
+    const reloaded = nextReload(w, await b.local());
+    bGate.open();
+    await ready;
+    await reloaded;
+    const complete = store.markers.get("test:role:v1");
+    assert.deepEqual([complete?.state, complete?.dirty], ["complete", false]);
+    const caughtUp = nextReload(w, await a.local());
+    aGate.open();
+    await caughtUp;
+    assert.deepEqual(store.markers.get("test:role:v1"), complete);
+    assert.deepEqual(
+      instances.map((each) => each.bus.published.filter(isReady).length),
+      [0, 0, 1],
+    );
+    assert.deepEqual([await a.read("r1"), await b.read("r1")], [newer, newer]);
+    assert.deepEqual([await a.read("r2"), await b.read("r2")], [role("r2", "editor"), role("r2", "editor")]);
+    assert.equal(w.reads.byId, 0);
   },
 );
 
@@ -930,7 +832,7 @@ async function rolloutInProgress(store: Store, shared: Lock): Promise<() => Prom
   const finished = gate();
   const holding = shared.tryRun("test:role:v2:hydration", { leaseMs: 60_000 }, () => finished.opened);
   const connection = store.connect().store;
-  await connection.mark("test:role:v2", { state: "loading", dirty: false, runId: await connection.runId() });
+  await connection.begin("test:role:v2", { runId: await connection.runId(), holder: randomUUID() });
   return async () => {
     finished.open();
     await holding;
@@ -1068,7 +970,7 @@ test(
     const a = await instance(old, store, bus, shared);
     try {
       const runId = await a.store.store.runId();
-      await a.store.store.mark("test:role:v2", { state: "loading", dirty: false, runId });
+      await a.store.store.begin("test:role:v2", { runId, holder: randomUUID() });
       const ready = bus.next((message) => message.type === "ready" && message.keyspace === "test:role:v1");
       const reloaded = nextReload(old, await a.local());
       await a.bus.channel.publish({
@@ -1101,7 +1003,11 @@ function lockWith(inner: Lock, step: (name: string) => void | Promise<void>): Lo
 
 async function markRevision(store: Store, keyspace: string, state: "loading" | "complete"): Promise<void> {
   const connection = store.connect().store;
-  await connection.mark(keyspace, { state, dirty: false, runId: await connection.runId() });
+  const holder = randomUUID();
+  await connection.begin(keyspace, { runId: await connection.runId(), holder });
+  if (state === "complete") {
+    await connection.complete(keyspace, holder);
+  }
 }
 
 test("a higher revision seen during a review is not discarded", { timeout: 10_000 }, async () => {
@@ -2217,11 +2123,12 @@ async function hydratingInstance(t: { after(fn: () => Promise<void>): void }) {
   w.database.set("r1", role("r1", "admin"));
   const store = memoryStore();
   const bus = memoryBus();
+  const shared = memoryLock();
   const started = gate();
   const held = gate();
   w.load.started = started.open;
   w.load.gates.push(held.opened);
-  const a = await instance(w, store, bus, memoryLock());
+  const a = await instance(w, store, bus, shared);
   /** Released before the stop, so a failed test still exits. */
   const holds: { release(): void }[] = [];
   t.after(async () => {
@@ -2233,7 +2140,7 @@ async function hydratingInstance(t: { after(fn: () => Promise<void>): void }) {
     await a.app.stop();
   });
   await started.opened;
-  return { w, store, a, held, holds };
+  return { w, store, bus, shared, a, held, holds };
 }
 
 /** Reads back an instance that hydrated once more, because of the commit it could not apply. */
@@ -2317,6 +2224,73 @@ test("a commit whose apply failed during the own hydration is rebuilt in", { tim
   await reloaded;
   assert.deepEqual(await afterRebuild(w, store, a), rebuiltOnce);
 });
+
+test(
+  "a commit the shared layer missed reaches the other instances although its own instance stops",
+  { timeout: 10_000 },
+  async (t) => {
+    const { w, store, bus, shared } = setup();
+    const a = await instance(w, store, bus, shared);
+    const b = await instance(w, store, bus, shared);
+    t.after(() => Promise.all([a.app.stop(), b.app.stop()]));
+    assert.equal((await b.read("r1"))?.version, 1);
+    a.store.failNextApply();
+    await a.save(role("r1", "root", 1));
+    await a.app.stop();
+    const reloaded = nextReload(w, await b.local());
+    assert.equal((await b.read("r1"))?.version, 2);
+    await reloaded;
+    const sourceReads = w.reads.byId;
+    assert.equal((await b.read("r1"))?.version, 2);
+    assert.deepEqual(
+      { sourceReads: w.reads.byId, loads: w.reads.list, marker: store.markers.get("test:role:v1")?.state },
+      { sourceReads, loads: 2, marker: "complete" },
+    );
+    assert.equal(store.markers.get("test:role:v1")?.dirty, false);
+  },
+);
+
+for (const { name, act } of [
+  { name: "its next commit", act: (a: Running) => a.save(role("r2", "editor", 0)) },
+  { name: "its stop", act: (a: Running) => a.app.stop() },
+]) {
+  test(`a missed commit that the store could not be told of is told by ${name}`, { timeout: 10_000 }, async (t) => {
+    const { w, store, bus, shared } = setup();
+    const a = await instance(w, store, bus, shared);
+    const b = await instance(w, store, bus, shared);
+    t.after(() => Promise.all([a.app.stop(), b.app.stop()]));
+    a.store.failNextApply();
+    a.store.failNextInvalidate();
+    await a.save(role("r1", "root", 1));
+    // The failed attempt has settled; nothing changed for the other instance yet.
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(store.markers.get("test:role:v1")?.dirty, false);
+    const told = bus.next((message) => message.type === "clear");
+    await act(a);
+    await told;
+    assert.equal((await b.read("r1"))?.version, 2);
+  });
+}
+
+test(
+  "a load does not complete over a commit that another instance could not write during it",
+  { timeout: 10_000 },
+  async (t) => {
+    const { w, store, a, held, bus, shared } = await hydratingInstance(t);
+    const b = await instance(world({ database: w.database, startup: "background" }), store, bus, shared);
+    t.after(() => b.app.stop());
+    b.store.failNextApply();
+    // The load has read the source already, so it holds the older state.
+    await b.save(role("r1", "root", 1));
+    await b.save(role("r2", "editor", 0));
+    await b.app.stop();
+    const reloaded = nextReload(w, await a.local());
+    held.open();
+    await reloaded;
+    assert.deepEqual(await afterRebuild(w, store, a), rebuiltOnce);
+    assert.equal(a.bus.published.filter(isReady).length, 1);
+  },
+);
 
 test(
   "health is down from a lost store or channel until the replication is ready again",
@@ -2932,7 +2906,7 @@ test("stop does not wait for a publish held behind a lost store", { timeout: 10_
   assert.deepEqual(changesOn(a.bus), []);
 });
 
-test("an adoption in flight at stop writes nothing", { timeout: 10_000 }, async (t) => {
+test("an adoption that a stop interrupts leaves a rebuild to the other instances", { timeout: 10_000 }, async (t) => {
   const database = new Map([["r1", role("r1", "admin")]]);
   const w = world({ database, revision: 2 });
   const b = await instance(w, memoryStore(), memoryBus(), memoryLock());
@@ -2959,7 +2933,7 @@ test("an adoption in flight at stop writes nothing", { timeout: 10_000 }, async 
   await b.bus.closed;
   held.open();
   await stopped;
-  assert.deepEqual(b.store.calls.slice(calls), []);
+  assert.deepEqual(b.store.calls.slice(calls), ["invalidate"]);
 });
 
 test(
@@ -3412,13 +3386,14 @@ async function peerLoading(store: Store, shared: Lock): Promise<() => Promise<vo
   const loading = gate();
   const connection = store.connect().store;
   const runId = await connection.runId();
-  const holding = shared.tryRun(hydrationLock, { leaseMs: 60_000 }, async ({ token }) => {
-    await connection.mark("test:role:v1", { state: "loading", dirty: false, runId, holder: token });
-    await connection.clear("test:role:v1", token);
+  const holder = randomUUID();
+  const holding = shared.tryRun(hydrationLock, { leaseMs: 60_000 }, async () => {
+    await connection.begin("test:role:v1", { runId, holder });
+    await connection.clear("test:role:v1", holder);
     loading.open();
     await finished.opened;
-    await connection.apply("test:role:v1", [{ ...keyOf("r1", 1), value: role("r1", "admin") }], token);
-    await connection.mark("test:role:v1", { state: "complete", dirty: false, runId, holder: token }, token);
+    await connection.apply("test:role:v1", [{ ...keyOf("r1", 1), value: role("r1", "admin") }], holder);
+    await connection.complete("test:role:v1", holder);
   });
   await loading.opened;
   return async () => {
@@ -3557,7 +3532,7 @@ test("a ready message during an attempt that loses the lock is checked after it"
   // The peer holds its lock while it announces, so this attempt loses it.
   const connection = store.connect().store;
   await connection.apply("test:role:v1", [{ ...keyOf("r1", 1), value: role("r1", "admin") }]);
-  await connection.mark("test:role:v1", { state: "complete", dirty: false, runId: await connection.runId() });
+  await connection.complete("test:role:v1", store.markers.get("test:role:v1")!.holder);
   const reloaded = nextReload(w, await a.local());
   await a.bus.channel.publish({ type: "ready", origin: "external", keyspace: "test:role:v1" });
   proceed.open();
@@ -4241,7 +4216,7 @@ for (const [member, reuse] of [
       const bus = memoryBus();
       const native = memoryLock();
       const outstanding = new Set<number>();
-      const tokens: string[] = [];
+      const tokens: number[] = [];
       const shared: Lock = reuse
         ? {
             tryRun: (name, options, work) =>
@@ -4251,10 +4226,9 @@ for (const [member, reuse] of [
                   index++;
                 }
                 outstanding.add(index);
-                const token = `holder-${index}`;
-                tokens.push(token);
+                tokens.push(index);
                 try {
-                  return await work({ token });
+                  return await work({ token: index });
                 } finally {
                   outstanding.delete(index);
                 }
@@ -4308,7 +4282,7 @@ for (const [member, reuse] of [
         JSON.stringify({ tokens, before, after: store.markers.get(sharedKeyspace), answer: answer ?? null }),
       );
       if (reuse) {
-        assert.deepEqual(tokens, ["holder-0", "holder-0"]);
+        assert.deepEqual(tokens, [0, 0]);
       }
       assert.deepEqual(answer, member === "get" ? role("r1", "root", 2) : [role("r1", "root", 2)]);
     },

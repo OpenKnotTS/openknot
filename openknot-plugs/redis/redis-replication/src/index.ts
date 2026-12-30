@@ -93,10 +93,15 @@ end
 return applied
 `);
 
-const markScript = script(`
-if ARGV[3] ~= '' and redis.call('HGET', KEYS[1], 'holder') ~= ARGV[3] then return redis.error_reply('REPLICA_FENCED') end
-redis.call('HSET', KEYS[1], 'state', ARGV[1], 'dirty', ARGV[2], 'runId', ARGV[4])
-if ARGV[5] ~= '' then redis.call('HSET', KEYS[1], 'holder', ARGV[5]) end
+const completeScript = script(`
+if redis.call('HGET', KEYS[1], 'holder') ~= ARGV[1] then return redis.error_reply('REPLICA_FENCED') end
+if redis.call('HGET', KEYS[1], 'dirty') == '1' then return 0 end
+redis.call('HSET', KEYS[1], 'state', 'complete')
+return 1
+`);
+
+const invalidateScript = script(`
+if redis.call('EXISTS', KEYS[1]) == 1 then redis.call('HSET', KEYS[1], 'dirty', '1') end
 return 1
 `);
 
@@ -246,30 +251,18 @@ export function redisReplicaStoreOf(commands: ReplicaCommands, options: ReplicaS
         state: stored.state as "loading" | "complete",
         dirty: stored.dirty === "1",
         runId: stored.runId ?? "",
-        ...(stored.holder === undefined ? {} : { holder: stored.holder }),
+        holder: stored.holder ?? "",
       };
     },
-    async mark(keyspace: string, value: ReplicaMarker, fence?: string) {
-      const key = marker(keyspace);
-
-      if (fence === undefined) {
-        const cmd = ["HSET", key, "state", value.state, "dirty", value.dirty ? "1" : "0", "runId", value.runId];
-
-        if (value.holder !== undefined) {
-          cmd.push("holder", value.holder);
-        }
-
-        await commands.sendCommand(cmd);
-        return;
-      }
-
-      await runScript(
-        commands,
-        keyspace,
-        markScript,
-        [key],
-        [value.state, value.dirty ? "1" : "0", fence, value.runId, value.holder ?? ""],
-      );
+    async begin(keyspace: string, { runId, holder }: Pick<ReplicaMarker, "runId" | "holder">) {
+      const fields = ["state", "loading", "dirty", "0", "runId", runId, "holder", holder];
+      await commands.sendCommand(["HSET", marker(keyspace), ...fields]);
+    },
+    async complete(keyspace: string, fence: string) {
+      return Number(await runScript(commands, keyspace, completeScript, [marker(keyspace)], [fence])) === 1;
+    },
+    async invalidate(keyspace: string) {
+      await runScript(commands, keyspace, invalidateScript, [marker(keyspace)], []);
     },
     async apply(keyspace: string, changes: readonly ReplicaChange[], fence?: string) {
       if (changes.length === 0 && fence === undefined) {

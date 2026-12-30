@@ -1,5 +1,6 @@
 import { knotLock } from "../src/index.ts";
 import { inProcessLock } from "../src/wire.ts";
+import type { Lock } from "@openknot-ts/lock";
 import { lock } from "@openknot-ts/lock/wire";
 import { defineApplication, providePlugs, runApplication } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
@@ -31,7 +32,7 @@ test("an expired lease lets another caller in and the old holder does not releas
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const tokens: string[] = [];
+  const tokens: number[] = [];
   const first = lock.tryRun("rebuild", { leaseMs: 10 }, async ({ token }) => {
     tokens.push(token);
     await held;
@@ -49,7 +50,22 @@ test("an expired lease lets another caller in and the old holder does not releas
   assert.deepEqual(await lock.tryRun("rebuild", { leaseMs: 10 }, async () => undefined), { acquired: false });
   releaseSecond();
   await second;
-  assert.notEqual(tokens[0], tokens[1]);
+  assert.ok(tokens[1]! > tokens[0]!);
+});
+
+test("tokens keep increasing under any name, within one instant, a clock set back and a restart", async () => {
+  let clock = 1_000;
+  const tokens: number[] = [];
+  const hold = (lock: Lock, name: string) =>
+    lock.tryRun(name, { leaseMs: 10 }, async ({ token }) => void tokens.push(token));
+  const before = knotLock({ now: () => clock });
+  await hold(before, "first");
+  await hold(before, "second");
+  clock = 500;
+  await hold(before, "first");
+  clock = 2_000;
+  await hold(knotLock({ now: () => clock }), "first");
+  assert.deepEqual(tokens, [1_000, 1_001, 1_002, 2_000]);
 });
 
 test("inProcessLock binds the lock contract an application requires", async () => {

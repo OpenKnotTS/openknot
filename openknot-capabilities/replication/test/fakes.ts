@@ -76,9 +76,19 @@ export function memoryStore() {
     let getHold: Hold | undefined;
     let failApply = false;
     let failGet = false;
+    let failInvalidate = false;
     let outage: ReturnType<typeof createHold> | undefined;
     const watchers = new Set<Parameters<ConnectionWatch["watch"]>[0]>();
     const calls: string[] = [];
+    async function markerWrite(name: string): Promise<void> {
+      calls.push(name);
+      if (outage !== undefined) {
+        await pass(outage.hold);
+      }
+      const held = markHold;
+      markHold = undefined;
+      await pass(held);
+    }
     const store: ReplicaStore & { readonly connection: ConnectionWatch } = {
       connection: {
         watch(handlers) {
@@ -108,17 +118,30 @@ export function memoryStore() {
         await pass(held);
         return markers.get(keyspace);
       },
-      async mark(keyspace, marker, fence) {
-        calls.push("mark");
-        if (outage !== undefined) {
-          await pass(outage.hold);
-        }
-        const held = markHold;
-        markHold = undefined;
-        await pass(held);
+      async begin(keyspace, load) {
+        await markerWrite("begin");
+        markers.set(keyspace, { state: "loading", dirty: false, ...load });
+      },
+      async complete(keyspace, fence) {
+        await markerWrite("complete");
         checkFence(keyspace, fence);
-        const holder = marker.holder ?? markers.get(keyspace)?.holder;
-        markers.set(keyspace, { ...marker, ...(holder === undefined ? {} : { holder }) });
+        const marker = markers.get(keyspace)!;
+        if (marker.dirty) {
+          return false;
+        }
+        markers.set(keyspace, { ...marker, state: "complete" });
+        return true;
+      },
+      async invalidate(keyspace) {
+        await markerWrite("invalidate");
+        if (failInvalidate) {
+          failInvalidate = false;
+          throw new Error("store unavailable");
+        }
+        const marker = markers.get(keyspace);
+        if (marker !== undefined) {
+          markers.set(keyspace, { ...marker, dirty: true });
+        }
       },
       async apply(keyspace, changes, fence) {
         calls.push("apply");
@@ -234,6 +257,9 @@ export function memoryStore() {
       failNextApply() {
         failApply = true;
       },
+      failNextInvalidate() {
+        failInvalidate = true;
+      },
       /** The next read captures its value and resolves once released. */
       holdNextGet() {
         const { hold, controls } = createHold();
@@ -272,6 +298,7 @@ export function memoryStore() {
       clearHold = hold;
       return controls;
     },
+    /** Holds the next write of a marker: `begin`, `complete` or `invalidate`. */
     holdNextMark() {
       const { hold, controls } = createHold();
       markHold = hold;
@@ -390,8 +417,9 @@ export function memoryBus() {
 
 /** A lock shared by the instances of one test. */
 export function memoryLock() {
-  const held = new Map<string, string>();
-  const leases: { readonly token: string; readonly finished: Promise<void> }[] = [];
+  const held = new Map<string, number>();
+  let last = 0;
+  const leases: { readonly token: number; readonly finished: Promise<void> }[] = [];
   let releaseHold: Hold | undefined;
   return {
     leases,
@@ -412,7 +440,7 @@ export function memoryLock() {
       if (held.has(name)) {
         return { acquired: false };
       }
-      const token = randomUUID();
+      const token = ++last;
       held.set(name, token);
       const finished = Promise.withResolvers<void>();
       leases.push({ token, finished: finished.promise });

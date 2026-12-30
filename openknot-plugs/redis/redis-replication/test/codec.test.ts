@@ -129,7 +129,7 @@ test("script rejections are recognized by their message, whatever their type", a
       throw rejections.shift();
     },
   });
-  await assert.rejects(store.mark("role:v1", { state: "complete", dirty: false, runId: "run" }, "a"), ReplicaFenced.is);
+  await assert.rejects(store.complete("role:v1", "a"), ReplicaFenced.is);
   assert.deepEqual(sent, ["EVALSHA", "EVAL"]);
 });
 

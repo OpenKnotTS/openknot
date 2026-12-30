@@ -175,8 +175,15 @@ function sharedStore() {
   const store: ReplicaStore = {
     runId: async () => "run",
     marker: async (keyspace) => markers.get(keyspace),
-    mark: async (keyspace, marker) => {
-      markers.set(keyspace, marker);
+    begin: async (keyspace, load) => {
+      markers.set(keyspace, { state: "loading", dirty: false, ...load });
+    },
+    complete: async (keyspace) => {
+      markers.set(keyspace, { ...markers.get(keyspace)!, state: "complete" });
+      return true;
+    },
+    invalidate: async (keyspace) => {
+      markers.set(keyspace, { ...markers.get(keyspace)!, dirty: true });
     },
     apply: async (_keyspace, changes: readonly ReplicaChange[]) => {
       for (const change of changes) {
@@ -264,9 +271,9 @@ for (const inside of [true, false]) {
         unit({
           provides: lock,
           factory: () => ({
-            tryRun: async <T>(_name: string, _options: unknown, work: (lease: { token: string }) => Promise<T>) => ({
+            tryRun: async <T>(_name: string, _options: unknown, work: (lease: { token: number }) => Promise<T>) => ({
               acquired: true as const,
-              value: await work({ token: "holder" }),
+              value: await work({ token: 1 }),
             }),
           }),
         }),

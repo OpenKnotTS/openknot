@@ -40,12 +40,14 @@
     "redis": "catalog:"
   },
   "devDependencies": {
+    "@openknot-ts/error-reporting": "workspace:*",
     "@openknot-ts/lock": "workspace:*",
     "@openknot-ts/wire": "workspace:*",
     "@types/node": "catalog:",
     "typescript": "catalog:"
   },
   "peerDependencies": {
+    "@openknot-ts/error-reporting": "workspace:^",
     "@openknot-ts/lock": "workspace:^",
     "@openknot-ts/wire": "workspace:^"
   },

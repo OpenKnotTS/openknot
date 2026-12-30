@@ -41,9 +41,11 @@ export interface ReplicaChange {
 
 export interface ReplicaMarker {
   readonly state: "loading" | "complete";
+  /** The states miss a committed change, so the keyspace needs another load whatever its state. */
   readonly dirty: boolean;
   readonly runId: string;
-  readonly holder?: string;
+  /** The load that wrote the states. */
+  readonly holder: string;
 }
 
 export const ReplicaFenced = error("ReplicaFenced", (keyspace: string) => ({
@@ -58,11 +60,15 @@ export interface ReplicaStore {
   /** Identifies the store's current run; it changes when the store restarts without its contents. */
   runId(): Promise<string>;
   marker(keyspace: string): Promise<ReplicaMarker | undefined>;
+  /** Starts a load: the marker is `loading`, clean and the holder's, whatever it was. */
+  begin(keyspace: string, load: Pick<ReplicaMarker, "runId" | "holder">): Promise<void>;
   /**
-   * With a fence, writes only while the stored marker's holder equals it, otherwise rejects with ReplicaFenced.
-   * An unfenced mark without a holder keeps the stored holder.
+   * Ends the holder's load: the marker is `complete`. False, leaving it as it is, when it became dirty during the load.
+   * Writes only while the stored marker's holder equals the fence, otherwise rejects with ReplicaFenced.
    */
-  mark(keyspace: string, marker: ReplicaMarker, fence?: string): Promise<void>;
+  complete(keyspace: string, fence: string): Promise<boolean>;
+  /** Makes the marker dirty until the next `begin`; a keyspace without one stays without. */
+  invalidate(keyspace: string): Promise<void>;
   /**
    * Stores each change whose order is newer than the stored state or tombstone, and a delete of the stored state's own
    * order; returns the stored ones. With a fence, writes only while the stored marker's holder equals it,
@@ -505,6 +511,7 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
       list: () => store.list(keyspace, entity),
     };
 
+    /** The keyspace needs another load, and the store does not know it yet. */
     let dirty = false;
     /** Counts what outdates a marker reply: a clear, a ready, a lost or restored connection, an own hydration. */
     let generation = 0;
@@ -608,10 +615,28 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
       report(error);
       unready();
     }
-    /** A change may be missing from the shared layer: mark it dirty and rebuild on the next event. */
+    /** A change may be missing from the shared layer: the next event of any instance rebuilds it. */
     function fail(error: unknown): void {
       lose(error);
       dirty = true;
+
+      if (!halted()) {
+        void background(invalidate, lose);
+      }
+    }
+    /** Hands the rebuild over to the store and every instance, so that it no longer depends on this one. */
+    async function invalidate(): Promise<void> {
+      dirty = false;
+
+      try {
+        await store.invalidate(keyspace);
+        // A marker read before the store knew may have made this instance ready meanwhile.
+        unready();
+        await channel.publish({ type: "clear", origin, keyspace });
+      } catch (error) {
+        dirty = true;
+        throw error;
+      }
     }
     /** Final: reads go to the source, and store writes, publishing, hydrations and rebuilds stop. */
     function disable(error: unknown): void {
@@ -756,7 +781,7 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
       return instance === undefined ? undefined : background(() => instance.reload(), report);
     }
 
-    /** Whether the keyspace is current for this store run; a pending dirty mark is written first. */
+    /** Whether the keyspace is current for this store run; the store first learns what it does not know yet. */
     async function check(): Promise<Checked> {
       const runId = await store.runId();
       let current: ReplicaMarker | undefined;
@@ -772,21 +797,21 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
           return { current, runId };
         }
 
+        if (dirty) {
+          await invalidate();
+
+          if (halted()) {
+            return { current, runId };
+          }
+        }
+
         const marker = await store.marker(keyspace);
 
         if (halted()) {
           return { current, runId };
         }
 
-        if (dirty) {
-          await store.mark(keyspace, {
-            state: marker?.state ?? "loading",
-            runId: marker?.runId ?? runId,
-            dirty: true,
-          });
-        } else {
-          current = isCurrent(marker, runId) ? marker : undefined;
-        }
+        current = isCurrent(marker, runId) ? marker : undefined;
       }
 
       reported = false;
@@ -831,11 +856,12 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
             return false;
           }
 
-          // Lease tokens may be reused after work ends; the store fence also identifies this snapshot incarnation.
+          // The store fence is the replica's own: it identifies this load by equality, whichever lock serializes it.
           const holder = randomUUID();
-          dirty = false;
           unready();
-          await store.mark(keyspace, { state: "loading", dirty: false, runId, holder });
+          await store.begin(keyspace, { runId, holder });
+          // The load reads the source from here on, so it holds every change missed until now.
+          dirty = false;
 
           if (halted()) {
             return false;
@@ -896,7 +922,10 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
             return false;
           }
 
-          await store.mark(keyspace, { state: "complete", dirty: false, runId, holder }, holder);
+          if (!(await store.complete(keyspace, holder))) {
+            checkAgain = true;
+            return false;
+          }
 
           if (revision > 1 && !halted()) {
             await store.drop(`${namespace}:v${revision - 1}`);
@@ -1084,14 +1113,14 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
         adopted.push(changed);
       }
 
-      if (stopped || disabled || replica.superseded) {
+      if (disabled || replica.superseded) {
         return;
       }
 
-      const applied = storeLost ? undefined : await untilLost(store.apply(keyspace, adopted));
+      const applied = halted() ? undefined : await untilLost(store.apply(keyspace, adopted));
 
       if (applied === undefined) {
-        // As for a commit: a rebuild brings the changes into this keyspace once the store is restored.
+        // As for a commit: a rebuild brings the changes into this keyspace.
         dirty = true;
         recordChanges(adopted);
         return;
@@ -1322,6 +1351,11 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
             const drained = (async () => {
               await subscription.close();
               await Promise.allSettled(pending);
+
+              // No later event of this instance tells the store.
+              if (dirty && !storeLost && !disabled && !replica.superseded) {
+                await invalidate().catch(report);
+              }
             })();
             // The work a lost store leaves over issues nothing new: it checks `halted` before its next call.
             try {

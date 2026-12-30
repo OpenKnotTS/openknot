@@ -54,7 +54,7 @@ Variables are validated at startup. The start script loads a `.env` file next to
 | Variable | Default | Owner |
 | --- | --- | --- |
 | `PORT`, `HTTP_HOST` | `3000`, `127.0.0.1` | [Node HTTP host](../../openknot-plugs/knot/knot-http-node/README.md), with its timeout and keep-alive tuning |
-| `TRPC_BASE_PATH`, `TRPC_MAX_BODY_SIZE` | `/trpc/`, tRPC default | [tRPC handler](../../openknot-plugs/trpc/trpc-knot-server-handler/README.md) |
+| `TRPC_BASE_PATH`, `TRPC_MAX_BODY_SIZE` | `/trpc/`, 1 MiB | [tRPC handler](../../openknot-plugs/trpc/trpc-knot-server-handler/README.md) |
 | `ACCESS_TOKEN`, `ACCESS_ACTOR` | `example-token`, `example-user` | [drizzle.ts](plugs/io/src/drizzle.ts) |
 
 The example uses the ready host and protocol modules; custom hosts with their own settings are shown in the plug packages.

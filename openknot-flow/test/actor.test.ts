@@ -58,6 +58,26 @@ test("actor resolvers are ordinary callable dependencies and cannot manufacture 
   }
 });
 
+test("a resolver tells its caller when the credential ends, and one that is not asked tells nobody", async () => {
+  const identity = actorResolver({
+    resolve: (token: string, ctx) => {
+      ctx.expiresAt(1_000);
+      return { subject: token };
+    },
+  });
+  const app = await runApplication(defineApplication({ modules: [provideFlow([identity])] }));
+  try {
+    const told: number[] = [];
+    await app.resolve(identity)("alice", { expiresAt: (time) => told.push(time) });
+    assert.deepEqual(told, [1_000]);
+    assert.deepEqual(await app.resolve(identity)("alice"), { subject: "alice" });
+  } finally {
+    await app.stop();
+  }
+  const expiresAt = unit({ factory: () => 1 });
+  assert.throws(() => actorResolver({ requirements: { expiresAt }, resolve: () => undefined }), /expiresAt/);
+});
+
 test("one actor reaches admission, nested work, UoW drivers and hooks; messaging starts without it", async () => {
   const actor = { subject: "alice", tenant: "airport" };
   const seen: unknown[] = [];

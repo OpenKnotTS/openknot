@@ -53,8 +53,11 @@ export async function jwks(t: TestContext, afterFetch?: () => Promise<void>) {
     issuer,
     publicJwk,
     claims,
-    sign: (changes: Readonly<Record<string, unknown>> = {}, kid = "one") =>
-      new jose.SignJWT({ ...claims, ...changes }).setProtectedHeader({ alg: "RS256", kid }).sign(privateKey),
+    /** A null `kid` signs a token that names no key. */
+    sign: (changes: Readonly<Record<string, unknown>> = {}, kid: string | null = "one") =>
+      new jose.SignJWT({ ...claims, ...changes })
+        .setProtectedHeader({ alg: "RS256", ...(kid === null ? {} : { kid }) })
+        .sign(privateKey),
     urls,
     counts: () => ({ requests }),
     respond: (nextStatus: number, nextBody: unknown = body) => {

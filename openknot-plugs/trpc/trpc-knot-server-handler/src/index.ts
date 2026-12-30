@@ -1,5 +1,5 @@
 import { httpHandler } from "@openknot-ts/knot-http-node/handler";
-import { trpcContextFactory } from "@openknot-ts/trpc-context/wire";
+import { trpcContextFactory, trpcFailures } from "@openknot-ts/trpc-context/wire";
 import type { trpc } from "@openknot-ts/trpc-router";
 import { trpcRootRouter } from "@openknot-ts/trpc-router";
 import type { Provider, Resolved, ResolvedReferences, Requirements, RequirementsOptions } from "@openknot-ts/wire";
@@ -8,10 +8,13 @@ import type { AnyTRPCRouter, inferRouterContext, TRPCBuiltRouter, TRPCRouterReco
 import { createURL } from "@trpc/server/adapters/node-http";
 import type { CreateHTTPHandlerOptions } from "@trpc/server/adapters/standalone";
 import { createHTTPHandler } from "@trpc/server/adapters/standalone";
-import type { RequestListener, Server } from "node:http";
+import type { IncomingMessage, RequestListener, Server } from "node:http";
 import { z } from "zod";
 
-/** An explicit environment limit overrides native options; unset preserves tRPC's default. */
+/** What a handler that sets no limit accepts, as the REST and Fastify hosts do; tRPC itself would read any body. */
+const defaultMaxBodySize = 1_048_576;
+
+/** An explicit environment limit overrides native options. Zero is no limit to tRPC, so `Infinity` alone says that. */
 export const trpcHttpConfig = config({
   TRPC_BASE_PATH: z
     .string()
@@ -20,8 +23,8 @@ export const trpcHttpConfig = config({
     .optional(),
   TRPC_MAX_BODY_SIZE: z
     .union(
-      [z.string().regex(/^\d+$/).transform(Number).pipe(z.int().min(0)), z.literal("Infinity").transform(Number)],
-      { error: "must be a non-negative integer or Infinity" },
+      [z.string().regex(/^\d+$/).transform(Number).pipe(z.int().min(1)), z.literal("Infinity").transform(Number)],
+      { error: "must be a positive integer or Infinity" },
     )
     .optional(),
 });
@@ -36,25 +39,38 @@ function configuredOptions(
   return { ...(basePath === undefined ? {} : { basePath }), ...(maxBodySize === undefined ? {} : { maxBodySize }) };
 }
 
-/** The standalone adapter slices the prefix; mounting owns validation of the actual pathname. */
-function mountedHandler<R extends AnyTRPCRouter>(options: CreateHTTPHandlerOptions<R>): RequestListener {
-  const handler = createHTTPHandler(options);
-  const basePath = options.basePath ?? "/";
+/** The request's path. One that begins with two slashes stays a path, where tRPC would take its host from it. */
+const pathOf = (request: IncomingMessage): string =>
+  (request.url?.startsWith("/") ? new URL(`http://localhost${request.url}`) : createURL(request)).pathname;
 
-  if (basePath === "/") {
-    return handler;
-  }
+/**
+ * The standalone adapter slices the prefix; mounting owns validation of the actual pathname. Failures that nothing else
+ * reports are, before the application's own `onError` runs.
+ */
+function mountedHandler(
+  options: CreateHTTPHandlerOptions<AnyTRPCRouter>,
+  report: Resolved<typeof trpcFailures>,
+): RequestListener {
+  const { basePath = "/", maxBodySize = defaultMaxBodySize } = options;
+  const handler = createHTTPHandler({
+    ...options,
+    maxBodySize,
+    onError: (event) => {
+      report(event);
+      options.onError?.(event);
+    },
+  });
 
   return function (this: Server, request, response) {
     let pathname: string;
     try {
-      pathname = createURL(request).pathname;
+      pathname = pathOf(request);
     } catch {
       // Retain native tRPC error formatting and onError for malformed URLs.
       return handler.call(this, request, response);
     }
 
-    if (!pathname.startsWith(basePath)) {
+    if (!pathname.startsWith(basePath) || pathname.startsWith("//")) {
       response.writeHead(404).end();
       return;
     }
@@ -77,6 +93,7 @@ type HandlerRequirements<
   Extra extends Requirements = {},
 > = Extra & {
   readonly router: R;
+  readonly __failures: typeof trpcFailures;
 } & (C extends ContextReference<R> ? { readonly createContext: C } : {});
 
 /** The handler's own requirement names stay reserved, so an application requirement cannot replace them. */
@@ -142,18 +159,22 @@ export function trpcHandler({
     requirements: {
       ...requirements,
       router,
+      __failures: trpcFailures,
       ...(select === undefined ? { __config: trpcHttpConfig } : {}),
       ...(createContext === undefined ? {} : { createContext }),
     },
     factory: (dependencies) =>
-      mountedHandler({
-        ...(select === undefined ? options : select(dependencies)),
-        router: dependencies.router,
-        ...(createContext === undefined ? {} : { createContext: dependencies.createContext }),
-        ...(select === undefined
-          ? configuredOptions(dependencies.__config as Resolved<typeof trpcHttpConfig>, options)
-          : {}),
-      }),
+      mountedHandler(
+        {
+          ...(select === undefined ? options : select(dependencies)),
+          router: dependencies.router,
+          ...(createContext === undefined ? {} : { createContext: dependencies.createContext }),
+          ...(select === undefined
+            ? configuredOptions(dependencies.__config as Resolved<typeof trpcHttpConfig>, options)
+            : {}),
+        },
+        dependencies.__failures,
+      ),
   });
 }
 
@@ -179,25 +200,30 @@ export function nodeTrpcHandler<const R extends Requirements = {}>(declaration: 
       ...declaration.requirements,
       __router: trpcRootRouter,
       __createContext: trpcContextFactory,
+      __failures: trpcFailures,
       ...(declaration.options === undefined ? { __options: trpcHttpOptions, __settings: trpcHttpConfig } : {}),
     },
     factory: (dependencies): RequestListener => {
       const {
         __router: router,
         __createContext: createContext,
+        __failures: failures,
         __options: options,
         __settings: settings,
       } = dependencies;
-      return mountedHandler({
-        ...(declaration.options === undefined
-          ? (options as TrpcHttpOptions)
-          : declaration.options(dependencies as ResolvedReferences<R>)),
-        router,
-        createContext,
-        ...(declaration.options === undefined
-          ? configuredOptions(settings as Resolved<typeof trpcHttpConfig>, options as TrpcHttpOptions)
-          : {}),
-      });
+      return mountedHandler(
+        {
+          ...(declaration.options === undefined
+            ? (options as TrpcHttpOptions)
+            : declaration.options(dependencies as ResolvedReferences<R>)),
+          router,
+          createContext,
+          ...(declaration.options === undefined
+            ? configuredOptions(settings as Resolved<typeof trpcHttpConfig>, options as TrpcHttpOptions)
+            : {}),
+        },
+        failures,
+      );
     },
   });
 }

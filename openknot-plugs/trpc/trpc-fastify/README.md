@@ -25,6 +25,7 @@ export const application = defineApplication({ modules: [applicationModule, tran
 ## Behavior
 
 - Body limits are Fastify's own: pass `bodyLimit` to `fastify(...)` in `fastifyHttpServer({ create })`.
+- [Server errors](../trpc-context/README.md#server-errors) that no Flow execution logged are logged and reported, before a native `trpcOptions.onError` runs.
 - A client that disconnects aborts its execution and rolls back its Unit of Work; requests admitted before stop still run.
 - HTTP subscriptions stream over SSE and end when the application starts stopping. WebSocket subscriptions need `@fastify/websocket` and `useWSS: true`.
 - The build skips third-party declaration checks: tRPC 11.22's Fastify declarations use `ws.WebSocket`, which `@types/ws` does not export.

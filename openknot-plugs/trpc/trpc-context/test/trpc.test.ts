@@ -1,7 +1,9 @@
 import type { TrpcAuthenticationContext, TrpcContext } from "../src/index.ts";
 import { actorAuthentication, createTrpcContext } from "../src/index.ts";
-import { trpcContextFactory, trpcContext } from "../src/wire.ts";
+import { trpcContextFactory, trpcContext, trpcFailures } from "../src/wire.ts";
 import { success } from "@openknot-ts/behavior";
+import type { ErrorReport } from "@openknot-ts/error-reporting";
+import { errorReporter } from "@openknot-ts/error-reporting/wire";
 import { ActorAuthenticationError, expose } from "@openknot-ts/flow";
 import { actorResolver, executionActorResolver, provideFlow } from "@openknot-ts/flow/wire";
 import type { Tracing } from "@openknot-ts/tracing";
@@ -9,7 +11,7 @@ import { trace } from "@openknot-ts/tracing/wire";
 import { composeModule, defineApplication, optional, providePlugs, runApplication, unit } from "@openknot-ts/wire";
 import type { Resolved } from "@openknot-ts/wire";
 import { createTRPCClient, httpBatchLink } from "@trpc/client";
-import { initTRPC } from "@trpc/server";
+import { initTRPC, TRPCError } from "@trpc/server";
 import { createHTTPServer } from "@trpc/server/adapters/standalone";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -47,6 +49,7 @@ test("a verification that could not finish is retried within the context, while 
     () => undefined,
   ];
   let verifications = 0;
+  let copies = 0;
   const procedure = parent.procedure.use(
     actorAuthentication(async () => {
       const answer = answers[verifications++];
@@ -61,6 +64,19 @@ test("a verification that could not finish is retried within the context, while 
     propagation: {},
     authenticate: async (resolve) => resolve("token", { signal }),
   });
+  // A middleware that extends the context before the authentication hands every procedure a copy of it.
+  const extended = parent.procedure
+    .use(({ next }) => next({ ctx: { tenant: "one" } }))
+    .use(
+      actorAuthentication(async () => {
+        copies++;
+        return "admin";
+      }),
+    );
+  const copied = parent.router({ who: extended.query(({ ctx }) => ctx.actor) });
+  const batch = parent.createCallerFactory(copied)(context());
+  assert.deepEqual(await Promise.all([batch.who(), batch.who()]), ["admin", "admin"]);
+  assert.equal(copies, 1);
   // One context, as a WebSocket connection keeps for all of its procedures.
   const connection = parent.createCallerFactory(router)(context());
   await assert.rejects(connection.who(), { code: "INTERNAL_SERVER_ERROR" });
@@ -279,6 +295,34 @@ test("telemetry is independent of identity and only configured propagator fields
     assert.equal(app.resolve(trace), tracing);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    await app.stop();
+  }
+});
+
+test("a client that left is no failure to report, before its context exists or while its procedure runs", async () => {
+  const signal = AbortSignal.abort();
+  const reports: ErrorReport[] = [];
+  const reporter = unit({
+    provides: errorReporter,
+    factory: () => (report: ErrorReport) => void reports.push(report),
+  });
+  const app = await runApplication(defineApplication({ modules: [providePlugs([trpcFailures, reporter])] }));
+  try {
+    const report = app.resolve(trpcFailures);
+    await assert.rejects(createTrpcContext()({ req: { headers: {} }, info: { signal } }), (error) => {
+      assert.ok(error instanceof TRPCError && error.code === "CLIENT_CLOSED_REQUEST");
+      report({ error });
+      return true;
+    });
+    const error = new TRPCError({ code: "INTERNAL_SERVER_ERROR", cause: signal.reason });
+    report({ error, path: "read", ctx: { signal } });
+    assert.deepEqual(reports, []);
+    report({ error, path: "read", ctx: { signal: new AbortController().signal } });
+    assert.deepEqual(
+      reports.map(({ source }) => source),
+      ["openknot.trpc"],
+    );
+  } finally {
     await app.stop();
   }
 });

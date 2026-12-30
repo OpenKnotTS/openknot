@@ -14,7 +14,7 @@ test("handler configuration rejects invalid limits before constructing the route
   });
   const handler = trpcHandler({ router });
   const application = defineApplication({ modules: [providePlugs([handler])] });
-  for (const value of ["", " ", "-1", "1.5", "+1", "1e3", "0x10", "unknown", "Infinity ", "9007199254740992"]) {
+  for (const value of ["", " ", "0", "-1", "1.5", "+1", "1e3", "0x10", "unknown", "Infinity ", "9007199254740992"]) {
     await assert.rejects(
       runApplication(application, { env: { TRPC_MAX_BODY_SIZE: value } }).then((app) => app.stop()),
       /TRPC_MAX_BODY_SIZE/,
@@ -27,7 +27,7 @@ test("configuration preserves absent overrides, path normalization and unlimited
   const application = defineApplication({ modules: [providePlugs([trpcHttpConfig])] });
   for (const { env, basePath, maxBodySize } of [
     { env: {}, basePath: undefined, maxBodySize: undefined },
-    { env: { TRPC_BASE_PATH: "/api", TRPC_MAX_BODY_SIZE: "000" }, basePath: "/api/", maxBodySize: 0 },
+    { env: { TRPC_BASE_PATH: "/api", TRPC_MAX_BODY_SIZE: "0064" }, basePath: "/api/", maxBodySize: 64 },
     { env: { TRPC_BASE_PATH: "/api/", TRPC_MAX_BODY_SIZE: "Infinity" }, basePath: "/api/", maxBodySize: Infinity },
     {
       env: { TRPC_BASE_PATH: "/", TRPC_MAX_BODY_SIZE: "9007199254740991" },

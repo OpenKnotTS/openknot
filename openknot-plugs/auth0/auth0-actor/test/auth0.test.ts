@@ -31,6 +31,16 @@ test("native verification discovers the configured JWKS once and maps independen
   assert.equal(maps, 2);
 });
 
+test("an issuer written without its trailing slash is the origin Auth0 signs with", async (t) => {
+  const keys = await jwks(t);
+  const resolve = auth0Resolver({
+    issuer: keys.issuer.replace(/\/$/, ""),
+    audience,
+    mapActor: ({ sub }) => sub,
+  });
+  assert.equal(await resolve(await keys.sign()), "auth0|alice");
+});
+
 test("native JWKS fetch options and verification constraints reach jose without replacing Auth0 identity policy", async (t) => {
   const keys = await jwks(t);
   let fetched = 0;
@@ -55,11 +65,42 @@ test("native JWKS fetch options and verification constraints reach jose without 
   assert.equal(fetched, 1);
 });
 
+test("the caller learns when verification would start refusing the token", async (t) => {
+  const keys = await jwks(t);
+  const now = Math.floor(Date.now() / 1000);
+  const token = await keys.sign({ iat: now, exp: now + 600 });
+  for (const [verification, seconds] of [
+    [{}, 600],
+    [{ clockTolerance: 5 }, 605],
+    [{ maxTokenAge: 60, clockTolerance: 5 }, 66],
+    [{ maxTokenAge: 3_600 }, 600],
+  ] as const) {
+    const told: number[] = [];
+    const resolve = auth0Resolver({ issuer: keys.issuer, audience, verification, mapActor: ({ sub }) => sub });
+    await resolve(token, { expiresAt: (time) => told.push(time) });
+    assert.deepEqual(told, [(now + seconds) * 1000]);
+    const last = new Date((now + seconds) * 1000);
+    const at = (currentDate: Date) =>
+      auth0Resolver({
+        issuer: keys.issuer,
+        audience,
+        verification: { ...verification, currentDate },
+        mapActor: ({ sub }) => sub,
+      })(token);
+    await assert.rejects(at(last), ActorAuthenticationError.is);
+    assert.equal(await at(new Date(last.getTime() - 1)), "auth0|alice");
+  }
+});
+
 test("invalid signatures, claims, algorithms and keys are rejected before actor mapping", async (t) => {
   const keys = await jwks(t);
   const alternative = await generateKeyPair("RS512", { extractable: true });
   keys.respond(200, {
-    keys: [keys.publicJwk, { ...(await exportJWK(alternative.publicKey)), kid: "other", alg: "RS512" }],
+    keys: [
+      keys.publicJwk,
+      { ...keys.publicJwk, kid: "next" },
+      { ...(await exportJWK(alternative.publicKey)), kid: "other", alg: "RS512" },
+    ],
   });
   const rsa512 = await new SignJWT(keys.claims)
     .setProtectedHeader({ alg: "RS512", kid: "other" })
@@ -76,6 +117,8 @@ test("invalid signatures, claims, algorithms and keys are rejected before actor 
   const signed = await keys.sign();
   const altered = signed.slice(0, signed.lastIndexOf(".") + 1) + Buffer.alloc(256).toString("base64url");
   const hmac = await new SignJWT(keys.claims).setProtectedHeader({ alg: "HS256" }).sign(new Uint8Array(32));
+  // Auth0 names the key of every token it signs, so one that several keys could have signed is not its own.
+  const unnamed = await keys.sign({}, null);
   const tokens = [
     ["malformed", "not-a-jwt"],
     ["signature", altered],
@@ -90,6 +133,7 @@ test("invalid signatures, claims, algorithms and keys are rejected before actor 
     ["algorithm", hmac],
     ["RSA-algorithm", rsa512],
     ["unknown-key", await keys.sign({}, "unknown")],
+    ["ambiguous-key", unnamed],
     ["empty-token", ""],
   ] as const;
   for (const [name, token] of tokens) {

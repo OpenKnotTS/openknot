@@ -1,5 +1,7 @@
 import { fastifyTrpcPlugin, trpcFastify } from "../src/index.ts";
 import { success } from "@openknot-ts/behavior";
+import type { ErrorReport } from "@openknot-ts/error-reporting";
+import { errorReporter } from "@openknot-ts/error-reporting/wire";
 import { fastifyHttp, fastifyServer } from "@openknot-ts/fastify-server";
 import { command, expose, publisher } from "@openknot-ts/flow";
 import { provideFlow } from "@openknot-ts/flow/wire";
@@ -174,4 +176,39 @@ test("a request the host admitted before the application began stopping still ex
   const answered = await response;
   assert.deepEqual([answered.status, await answered.json()], [200, { result: { data: "done" } }]);
   await stopping;
+});
+
+test("a procedure's own failure keeps its message from the client and is reported once, beside the native onError", async () => {
+  const reports: ErrorReport[] = [];
+  const seen: (string | undefined)[] = [];
+  const router = trpcRouter({
+    routes: ({ trpc }) => ({
+      broken: trpc.procedure.query(() => {
+        throw new Error("select * from users at 10.0.0.5");
+      }),
+    }),
+  });
+  const plugin = fastifyTrpcPlugin({
+    options: () => ({ prefix: "/trpc", trpcOptions: { onError: ({ path }) => void seen.push(path) } }),
+  });
+  const reporter = unit({
+    provides: errorReporter,
+    factory: () => (report: ErrorReport) => void reports.push(report),
+  });
+  const app = await runApplication(
+    defineApplication({ modules: [fastifyHttp, providePlugs([router, plugin, reporter])] }),
+    { env, stopOn: [] },
+  );
+  try {
+    const response = await fetch(`${app.resolve(fastifyServer).url}/trpc/broken`);
+    const body = (await response.json()) as { readonly error: { readonly message: string } };
+    assert.deepEqual([response.status, body.error.message], [500, "Internal server error"]);
+    assert.deepEqual(
+      reports.map(({ source, expected, attributes }) => ({ source, expected, attributes })),
+      [{ source: "openknot.trpc", expected: false, attributes: { path: "broken" } }],
+    );
+    assert.deepEqual(seen, ["broken"]);
+  } finally {
+    await app.stop();
+  }
 });

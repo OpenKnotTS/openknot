@@ -14,20 +14,24 @@ export type ActorResolverProvider<R extends Requirements, Actor> = UnitBinding<
   typeof executionActorResolver
 >;
 
+const reserved = ["signal", "expiresAt"];
+
 /** Builds a callable resolver; its dependencies are resolved once, identity per invocation. */
 export function actorResolver<const R extends Requirements = {}, Actor extends ExecutionActor = ExecutionActor>(
   options: RequirementsOptions<R> & {
     readonly resolve: (
       token: string,
-      ctx: ResolvedReferences<R> & { readonly signal: AbortSignal },
+      ctx: ResolvedReferences<R> & { readonly signal: AbortSignal; readonly expiresAt: (time: number) => void },
     ) => Actor | undefined | PromiseLike<Actor | undefined>;
   },
 ): ActorResolverProvider<R, Actor> {
   if (typeof options.resolve !== "function") {
     throw new TypeError("actorResolver() requires resolve().");
   }
-  if (options.requirements !== undefined && "signal" in options.requirements) {
-    throw new TypeError("Reserved actor resolver requirement: signal");
+  for (const name of reserved) {
+    if (options.requirements !== undefined && name in options.requirements) {
+      throw new TypeError(`Reserved actor resolver requirement: ${name}`);
+    }
   }
   const resolve = options.resolve;
   return unit({
@@ -47,7 +51,9 @@ export function actorResolver<const R extends Requirements = {}, Actor extends E
           signal.throwIfAborted();
           const actor = await resolve(
             token,
-            Object.freeze({ ...dependencies, signal }) as ResolvedReferences<R> & { readonly signal: AbortSignal },
+            Object.freeze({ ...dependencies, signal, expiresAt: options.expiresAt ?? (() => undefined) }) as Parameters<
+              typeof resolve
+            >[1],
           );
           signal.throwIfAborted();
           return actor;

@@ -55,7 +55,7 @@ routes: ({ trpc, createRole, updateRole, logs }) => ({
 ```
 
 - A resolver forwards the input, named guard inputs and `traceAttributes`, takes the actor and propagation from the context, and returns the value or throws the error.
-- Cancelled and unavailable inputs reject with their tRPC codes; mapping authored errors stays with the application.
+- Cancelled and unavailable inputs reject with their tRPC codes; mapping authored errors stays with the application, and an unmapped one answers [500 without its message](../trpc-context/README.md#server-errors).
 - Queries and mutations follow the context's signal; subscriptions follow the resolver's own signal.
 - To transform a result, call the resolver: `.query(async (options) => toDto(await getState(options)))`.
 - A guard named `ctx`, `path` or `batchIndex` fails at startup.
@@ -86,6 +86,8 @@ const router = trpcRouter({
   }),
 });
 ```
+
+A custom formatter keeps the messages of server errors from the client by building on `authenticationErrorFormatter`.
 
 Protect procedures with `trpcAuthentication` from `@openknot-ts/trpc-context/wire`, or [`@openknot-ts/auth0-authentication`](../middleware/auth0-authentication/README.md), through `.use()` on a common procedure.
 

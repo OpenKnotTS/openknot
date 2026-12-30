@@ -1,3 +1,4 @@
+import { rejectedByFlow } from "./failures.ts";
 import type {
   ActorResolver,
   BroadcastDefinition,
@@ -43,6 +44,8 @@ export interface TrpcContextInput {
       readonly [name: string]: string | string[] | undefined;
     };
   };
+  /** The response, or the socket that tRPC's WebSocket adapter supplies in its place. */
+  readonly res?: object | undefined;
   readonly info: {
     readonly signal: AbortSignal;
     readonly connectionParams?: Readonly<Record<string, string | undefined>> | null | undefined;
@@ -53,13 +56,41 @@ export interface TrpcContextInput {
 
 export type TrpcContextFactory = (options: TrpcContextInput) => Promise<TrpcAuthenticationContext>;
 
+/** The longest delay a timer keeps; it runs a longer one at once. */
+const longestDelay = 2_147_483_647;
+
+/**
+ * Closes a WebSocket when its credentials end. The connection is authenticated once, so nothing else would end what it
+ * was admitted to; tRPC's client connects again, with the parameters of that moment, and resumes its subscriptions.
+ */
+function closeAt(time: number, socket: object, signal: AbortSignal): void {
+  let timer: ReturnType<typeof setTimeout>;
+  const wait = () => {
+    const left = time - Date.now();
+    timer = setTimeout(
+      () => {
+        if (left > longestDelay) {
+          wait();
+        } else {
+          (socket as { close(code: number, reason: string): void }).close(1008, "The credentials expired");
+        }
+      },
+      Math.min(left, longestDelay),
+    );
+  };
+  wait();
+  signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+}
+
 /** Native tRPC context; no raw credentials are exposed to application guards/handlers. */
 export function createTrpcContext(options: TrpcContextOptions = {}): TrpcContextFactory {
   const { tracing } = options;
 
-  return async ({ req, info }) => {
+  return async ({ req, res, info }) => {
     const signal = info.signal;
-    signal.throwIfAborted();
+    if (signal.aborted) {
+      throw new TRPCError({ code: "CLIENT_CLOSED_REQUEST", cause: signal.reason });
+    }
     const authorization = req.headers.authorization;
     // Only tRPC's WebSocket adapter consumes connection parameters. Its HTTP adapters also read them from the URL's
     // query, so a client-sent `upgrade` header must not let an HTTP or SSE request authenticate with a URL token.
@@ -76,8 +107,17 @@ export function createTrpcContext(options: TrpcContextOptions = {}): TrpcContext
         throw ActorAuthenticationError();
       }
 
-      const actor = await resolve(token, { signal });
+      let end: number | undefined;
+      const actor = await resolve(token, {
+        signal,
+        expiresAt: (time) => {
+          end = time;
+        },
+      });
       signal.throwIfAborted();
+      if (info.url === null && res !== undefined && end !== undefined && actor !== undefined && actor !== null) {
+        closeAt(end, res, signal);
+      }
       return actor;
     };
 
@@ -140,6 +180,7 @@ async function call<R, V>(invoke: (request: R) => Promise<V>, request: R): Promi
   try {
     return await invoke(request);
   } catch (error) {
+    rejectedByFlow(error);
     throw procedureError(error);
   }
 }

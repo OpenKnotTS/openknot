@@ -47,13 +47,13 @@ The Auth0 plug verifies RS256 tokens, issuer, audience, required `exp`/`sub` and
 - Credentials stay in the context ([`createTrpcContext()`](../../trpc-context/README.md)); verification starts only when a protected procedure runs. Flow receives the actor, signal and propagation, never credentials.
 - One middleware instance verifies once per HTTP batch or WebSocket connection; a verification that could not finish is retried.
 - Invalid credentials throw `ActorAuthenticationError` as the cause of an `UNAUTHORIZED` `TRPCError`; the default formatter exposes only `{ type, message }` in `error.data.authenticationError`. JWKS outages stay server errors.
-- Admitted live subscriptions are not revalidated when the token expires.
+- A WebSocket closes when its token ends; the client connects again with fresh `connectionParams` and resumes its subscriptions. SSE subscriptions are not revalidated: see [`trpc-context`](../../trpc-context/README.md).
 
 | Transport | Credentials | Failure |
 | --- | --- | --- |
 | HTTP query/mutation | `Authorization: Bearer TOKEN` | tRPC error, HTTP 401 |
 | SSE subscription | The same header | Error event in the stream |
-| WebSocket | `connectionParams: { token: "TOKEN" }` or the header | tRPC error message |
+| WebSocket | `connectionParams: () => ({ token })` or the header | tRPC error message |
 
 A header wins over connection parameters, which only tRPC's WebSocket adapter reads; URL parameters never authenticate HTTP or SSE. Browser SSE needs a header-capable EventSource through `httpSubscriptionLink` options.
 

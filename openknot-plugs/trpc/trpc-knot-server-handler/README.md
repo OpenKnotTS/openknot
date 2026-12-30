@@ -38,10 +38,10 @@ Pass a custom handler to `nodeHttpServer({ handler })` and select that host inst
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `TRPC_BASE_PATH` | `/trpc/` | Mount path; must start with `/`. Requests outside it answer 404. |
-| `TRPC_MAX_BODY_SIZE` | tRPC default | Body limit in bytes; `Infinity` removes it. |
+| `TRPC_BASE_PATH` | `/trpc/` | Mount path; must start with `/`. Requests outside it answer 404, also `//host/trpc/…`, which is a path of its own. |
+| `TRPC_MAX_BODY_SIZE` | `1048576` | Body limit in bytes, at least 1; `Infinity` removes it. A larger body answers 413. |
 
-Environment values override `trpcHttpOptions`. An `options` callback replaces this configuration entirely:
+Environment values override `trpcHttpOptions`. An `options` callback replaces this configuration entirely; without a `maxBodySize` it keeps the 1 MiB limit:
 
 ```ts
 const handler = nodeTrpcHandler({
@@ -50,7 +50,7 @@ const handler = nodeTrpcHandler({
 });
 ```
 
-Bodies, batching, streaming, SSE cancellation and errors stay native tRPC. WebSocket adapters attach to the host's native server. Health probes come from [`@openknot-ts/knot-health`](../../knot/knot-health/README.md); on Fastify use [`@openknot-ts/trpc-fastify`](../trpc-fastify/README.md).
+Bodies, batching, streaming, SSE cancellation and errors stay native tRPC. [Server errors](../trpc-context/README.md#server-errors) that no Flow execution logged are logged and reported, before a native `onError` runs. WebSocket adapters attach to the host's native server; give them `trpcFailures` as their `onError`. Health probes come from [`@openknot-ts/knot-health`](../../knot/knot-health/README.md); on Fastify use [`@openknot-ts/trpc-fastify`](../trpc-fastify/README.md).
 
 ## Tests
 

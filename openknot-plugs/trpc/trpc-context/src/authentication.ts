@@ -15,14 +15,15 @@ export type ActorAuthenticationMiddleware<Actor> = TRPCMiddlewareFunction<
 
 /** The same middleware instance shares verification within one request or WebSocket connection. */
 export function actorAuthentication<Actor>(resolve: ActorResolver<Actor>): ActorAuthenticationMiddleware<Actor> {
-  const requests = new WeakMap<object, Promise<NonNullable<Actor>>>();
+  // Keyed by the credentials' closure: a middleware that extends the context hands on a copy with the same one.
+  const requests = new WeakMap<TrpcAuthenticationContext["authenticate"], Promise<NonNullable<Actor>>>();
 
   return async ({ ctx, next }) => {
     let actor: NonNullable<Actor>;
 
     try {
       ctx.signal.throwIfAborted();
-      let pending = requests.get(ctx);
+      let pending = requests.get(ctx.authenticate);
 
       if (pending === undefined) {
         pending = ctx.authenticate(resolve).then((value) => {
@@ -31,12 +32,12 @@ export function actorAuthentication<Actor>(resolve: ActorResolver<Actor>): Actor
           }
           return value;
         });
-        requests.set(ctx, pending);
+        requests.set(ctx.authenticate, pending);
         // Only the credential's own answer is shared: a verification that could not finish, such as an unreachable key
         // set, is tried again by the next protected procedure, which matters for a long-lived WebSocket context.
         pending.catch((error: unknown) => {
-          if (!ActorAuthenticationError.is(error) && requests.get(ctx) === pending) {
-            requests.delete(ctx);
+          if (!ActorAuthenticationError.is(error) && requests.get(ctx.authenticate) === pending) {
+            requests.delete(ctx.authenticate);
           }
         });
       }
@@ -67,7 +68,11 @@ export type AuthenticationErrorShape<Shape extends TRPCDefaultErrorShape> = Omit
   readonly data: Shape["data"] & { readonly authenticationError: AuthenticationFailure | null };
 };
 
-/** Also usable inside a consumer's native formatter, preserving its existing shape and data. */
+/**
+ * What of an error crosses the transport: a public authentication failure, and no message of a server error, which may
+ * carry what a plug threw, such as a statement or an address. Also usable inside a consumer's native formatter,
+ * preserving its existing shape and data.
+ */
 export function authenticationErrorFormatter<Shape extends TRPCDefaultErrorShape>({
   shape,
   error,
@@ -77,6 +82,7 @@ export function authenticationErrorFormatter<Shape extends TRPCDefaultErrorShape
 }): AuthenticationErrorShape<Shape> {
   return {
     ...shape,
+    ...(error.code === "INTERNAL_SERVER_ERROR" ? { message: "Internal server error" } : {}),
     data: {
       ...shape.data,
       authenticationError: ActorAuthenticationError.is(error.cause)

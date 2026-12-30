@@ -45,6 +45,17 @@ export async function fixture(t: TestContext, subject = "auth0|alice") {
     },
   });
   const changes = broadcast<string>()({ guards: { access } });
+  const live = broadcast<string>()({ guards: { access } });
+  const liveDelivery = plug({
+    port: live,
+    bind: () => ({
+      publish() {},
+      async *subscribe({ signal }) {
+        yield "live";
+        await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      },
+    }),
+  });
   const delivery = plug({
     port: changes,
     bind: () => ({
@@ -55,19 +66,25 @@ export async function fixture(t: TestContext, subject = "auth0|alice") {
     }),
   });
   const router = trpcRouter({
-    requirements: { authentication, inspect, changes },
-    routes: ({ trpc, authentication, inspect, changes }) => {
+    requirements: { authentication, inspect, changes, live },
+    routes: ({ trpc, authentication, inspect, changes, live }) => {
       const protectedProcedure = trpc.procedure.use(authentication);
       return {
         me: protectedProcedure.query(inspect),
         changes: protectedProcedure.subscription(changes.subscribe),
+        live: protectedProcedure.subscription(live.subscribe),
         ping: trpc.procedure.query(() => "public"),
       };
     },
   });
   const app = await runApplication(
     defineApplication({
-      modules: [provideFlow([inspect, changes]), providePlugs([authentication, delivery, router]), http, trpcHttp],
+      modules: [
+        provideFlow([inspect, changes, live]),
+        providePlugs([authentication, delivery, liveDelivery, router]),
+        http,
+        trpcHttp,
+      ],
     }),
     { env: { PORT: "0", HTTP_HOST: "127.0.0.1", TRPC_BASE_PATH: "/trpc" }, stopOn: [] },
   );
@@ -78,6 +95,7 @@ export async function fixture(t: TestContext, subject = "auth0|alice") {
     createContext: app.resolve(trpcContextFactory),
     url: `${app.resolve(httpServer).url}/trpc`,
     token: jwt.token,
+    sign: jwt.sign,
     respond: jwt.respond,
     counts: () => ({ authentications, executions, admissions }),
   };

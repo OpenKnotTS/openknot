@@ -79,3 +79,41 @@ test(
     assert.equal(server.counts().admissions, 0);
   },
 );
+
+test("a connection ends with its token, and the client goes on with a new one", { timeout: 10_000 }, async (t) => {
+  const server = await websocket(t);
+  const tokens = [await server.sign(1), server.token];
+  const socket = createWSClient({ url: server.url, connectionParams: () => ({ token: tokens.shift() ?? "none" }) });
+  t.after(() => socket.close());
+  const client = createTRPCClient<Router>({ links: [wsLink({ client: socket })] });
+  const twice = Promise.withResolvers<void>();
+  const received: string[] = [];
+  const subscription = client.live.subscribe(undefined, {
+    onData: (value) => {
+      if (received.push(value) === 2) {
+        twice.resolve();
+      }
+    },
+    onError: twice.reject,
+    onComplete: () => twice.reject(new Error("The subscription ended")),
+  });
+  t.after(() => subscription.unsubscribe());
+  await twice.promise;
+  assert.equal(server.counts().authentications, 2);
+  assert.deepEqual(tokens, []);
+});
+
+test("an expired token does not come back in", { timeout: 10_000 }, async (t) => {
+  const server = await websocket(t);
+  const token = await server.sign(1);
+  const socket = createWSClient({ url: server.url, connectionParams: { token } });
+  t.after(() => socket.close());
+  const client = createTRPCClient<Router>({ links: [wsLink({ client: socket })] });
+  const rejected = Promise.withResolvers<TRPCClientError<Router>>();
+  const subscription = client.live.subscribe(undefined, {
+    onData: () => t.mock.timers.setTime(Date.now() + 1_000),
+    onError: rejected.resolve,
+  });
+  t.after(() => subscription.unsubscribe());
+  assert.equal((await rejected.promise).data?.code, "UNAUTHORIZED");
+});

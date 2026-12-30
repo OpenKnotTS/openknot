@@ -1,6 +1,6 @@
 import type { FastifyPlugin } from "@openknot-ts/fastify-server";
 import { fastifyPlugins } from "@openknot-ts/fastify-server";
-import { trpcContextFactory } from "@openknot-ts/trpc-context/wire";
+import { trpcContextFactory, trpcFailures } from "@openknot-ts/trpc-context/wire";
 import { trpcRootRouter } from "@openknot-ts/trpc-router";
 import type { Resolved, Requirements, RequirementsOptions, ResolvedReferences } from "@openknot-ts/wire";
 import { config, providePlugs, unit } from "@openknot-ts/wire";
@@ -43,6 +43,7 @@ export function fastifyTrpcPlugin<const R extends Requirements = {}>(
       ...declaration.requirements,
       __router: trpcRootRouter,
       __createContext: trpcContextFactory,
+      __failures: trpcFailures,
       ...(declaration.options === undefined ? { __options: trpcFastifyOptions, __settings: trpcFastifyConfig } : {}),
     },
     factory:
@@ -51,6 +52,7 @@ export function fastifyTrpcPlugin<const R extends Requirements = {}>(
         const {
           __router: router,
           __createContext: createContext,
+          __failures: failures,
           __options: defaults,
           __settings: settings,
         } = dependencies;
@@ -63,7 +65,15 @@ export function fastifyTrpcPlugin<const R extends Requirements = {}>(
         await instance.register(fastifyTRPCPlugin, {
           ...options,
           ...(prefix === undefined ? {} : { prefix }),
-          trpcOptions: { ...options.trpcOptions, router, createContext },
+          trpcOptions: {
+            ...options.trpcOptions,
+            router,
+            createContext,
+            onError: (event: Parameters<NonNullable<PluginOptions["trpcOptions"]["onError"]>>[0]) => {
+              failures(event);
+              options.trpcOptions?.onError?.(event);
+            },
+          },
         });
       },
   });

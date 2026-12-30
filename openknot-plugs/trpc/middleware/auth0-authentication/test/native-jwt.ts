@@ -39,19 +39,17 @@ export async function nativeJwt(t: TestContext, subject = "auth0|alice", afterFe
     await afterFetch?.();
     return response;
   });
-  const token = await new jose.SignJWT({
-    iss: issuer,
-    aud: audience,
-    sub: subject,
-    exp: currentDate.getTime() / 1000 + 600,
-  })
-    .setProtectedHeader({ alg: "RS256", kid: "one" })
-    .sign(privateKey);
+  /** A token that ends after these seconds of the mocked clock. */
+  const sign = (seconds: number) =>
+    new jose.SignJWT({ iss: issuer, aud: audience, sub: subject, exp: currentDate.getTime() / 1000 + seconds })
+      .setProtectedHeader({ alg: "RS256", kid: "one" })
+      .sign(privateKey);
 
   return {
     issuer,
     audience,
-    token,
+    token: await sign(600),
+    sign,
     respond: (value: number) => {
       status = value;
     },

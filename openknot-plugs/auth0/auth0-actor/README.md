@@ -32,13 +32,15 @@ const identity = provideAuth0({
 | `@openknot-ts/auth0-actor/wire` | `provideAuth0({ requirements?, factory })` | Provides Flow's `executionActorResolver` when its declared settings are available. |
 
 - `jwks` takes jose's `RemoteJWKSetOptions`: timeouts, headers, caching, `customFetch`.
-- `verification` takes native tuning such as clock tolerance, subject, maximum age and extra required claims. It cannot remove the Auth0 contract.
+- `verification` takes native tuning such as clock tolerance and maximum age, both in seconds, subject and extra required claims. It cannot remove the Auth0 contract.
+- The caller's `expiresAt` learns when the token ends, by `exp`, maximum age and clock tolerance.
 
 ## Verification
 
 - One remote key set per application, at the issuer's `/.well-known/jwks.json`; jose owns fetching, caching and refresh.
+- `issuer` is Auth0's domain as a URL; its trailing slash is optional.
 - Tokens must be RS256, match the issuer and audience, have a valid `exp` and a non-empty `sub`, and satisfy `nbf` when present. Only verified claims reach `mapActor`, which may be async.
-- Invalid tokens, claims and unknown keys produce `ActorAuthenticationError`. JWKS network failures, malformed key sets and mapping failures keep their own identity.
+- Invalid tokens, claims and unknown keys, and a token without a `kid` that several keys could have signed, produce `ActorAuthenticationError`. JWKS network failures, malformed key sets and mapping failures keep their own identity.
 - Raw tokens never reach the actor or telemetry. Business facts such as an event's `createdBy` belong in the event, not in a restored token.
 
 ## Transports

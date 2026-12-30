@@ -307,3 +307,67 @@ test("a request the host admitted before the application began stopping still ex
   assert.equal(message.statusCode, 200, text);
   assert.deepEqual(JSON.parse(text), { result: { data: "drained" } });
 });
+
+test("a handler without a limit of its own refuses a body above 1 MiB", { timeout: 10_000 }, async () => {
+  const trpc = initTRPC.create();
+  const router = unit({
+    factory: () =>
+      trpc.router({
+        size: trpc.procedure.input((value: unknown) => String(value)).mutation(({ input }) => input.length),
+      }),
+  });
+  const mebibyte = 1_048_576;
+  for (const [maxBodySize, length, status] of [
+    [undefined, mebibyte - 2, 200],
+    [undefined, mebibyte, 413],
+    [2 * mebibyte, mebibyte, 200],
+    [Infinity, 2 * mebibyte, 200],
+  ] as const) {
+    const handler = trpcHandler({ router, basePath: "/rpc/", ...(maxBodySize === undefined ? {} : { maxBodySize }) });
+    const server = nodeHttpServer({ handler });
+    const app = await runApplication(defineApplication({ modules: [composeModule({ providers: { server } })] }), {
+      env,
+      stopOn: [],
+    });
+    try {
+      const response = await fetch(`${app.resolve(server).url}/rpc/size`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify("x".repeat(length)),
+      });
+      await response.text();
+      assert.equal(response.status, status, `${maxBodySize}: ${length}`);
+    } finally {
+      await app.stop();
+    }
+  }
+});
+
+test("a target that begins with two slashes is a path of its own, not a host before a procedure", async () => {
+  const trpc = initTRPC.create();
+  const router = unit({ factory: () => trpc.router({ hello: trpc.procedure.query(() => "native") }) });
+  for (const basePath of ["/rpc/", "/"]) {
+    const server = nodeHttpServer({ handler: trpcHandler({ router, basePath }) });
+    const app = await runApplication(defineApplication({ modules: [composeModule({ providers: { server } })] }), {
+      env,
+      stopOn: [],
+    });
+    try {
+      const { hostname, port } = new URL(app.resolve(server).url);
+      const status = async (path: string) => {
+        const call = httpRequest({ hostname, port, path }).end();
+        const [response] = (await once(call, "response")) as [IncomingMessage];
+        response.resume();
+        return response.statusCode;
+      };
+      assert.equal(await status(`${basePath}hello`), 200);
+      // The absolute form, which every server accepts, names its host and then the path.
+      assert.equal(await status(`http://api.example${basePath}hello`), 200);
+      for (const path of [`//evil${basePath}hello`, `/\\evil${basePath}hello`, "//"]) {
+        assert.equal(await status(path), 404, path);
+      }
+    } finally {
+      await app.stop();
+    }
+  }
+});

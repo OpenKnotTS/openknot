@@ -1625,6 +1625,9 @@ importers:
       '@openknot-ts/behavior':
         specifier: workspace:*
         version: link:../../../openknot-behavior
+      '@openknot-ts/error-reporting':
+        specifier: workspace:*
+        version: link:../../../openknot-capabilities/error-reporting
       '@openknot-ts/flow':
         specifier: workspace:*
         version: link:../../../openknot-flow
@@ -1659,6 +1662,9 @@ importers:
       '@openknot-ts/behavior':
         specifier: workspace:*
         version: link:../../../openknot-behavior
+      '@openknot-ts/error-reporting':
+        specifier: workspace:*
+        version: link:../../../openknot-capabilities/error-reporting
       '@openknot-ts/fastify-server':
         specifier: workspace:*
         version: link:../../fastify/fastify-server
@@ -1702,6 +1708,9 @@ importers:
       '@openknot-ts/behavior':
         specifier: workspace:*
         version: link:../../../openknot-behavior
+      '@openknot-ts/error-reporting':
+        specifier: workspace:*
+        version: link:../../../openknot-capabilities/error-reporting
       '@openknot-ts/flow':
         specifier: workspace:*
         version: link:../../../openknot-flow

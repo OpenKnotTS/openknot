@@ -86,9 +86,8 @@ test("a file that is removed right after it is read is skipped by the index and 
   await writeFile(a, text);
   assert.doesNotThrow(() => targetIndex([a]));
   await writeFile(a, text);
-  const { api, snapshot } = analysisSnapshot([a]);
-  snapshot.dispose();
-  api.close();
+  const { close } = analysisSnapshot([a]);
+  close();
 });
 
 async function project(

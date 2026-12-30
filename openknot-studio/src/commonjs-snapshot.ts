@@ -1,8 +1,7 @@
 import type { Inputs } from "./analysis-inputs.ts";
+import { startCompiler } from "./compiler.ts";
 import { readManifest } from "./manifest.ts";
-import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire, findPackageJSON, isBuiltin, registerHooks } from "node:module";
 import { dirname, join } from "node:path";
@@ -11,7 +10,6 @@ import { parseSync, Visitor } from "oxc-parser";
 import type { Argument, CallExpression, ImportDeclaration } from "oxc-parser";
 import { isImportEqualsDeclaration, isExternalModuleReference, isStringLiteral } from "typescript/unstable/ast";
 import type { StringLiteral } from "typescript/unstable/ast";
-import { API } from "typescript/unstable/sync";
 import type { Project, Snapshot, Symbol } from "typescript/unstable/sync";
 
 type Module = { project: Project; symbol: Symbol; runtime: string };
@@ -241,40 +239,22 @@ export function scanImports(file: string, source: string) {
   return { imports, module, uncertain: parsed.errors.length > 0 };
 }
 
-/**
- * Start a compiler, and tell whether its process still runs. The compiler does not say when it has ended (the system may end it for
- * its memory), and it goes on writing to pipes that Node has closed, so Node is asked for the process that it starts.
- */
-function startCompiler(options: ConstructorParameters<typeof API>[0]): { api: API; running: () => boolean } {
-  const processes: ChildProcess[] = [];
-  const started = (message: unknown) => processes.push((message as { process: ChildProcess }).process);
-  subscribe("child_process", started);
-  try {
-    const api = new API(options);
-    return {
-      api,
-      running: () => processes.every(({ exitCode, signalCode }) => exitCode === null && signalCode === null),
-    };
-  } finally {
-    unsubscribe("child_process", started);
-  }
-}
-
 /** Create the analysis snapshot with separate, in-memory CommonJS resolution probes. */
 export function analysisSnapshot(
   files: string[],
   inputs?: Inputs,
   index?: RuntimeIndex,
 ): {
-  api: API;
   /** Whether the process of the compiler runs: what is asked of the snapshot when it does not fails. */
   running: () => boolean;
+  /** Dispose the snapshot and end its compiler. */
+  close: () => void;
   snapshot: Snapshot;
   projectForFile: (file: string) => Project | undefined;
   importRuntime: (file: string, specifier: string) => string | undefined;
 } {
   const virtual = new Map<string, string>();
-  const { api, running } = startCompiler({
+  const { api, running, close } = startCompiler({
     fs: {
       // What is not a probe is read by the compiler itself, which is told no more: the file is stamped before it is.
       readFile: (file) => {
@@ -447,7 +427,16 @@ export function analysisSnapshot(
     runtimeProjects.set(project, projectForFile);
     runtimeResolvers.set(project, resolve);
   }
-  return { api, running, snapshot, projectForFile, importRuntime };
+  return {
+    running,
+    close() {
+      snapshot.dispose();
+      close();
+    },
+    snapshot,
+    projectForFile,
+    importRuntime,
+  };
 }
 
 /** Relative ESM re-exports name an exact on-disk file. */

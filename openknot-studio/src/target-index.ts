@@ -10,13 +10,13 @@ import {
   runtimeImportSpecifiers,
 } from "./commonjs-snapshot.ts";
 import type { RuntimeMode, RuntimeIndex, RuntimeImport } from "./commonjs-snapshot.ts";
+import { startCompiler } from "./compiler.ts";
 import { inOpenKnotScope, packageDirectory, readManifest } from "./manifest.ts";
 import { readGeneratedModule, sourceMapPath } from "./source-map.ts";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { Visitor } from "oxc-parser";
-import { API } from "typescript/unstable/sync";
 
 const defaultModuleSuffixes = [""];
 type ResolutionConfig = { base: string; paths: [string, string[]][]; baseUrl?: string; moduleSuffixes: string[] };
@@ -25,7 +25,7 @@ type ResolutionConfig = { base: string; paths: [string, string[]][]; baseUrl?: s
 function resolutionConfigs(files: Iterable<string>, configInputs: Set<string>, inputs?: Inputs) {
   const configByDirectory = new Map<string, string | undefined>();
   const configs = new Map<string, ResolutionConfig>();
-  const api = new API({
+  const { api, close } = startCompiler({
     fs: {
       readFile(file) {
         configInputs.add(file);
@@ -70,7 +70,7 @@ function resolutionConfigs(files: Iterable<string>, configInputs: Set<string>, i
       byDirectory.set(dir, current);
     }
   } finally {
-    api.close();
+    close();
   }
   return byDirectory;
 }

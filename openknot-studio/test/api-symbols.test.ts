@@ -28,7 +28,7 @@ const api = { run };
 run(); missing(); api.run(); api["run"]();
 { const run = () => 2; run(); }`,
   );
-  const { api, projectForFile } = analysisSnapshot([file]);
+  const { close, projectForFile } = analysisSnapshot([file]);
   try {
     const project = projectForFile(file)!;
     const calls: CallExpression[] = [];
@@ -49,7 +49,7 @@ run(); missing(); api.run(); api["run"]();
     assert.notEqual(symbols[0], symbols[4]);
     assert.equal(lookup.mock.callCount(), 1);
   } finally {
-    api.close();
+    close();
   }
 });
 
@@ -75,7 +75,7 @@ export declare const unit: Unit;`,
 function local() { return unit; }
 local(); box(1); box(unit); select(false); select(true); choose(false); choose(true); identity(1); identity(unit);`,
   );
-  const { api, projectForFile } = analysisSnapshot([file]);
+  const { close, projectForFile } = analysisSnapshot([file]);
   try {
     const project = projectForFile(file)!;
     const inference = t.mock.method(project.checker, "getResolvedSignature");
@@ -93,7 +93,7 @@ local(); box(1); box(unit); select(false); select(true); choose(false); choose(t
       ["select(false)", "select(true)", "choose(false)", "choose(true)", "identity(1)", "identity(unit)"],
     );
   } finally {
-    api.close();
+    close();
   }
 });
 
@@ -111,7 +111,7 @@ test("resolves API symbols through aliases and re-exports, excluding shadows", a
     join(root, "tsconfig.json"),
     JSON.stringify({ compilerOptions: { moduleResolution: "bundler", module: "esnext" }, include: ["*.ts"] }),
   );
-  const { api, snapshot } = analysisSnapshot([file]);
+  const { close, snapshot } = analysisSnapshot([file]);
   try {
     const project = snapshot.getDefaultProjectForFile(file)!;
     const source = project.program.getSourceFile(file)!;
@@ -134,8 +134,7 @@ test("resolves API symbols through aliases and re-exports, excluding shadows", a
       undefined,
     ]);
   } finally {
-    snapshot.dispose();
-    api.close();
+    close();
   }
 });
 
@@ -151,7 +150,7 @@ const good: { start: typeof wire.runApplication } = { start: wire.runApplication
 const bad: { start: typeof wire.runApplication } = { start: wire.runApplication }; const alias = bad; alias["start"] = () => {};
 good.start({}); bad.start({});`,
   );
-  const { api, snapshot } = analysisSnapshot([file]);
+  const { close, snapshot } = analysisSnapshot([file]);
   try {
     const project = snapshot.getDefaultProjectForFile(file)!;
     const calls: boolean[] = [];
@@ -164,8 +163,7 @@ good.start({}); bad.start({});`,
     visit(project.program.getSourceFile(file)!);
     assert.deepEqual(calls, [true, false]);
   } finally {
-    snapshot.dispose();
-    api.close();
+    close();
   }
 });
 
@@ -186,7 +184,7 @@ const swappedLate = { launch: runApplication }; swapLate(); swappedLate.launch({
 const captured = { launch: runApplication }; const { launch: saved } = captured; captured.launch = () => {}; saved({});
 const escaped = { launch: runApplication }; declare function change(x: unknown): void; change(escaped); escaped.launch({});`,
   );
-  const { api, snapshot } = analysisSnapshot([file]);
+  const { close, snapshot } = analysisSnapshot([file]);
   try {
     const project = snapshot.getDefaultProjectForFile(file)!;
     const source = project.program.getSourceFile(file)!;
@@ -203,8 +201,7 @@ const escaped = { launch: runApplication }; declare function change(x: unknown):
     visit(source);
     assert.deepEqual(calls, [false, true, true, true, false, false, true, false]);
   } finally {
-    snapshot.dispose();
-    api.close();
+    close();
   }
 });
 
@@ -243,7 +240,7 @@ replaced.launch({}); assigned.launch({}); untouched.launch({}); passed.launch({}
       include: ["*.ts"],
     }),
   );
-  const { api, snapshot } = analysisSnapshot([file]);
+  const { close, snapshot } = analysisSnapshot([file]);
   try {
     const project = snapshot.getDefaultProjectForFile(file)!;
     const found: boolean[] = [];
@@ -256,8 +253,7 @@ replaced.launch({}); assigned.launch({}); untouched.launch({}); passed.launch({}
     visit(project.program.getSourceFile(file)!);
     assert.deepEqual(found, [false, false, true, false]);
   } finally {
-    snapshot.dispose();
-    api.close();
+    close();
   }
 });
 
@@ -293,7 +289,7 @@ test("runtime module loading respects TypeScript emit and executable require", a
       }),
     );
     await writeFile(file, `import { api } from "./api.js"; ${entry.load} api.launch({});`);
-    const { api, snapshot } = analysisSnapshot([file, join(root, "api.ts"), join(root, "mutate.cts")]);
+    const { close, snapshot } = analysisSnapshot([file, join(root, "api.ts"), join(root, "mutate.cts")]);
     try {
       const project = snapshot.getDefaultProjectForFile(file)!;
       let found: boolean | undefined;
@@ -306,8 +302,7 @@ test("runtime module loading respects TypeScript emit and executable require", a
       visit(project.program.getSourceFile(file)!);
       assert.equal(found, entry.expected, entry.load + ` verbatim=${entry.verbatim}`);
     } finally {
-      snapshot.dispose();
-      api.close();
+      close();
     }
   }
 });
@@ -324,7 +319,7 @@ test("only the module system's require loads an OpenKnot package", async (t) => 
   const outcomes = async (name: string, code: string) => {
     const file = join(root, name);
     await writeFile(file, code);
-    const { api, snapshot } = analysisSnapshot([file]);
+    const { close, snapshot } = analysisSnapshot([file]);
     try {
       const project = snapshot.getDefaultProjectForFile(file)!;
       const found: ({ package: string; name: string } | undefined)[] = [];
@@ -337,8 +332,7 @@ test("only the module system's require loads an OpenKnot package", async (t) => 
       visit(project.program.getSourceFile(file)!);
       return found;
     } finally {
-      snapshot.dispose();
-      api.close();
+      close();
     }
   };
   assert.deepEqual(
@@ -378,7 +372,7 @@ test("ambient custom require is not treated as the module system require", async
   );
   const file = join(root, "main.ts");
   await writeFile(file, "const { runApplication: run } = require('@openknot-ts/wire');\nrun({});");
-  const { api, snapshot } = analysisSnapshot([file]);
+  const { close, snapshot } = analysisSnapshot([file]);
   try {
     const project = snapshot.getDefaultProjectForFile(file)!;
     const found: ({ package: string; name: string } | undefined)[] = [];
@@ -391,8 +385,7 @@ test("ambient custom require is not treated as the module system require", async
     visit(project.program.getSourceFile(file)!);
     assert.deepEqual(found, [undefined]);
   } finally {
-    snapshot.dispose();
-    api.close();
+    close();
   }
 });
 
@@ -415,7 +408,7 @@ test("CommonJS lookups preserve the importing project and resolve in any order",
     await writeFile(join(dir, "last.cjs"), "exports.last = 2;");
     files.push(file);
   }
-  const { api, projectForFile } = analysisSnapshot(files);
+  const { close, projectForFile } = analysisSnapshot(files);
   try {
     for (const file of files) {
       const project = projectForFile(file)!;
@@ -427,7 +420,7 @@ test("CommonJS lookups preserve the importing project and resolve in any order",
       assert.equal(lookup("./last.cjs"), last);
     }
   } finally {
-    api.close();
+    close();
   }
 });
 
@@ -440,7 +433,7 @@ test("unshadowed CommonJS require resolves an OpenKnot package", async (t) => {
   const file = join(root, "main.cts");
   const entry = fileURLToPath(new URL("../../openknot-wire/dist/index.js", import.meta.url));
   await writeFile(file, `const { runApplication: run } = require(${JSON.stringify(entry)}); run({});`);
-  const { api, snapshot } = analysisSnapshot([file]);
+  const { close, snapshot } = analysisSnapshot([file]);
   try {
     const project = snapshot.getDefaultProjectForFile(file)!;
     const found: ({ package: string; name: string } | undefined)[] = [];
@@ -453,8 +446,7 @@ test("unshadowed CommonJS require resolves an OpenKnot package", async (t) => {
     visit(project.program.getSourceFile(file)!);
     assert.deepEqual(found, [{ package: "@openknot-ts/wire", name: "runApplication" }]);
   } finally {
-    snapshot.dispose();
-    api.close();
+    close();
   }
 });
 
@@ -471,7 +463,7 @@ test("a rest element of a destructuring is no member of what it destructures", a
     join(root, "tsconfig.json"),
     JSON.stringify({ compilerOptions: { moduleResolution: "bundler", module: "esnext" }, include: ["*.ts"] }),
   );
-  const { api, snapshot } = analysisSnapshot([file]);
+  const { close, snapshot } = analysisSnapshot([file]);
   try {
     const project = snapshot.getDefaultProjectForFile(file)!;
     const calls: boolean[] = [];
@@ -484,7 +476,6 @@ test("a rest element of a destructuring is no member of what it destructures", a
     visit(project.program.getSourceFile(file)!);
     assert.deepEqual(calls, [true, false]);
   } finally {
-    snapshot.dispose();
-    api.close();
+    close();
   }
 });

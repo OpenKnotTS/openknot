@@ -56,6 +56,7 @@ import {
   resolveRuntime,
   runtimeRequire,
 } from "./commonjs-snapshot.ts";
+import { startCompiler } from "./compiler.ts";
 import { checkoutFiles, gitText, inCheckout } from "./git.ts";
 import {
   compositionApis,
@@ -190,7 +191,6 @@ import type {
   VariableDeclaration,
 } from "typescript/unstable/ast";
 import { SignatureKind, SymbolFlags, TypeFlags } from "typescript/unstable/sync";
-import { API } from "typescript/unstable/sync";
 import type { Project, Symbol as TypeScriptSymbol, Type } from "typescript/unstable/sync";
 
 type Environment = Map<Node, { node: Node; env: Environment }>;
@@ -784,9 +784,9 @@ export async function withStaticTargets<T>(
     if (!candidates.length) {
       return references;
     }
-    const api = new API();
+    const { api, close } = startCompiler();
     try {
-      const snapshot = api.updateSnapshot({
+      using snapshot = api.updateSnapshot({
         openFiles: [...candidates, ...[...graphFiles].filter((file) => workspaceSourcesSet.has(file))],
       });
       for (const file of candidates) {
@@ -819,7 +819,7 @@ export async function withStaticTargets<T>(
       }
       return references;
     } finally {
-      api.close();
+      close();
     }
   };
   const inspect: SourceInspection = {
@@ -912,11 +912,10 @@ export async function withStaticTargets<T>(
         running,
       );
     } finally {
-      analysis?.snapshot.dispose();
-      analysis?.api.close();
+      analysis?.close();
     }
   }
-  const { api, snapshot, importRuntime } = snapshotFor();
+  const { close, importRuntime } = snapshotFor();
   let indexedErrors: ReturnType<typeof errorDefinitions> | undefined;
   /** The `error()` definitions of the workspace files, by type, indexed once when the first operation needs them. */
   const errorIndex = () =>
@@ -8612,7 +8611,6 @@ export async function withStaticTargets<T>(
     };
     return await use(sorted, describe, importersOf, inspect, containersOf, inputs, running);
   } finally {
-    snapshot.dispose();
-    api.close();
+    close();
   }
 }

@@ -200,7 +200,7 @@ export function outbox<M, R extends Requirements, C extends Requirement = never>
       // Deliveries start from commits; they run in the dispatcher's own context, not in the request that committed.
       const detached = AsyncLocalStorage.snapshot();
       let running: Promise<void> | undefined;
-      let again = false;
+      let requested = false;
       let stopping = false;
       let expiry: ReturnType<typeof setTimeout> | undefined;
 
@@ -268,27 +268,31 @@ export function outbox<M, R extends Requirements, C extends Requirement = never>
         }
       }
 
+      /**
+       * Runs one round after the other while deliveries are requested. A request that arrives during a round, a failed
+       * one included, gets one more; no request can arrive between the last check and the end, which are one step.
+       */
+      async function rounds(): Promise<void> {
+        try {
+          while (requested && !stopping) {
+            requested = false;
+            try {
+              await drain();
+            } catch (error) {
+              failures({ error, source: "openknot.outbox", attributes: { "openknot.outbox.name": name } });
+            }
+          }
+        } finally {
+          running = undefined;
+        }
+      }
+
       function deliver(): void {
         if (stopping) {
           return;
         }
-        if (running !== undefined) {
-          again = true;
-          return;
-        }
-        // A request that arrives during a round, a failed one included, gets one more round, so none is lost.
-        running = detached(async () => {
-          do {
-            again = false;
-            await drain();
-          } while (again && !stopping);
-        })
-          .catch((error: unknown) =>
-            failures({ error, source: "openknot.outbox", attributes: { "openknot.outbox.name": name } }),
-          )
-          .finally(() => {
-            running = undefined;
-          });
+        requested = true;
+        running ??= detached(rounds);
       }
 
       registry.register(name, deliver);

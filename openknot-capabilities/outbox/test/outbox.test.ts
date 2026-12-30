@@ -8,7 +8,7 @@ import type { PublishOptions, UnitOfWorkImplementation } from "@openknot-ts/flow
 import { command, defaultUnitOfWork, PostCommitError, publisher } from "@openknot-ts/flow";
 import type {} from "@openknot-ts/flow/wire";
 import { health, healthProbes } from "@openknot-ts/health";
-import type { Decoration, Definition } from "@openknot-ts/wire";
+import type { ConnectionWatch, Decoration, Definition } from "@openknot-ts/wire";
 import { composeModule, decorate, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -429,6 +429,69 @@ test("a delivery requested while a send is failing gets another round", { timeou
   }
 });
 
+test("a delivery requested while a round is failing on the store gets another round", { timeout: 5_000 }, async () => {
+  const { start, sent, store, seed, until } = scenario();
+  const failure = new Error("connection reset");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const claim = store.claim;
+  store.claim = async () => {
+    store.claim = claim;
+    entered.resolve();
+    await release.promise;
+    throw failure;
+  };
+  const reported: unknown[] = [];
+  const reporter = unit({
+    provides: errorReporter,
+    factory: () => (report: ErrorReport) => void reported.push(report.error),
+  });
+  const app = await start([reporter]);
+  try {
+    await entered.promise;
+    seed("events", { name: "committed meanwhile" });
+    app.resolve(outboxControl).deliver("events");
+    release.resolve();
+    await until(() => sent.length === 1);
+    assert.deepEqual(reported, [failure]);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("a delivery requested at any moment while a round ends gets another round", { timeout: 5_000 }, async () => {
+  // The round ends a few microtasks after its last read of the store, so the request is made after each number of them.
+  for (let microtasks = 0; microtasks < 12; microtasks++) {
+    const { start, sent, store, seed } = scenario();
+    const heldFor = store.heldFor;
+    const requested = Promise.withResolvers<void>();
+    const app = await start();
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      store.heldFor = (...args) => {
+        store.heldFor = heldFor;
+        const answer = heldFor(...args);
+        void (async () => {
+          await answer;
+          for (let passed = 0; passed < microtasks; passed++) {
+            await undefined;
+          }
+          seed("events", { name: "committed at the end" });
+          app.resolve(outboxControl).deliver("events");
+          requested.resolve();
+        })();
+        return answer;
+      };
+      app.resolve(outboxControl).deliver("events");
+      await requested.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(sent.length, 1, `requested ${microtasks} microtasks after the last read`);
+    } finally {
+      await app.stop();
+    }
+  }
+});
+
 test("records a previous run left undelivered leave at startup, without new traffic", async () => {
   const { start, sent, rows, seed, until } = scenario();
   seed("events", { name: "left" });
@@ -810,7 +873,10 @@ test("deliveries do not run in the async context of the request that committed",
 test("stopping waits for a send in flight and leaves the rest pending", async () => {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
+  // The dispatcher stops watching its connection as it begins to stop: only then does the send in flight end.
+  const connection = unit({ factory: (): ConnectionWatch => ({ watch: () => release.resolve }) });
   const { start, sent, rows, seed } = scenario({
+    connection,
     send: async () => {
       entered.resolve();
       await release.promise;
@@ -818,11 +884,9 @@ test("stopping waits for a send in flight and leaves the rest pending", async ()
   });
   seed("events", { name: "one" });
   seed("events", { name: "two" });
-  const app = await start();
+  const app = await start([connection]);
   await entered.promise;
-  const stopped = app.stop();
-  release.resolve();
-  await stopped;
+  await app.stop();
   assert.deepEqual(
     sent.map((each) => each.message.name),
     ["one"],

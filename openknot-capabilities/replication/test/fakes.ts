@@ -331,6 +331,7 @@ export function memoryBus() {
     let failNextPublish = false;
     let throwNextPublish = false;
     let publishHold: Hold | undefined;
+    let closeHold: Hold | undefined;
     const attempts: ReplicationMessage[] = [];
     let resolveClosed: () => void = () => undefined;
     const closed = new Promise<void>((resolve) => {
@@ -344,6 +345,9 @@ export function memoryBus() {
           async close() {
             subscribers.delete(own);
             resolveClosed();
+            if (closeHold !== undefined) {
+              await pass(closeHold);
+            }
           },
         };
       },
@@ -403,6 +407,12 @@ export function memoryBus() {
       /** The next publish call throws instead of returning a promise. */
       throwNextPublish() {
         throwNextPublish = true;
+      },
+      /** The subscription's close waits until released, as a native client holds it while it reconnects. */
+      holdClose() {
+        const { hold, controls } = createHold();
+        closeHold = hold;
+        return controls;
       },
       /** The next publish call waits until released; a failure set before that call applies after the release. */
       holdNextPublish() {

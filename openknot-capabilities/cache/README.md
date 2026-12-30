@@ -34,7 +34,7 @@ export const io = providePlugs([roleReaders, roleCache]);
 | `bind` | Reads the store per member: a value, `undefined` for a miss, or `completed`/`empty`/`unsupported`. |
 | `strategy` | See below; `read-through` by default. |
 | `writers` | Writers whose receipts `write-through` inserts. |
-| `include` | Which states the layer keeps; a failing state is removed. |
+| `include` | Which states the layer keeps; the others are removed. One that throws is reported and keeps nothing. |
 | `load`, `startup` | Snapshot loading. |
 | `order` | Projection for newer-wins; the state's `version` by default. |
 | `connection` | A `ConnectionWatch` reporting the store's state. |
@@ -47,7 +47,7 @@ The package also exports `completed`, `empty`, `unsupported` and `cacheKey`. The
 | --- | --- | --- | --- |
 | `read-through` | On a miss, once a lower layer answers; inside a Unit of Work after commit, skipped if it wrote the entity | upserts `set`, deletes `delete` | next layer |
 | `write-through` | From the committed receipts of `writers` | other upserts and deletes evict | next layer |
-| `snapshot` | At startup through `load`: a reader loads a complete set, a function a partial one | upserts `set`, deletes `delete` | from the store when complete |
+| `snapshot` | At startup through `load`: a reader without arguments loads a complete set, a function a partial one | upserts `set`, deletes `delete` | from the store when complete |
 
 A snapshot with `include` is partial. `startup: "blocking"` waits for the load; with `"background"` reads go to the source until it completes. Large loads may return pages as an async iterable.
 
@@ -55,8 +55,8 @@ A snapshot with `include` is partial. `startup: "blocking"` waits for the load; 
 
 - Committed changes reach every layer after commit hooks and before effects and publications. The command waits for each available layer's `persist` until its store is reported lost. An `afterCommit` hook of `unitOfWork({ hooks })` still reads the old state; an effect from `ctx.uow.afterCommit` reads the new one.
 - `undefined` is the only miss; `null` is a hit, so map nil answers to `undefined`: `byId: async (id) => (await client.get(id)) ?? undefined`. `completed(undefined)` answers known absence. Empty source answers fill nothing.
-- Newer changes win by `order`. While writes or fills are in flight the layer keeps the newest order, so a late write cannot overwrite a newer state or revive a deleted one. Entities without an order are evicted on commit.
-- Inside a Unit of Work, a cached result containing an entity it wrote is read from the source; a complete snapshot sends lists and absence to the source once it wrote that entity.
+- Newer changes win by `order`. While writes or fills are in flight the layer keeps the newest order, so a late write cannot overwrite a newer state or revive a deleted one. A read inside a Unit of Work may see a snapshot as old as the Unit of Work, so it does not fill over a commit that came after that began. Entities without an order are evicted on commit.
+- Inside a Unit of Work, a cached result containing an entity it wrote is read from the source, and so are lists and absence once it wrote that entity.
 
 ## Single-flight
 
@@ -72,9 +72,14 @@ Ports that return other results cache them by `cacheKey(...args)`, without `enti
 
 - A failing store makes the layer unavailable: reads continue below and commands do not fail. Failures become spans with tracing.
 - After `lost`, the layer makes no store calls and ends every wait on the store; commands and stop finish behind a lost store.
+- Stopping ends a load or recovery after the write in hand: nothing is read or written afterwards. Cancelling the startup ends a blocking load the same way.
 - `restored` starts a recovery, which clears the store through `persist` and reloads a snapshot. Until it ends, reads go to the source and health is `down`.
 - Without a `connection`, a failed call makes the layer unavailable and the next read or commit recovers.
 - Background work (recovery and its reads) keeps the startup context; start the application outside any transaction.
+
+## Shared stores
+
+An instance orders only the commits it sees: a read-through on one can fill a store that instances share with a row another has just changed. Give a shared store a TTL, or use [`@openknot-ts/replication`](../replication/README.md).
 
 ## Snapshot placement
 

@@ -58,11 +58,15 @@ function world(
   const localInclude = options.localInclude;
   const database = options.database ?? new Map<string, Role>();
   const reads = { byId: 0, list: 0 };
-  const load: { started?: () => void; held?: Promise<void>; failures: number; gates: Promise<void>[]; pages?: number } =
-    {
-      failures: 0,
-      gates: [],
-    };
+  const load: {
+    started?: () => void;
+    held?: Promise<void>;
+    failures: number;
+    gates: Promise<void>[];
+    pages?: number;
+    /** Runs before each page but the first. */
+    nextPage?: () => Promise<void>;
+  } = { failures: 0, gates: [] };
   const watchers = new Set<(local: Map<string, Role>, changes: readonly CacheChange[]) => void>();
   const roleReaders = plug({
     port: reader.compose({ byId: findRole, list: listRoles }),
@@ -91,6 +95,9 @@ function world(
         const size = Math.ceil(values.length / load.pages);
         return (async function* () {
           for (let start = 0; start < values.length; start += size) {
+            if (start > 0) {
+              await load.nextPage?.();
+            }
             yield values.slice(start, start + size);
           }
         })() as unknown as readonly Role[];
@@ -1144,6 +1151,56 @@ test("stop drains a review that is dropping an abandoned rollout", { timeout: 10
   assert.equal(free.acquired, true);
   assert.equal(old.reads.list, 1);
 });
+
+test("stop does not wait for a load's next page", { timeout: 10_000 }, async () => {
+  const w = world({ startup: "background" });
+  for (const id of ["r1", "r2"]) {
+    w.database.set(id, role(id, "admin"));
+  }
+  const store = memoryStore();
+  const shared = memoryLock();
+  const asked = gate();
+  const page = gate();
+  w.load.pages = 2;
+  w.load.nextPage = () => {
+    asked.open();
+    return page.opened;
+  };
+  const a = await instance(w, store, memoryBus(), shared);
+  await asked.opened;
+  await a.app.stop();
+  page.open();
+  await roundTrip();
+  assert.equal((await store.connect().store.list("test:role:v1", "role")).length, 1);
+  assert.equal(store.markers.get("test:role:v1")?.state, "loading");
+  const free = await shared.tryRun("test:role:v1:hydration", { leaseMs: 60_000 }, async () => undefined);
+  assert.equal(free.acquired, true);
+});
+
+test(
+  "stop waits for neither a publish nor the unsubscription that a lost channel holds",
+  { timeout: 10_000 },
+  async () => {
+    for (const lostFirst of [true, false]) {
+      const { w, store, bus, shared } = setup();
+      const a = await instance(w, store, bus, shared);
+      const publish = a.bus.holdNextPublish();
+      const close = a.bus.holdClose();
+      await a.save(role("r1", "root", 1));
+      await publish.reading;
+      if (lostFirst) {
+        a.bus.lose();
+      }
+      const stopped = a.app.stop();
+      if (!lostFirst) {
+        await close.reading;
+        a.bus.lose();
+      }
+      await stopped;
+      assert.equal(((await store.connect().store.get("test:role:v1", "role", "r1")) as Role).name, "root");
+    }
+  },
+);
 
 test("a review overtaken by stop takes no lock and keeps the rollout", { timeout: 10_000 }, async () => {
   const old = world({ database: new Map([["r1", role("r1", "admin")]]) });

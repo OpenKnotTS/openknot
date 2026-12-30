@@ -3442,7 +3442,7 @@ for (const topState of ["up", "down"] as const) {
         assert.equal((await read("r1"))?.name, "old");
         lowerWrite.release();
         const outcome = await pending;
-        assert.equal(outcome.isError, true);
+        assert.equal(outcome.isError, false);
         assert.equal(database.get("r1")?.name, "new");
         assert.equal((await read("r1"))?.name, "new");
         assert.equal(top.get("r1")?.name, "new");

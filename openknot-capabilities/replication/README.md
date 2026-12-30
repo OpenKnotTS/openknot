@@ -32,7 +32,7 @@ The application also selects plugs for `replicaStore` and `replicationChannel` (
 | Export | Description |
 | --- | --- |
 | `replication.instance({ requirements?, port, persist, bind, include? })` | The per-instance layer over application-owned storage. |
-| `replication.distributed({ entity, port, namespace, load, revision?, order?, include?, startup?, leaseMs?, bind? })` | The shared layer. `load` is a source reader returning every state. |
+| `replication.distributed({ entity, port, namespace, load, revision?, order?, include?, startup?, leaseMs?, bind? })` | The shared layer. `load` is a source reader that answers every state without arguments, as a list, `{ items }` or an async iterable of pages; a reader of anything else does not compile. |
 | `replication({ roleReaders, rolesLocal, rolesShared })` | Combines the source reader plug with its layers, named freely. Members: `health` (a check reporting failures as `down`) and `rebuild` (a function that rebuilds the keyspace). |
 | `replicaStore`, `replicationChannel` | Contracts the plugs implement. `ReplicaFenced` is the store's fence rejection. |
 
@@ -62,7 +62,8 @@ The application also selects plugs for `replicaStore` and `replicationChannel` (
 - A failed shared write makes the keyspace dirty in the store and publishes `clear`, so every instance reads the source and the next event of any of them rebuilds, also when the one that failed stops. When the store cannot be told, the instance tells it with its next event, or while it stops.
 - A process that dies between its commit and the shared write, or a store outage that lasts until the instance stops, leaves nothing in the store: the others serve the older state until the entity's next commit or a `rebuild`.
 - A lost channel sends reads to the source, clears the instance layer and turns health `down` until its restoration.
-- `stop()` does not wait for an in-flight `load()`: the attempt ends, releases its lock and writes nothing more.
+- `stop()` does not wait for an in-flight `load()` or its next page: the attempt ends, releases its lock and writes nothing more.
+- While its channel is lost, `stop()` waits for neither a publish nor the unsubscription.
 
 ## Fencing
 

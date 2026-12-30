@@ -1,11 +1,13 @@
 import type { CacheChange, CacheLayer } from "../src/index.ts";
-import { cache, unsupported } from "../src/index.ts";
+import { cache, completed, unsupported } from "../src/index.ts";
 import type { Deleted } from "@openknot-ts/behavior";
 import { deleted, reader, success } from "@openknot-ts/behavior";
+import type { ErrorReport } from "@openknot-ts/error-reporting";
+import { errorReporter } from "@openknot-ts/error-reporting/wire";
 import type { Upserted } from "@openknot-ts/flow";
 import { command, upserted, writer } from "@openknot-ts/flow";
 import type {} from "@openknot-ts/flow/wire";
-import { composeModule, defineApplication, plug, resource, runApplication } from "@openknot-ts/wire";
+import { composeModule, defineApplication, plug, resource, runApplication, unit } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -496,6 +498,166 @@ test("a snapshot reads in a scope of its own, through a reader with scoped requi
   try {
     assert.equal(memory.get("r1")?.name, "admin");
     assert.equal(closed, 1);
+  } finally {
+    await app.stop();
+  }
+});
+
+for (const versioned of [true, false]) {
+  test(`a Unit of Work that began before a commit does not fill its older ${versioned ? "versioned" : "unordered"} snapshot`, async () => {
+    const memory = store();
+    const layer = cache({
+      entity: "role",
+      port: findRole,
+      persist: memory.persist,
+      bind: () => ({ value: memory.bind().byId }),
+      ...(versioned ? {} : { order: (() => undefined) as never }),
+    });
+    const db = source([role("r1", "old"), role("r2", "other")], [layer]);
+    const began = Promise.withResolvers<void>();
+    const committed = Promise.withResolvers<void>();
+    // A repeatable-read snapshot: the database as it was when the transaction began, whenever it is read.
+    const snapshot = new Map(db.database);
+    let old = true;
+    const readers = plug({
+      port: roles,
+      bind: () => ({
+        byId: async (id: string) => (old ? snapshot : db.database).get(id),
+        list: async () => [],
+      }),
+    });
+    const look = command<string>()({
+      requirements: { findRole },
+      run: async (id, ctx) => {
+        began.resolve();
+        await committed.promise;
+        return success(await ctx.findRole(id));
+      },
+    });
+    const app = await start([readers, look, ...db.definitions.slice(1)]);
+    try {
+      const looking = app.withScope((scope) => scope.resolve(look)("r1"));
+      await began.promise;
+      await app.withScope((scope) => scope.resolve(save)(role("r1", "new")));
+      memory.values.clear();
+      committed.resolve();
+      const seen = await looking;
+      assert.ok(!seen.isError && seen.value?.name === "old");
+      assert.equal(memory.values.has("r1"), false);
+      old = false;
+      // A Unit of Work that begins after the commit fills again.
+      const again = await app.withScope((scope) => scope.resolve(look)("r1"));
+      assert.ok(!again.isError);
+      assert.equal(memory.values.get("r1")?.name, "new");
+    } finally {
+      await app.stop();
+    }
+  });
+}
+
+test("a Unit of Work reads the row it wrote behind a known absence", async () => {
+  const memory = store();
+  const layer = cache({
+    entity: "role",
+    port: roles,
+    persist: () => () => undefined,
+    bind: () => ({ byId: (id) => completed(memory.values.get(id)) }),
+  });
+  const { definitions } = source([], [layer]);
+  const createAndRead = command<Role>()({
+    requirements: { saveRole, findRole },
+    run: async (value, ctx) => {
+      await ctx.saveRole(value);
+      return success(await ctx.findRole(value.id));
+    },
+  });
+  const app = await start([...definitions, createAndRead]);
+  try {
+    const result = await app.withScope((scope) => scope.resolve(createAndRead)(role("r1", "admin")));
+    assert.equal(result.isError ? undefined : result.value?.name, "admin");
+  } finally {
+    await app.stop();
+  }
+});
+
+for (const failing of ["include", "order"] as const) {
+  test(`an ${failing} that throws evicts the state and is reported, and fails neither the commit nor the read`, async () => {
+    const memory = store([role("r1", "old")]);
+    const failure = new Error(`${failing} failed`);
+    const reports: ErrorReport[] = [];
+    const refuse = (state: unknown) => {
+      if ((state as Role).name === "bad") {
+        throw failure;
+      }
+    };
+    const layer = cache({
+      entity: "role",
+      port: roles,
+      persist: memory.persist,
+      bind: memory.bind,
+      ...(failing === "include"
+        ? {
+            include: () => (state: unknown) => {
+              refuse(state);
+              return true;
+            },
+          }
+        : {
+            order: (state: unknown) => {
+              refuse(state);
+              return (state as Role).version;
+            },
+          }),
+    });
+    const { definitions } = source([role("r1", "old")], [layer]);
+    const reporter = unit({ provides: errorReporter, factory: () => (report) => void reports.push(report) });
+    const app = await start([...definitions, reporter]);
+    const read = () => app.withScope((scope) => scope.resolve(findRole)("r1"));
+    try {
+      const saved = await app.withScope((scope) => scope.resolve(save)(role("r1", "bad")));
+      assert.equal(saved.isError, false);
+      assert.equal(memory.values.has("r1"), false);
+      assert.equal(reports[0]?.error, failure);
+      // The read-through of the same row reports it as well, and answers the row.
+      assert.equal((await read())?.name, "bad");
+      // A state without an order still fills a read-through layer.
+      assert.equal(memory.values.has("r1"), failing === "order");
+      assert.ok(reports.length > 1 && reports.every(({ error }) => error === failure));
+    } finally {
+      await app.stop();
+    }
+  });
+}
+
+test("a member named load is cached like any other beside the loader", async () => {
+  const memory = store();
+  const load = reader<(id: string) => Promise<Role | undefined>>();
+  const listed = reader<() => Promise<readonly Role[]>>();
+  let reads = 0;
+  const layer = cache({
+    entity: "role",
+    strategy: "snapshot",
+    startup: "blocking",
+    port: reader.compose({ load }),
+    load: listed,
+    persist: memory.persist,
+    bind: () => ({ load: (id) => memory.values.get(id) }),
+  });
+  const app = await start([
+    ...source([], []).definitions,
+    plug({
+      port: load,
+      bind: () => async (id) => {
+        reads++;
+        return role(id, "admin");
+      },
+    }),
+    plug({ port: listed, bind: () => async () => [role("r1", "admin")] }),
+    ...Object.values(layer),
+  ]);
+  try {
+    assert.equal((await app.withScope((scope) => scope.resolve(load)("r1")))?.name, "admin");
+    assert.equal(reads, 0);
   } finally {
     await app.stop();
   }

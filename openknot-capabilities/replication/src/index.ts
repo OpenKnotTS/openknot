@@ -1,9 +1,17 @@
 import type { ReaderComposition, ReaderDefinition, ReaderFunction } from "@openknot-ts/behavior";
 import { error, isReader, isReaderComposition } from "@openknot-ts/behavior";
 import { managedIdentity, isList, itemsOf, versionOf } from "@openknot-ts/behavior/internal/managed";
-import type { CacheChange, CacheOrder, CacheMemberReads, CacheResult, PortEntity, PortState } from "@openknot-ts/cache";
+import type {
+  CacheChange,
+  CompleteLoad,
+  CacheOrder,
+  CacheMemberReads,
+  CacheResult,
+  PortEntity,
+  PortState,
+} from "@openknot-ts/cache";
 import type { LayerStop } from "@openknot-ts/cache/layers";
-import { isAsyncIterable, keyOf, layered, layerStartup, storeWaits } from "@openknot-ts/cache/layers";
+import { keyOf, layered, layerStartup, pagesOf, storeWaits } from "@openknot-ts/cache/layers";
 import { asCacheResult } from "@openknot-ts/cache/result";
 import type { UnattendedFailures } from "@openknot-ts/error-reporting";
 import { unattendedFailures } from "@openknot-ts/error-reporting/wire";
@@ -255,8 +263,8 @@ function instanceSection<const P extends ReaderDefinition | ReaderComposition, c
   return Object.freeze({ [SectionMarker]: "instance" as const, options: options as InstanceSection["options"] });
 }
 
-function distributedSection<const P extends ReaderDefinition | ReaderComposition>(
-  options: DistributedOptions<P>,
+function distributedSection<const P extends ReaderDefinition | ReaderComposition, const L extends ReaderDefinition>(
+  options: DistributedOptions<P> & { readonly load: L & CompleteLoad<P, L> },
 ): DistributedSection {
   if (typeof options.namespace !== "string" || options.namespace.length === 0) {
     throw new TypeError("A distributed replication layer requires a namespace");
@@ -526,12 +534,13 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
     let storeLost = false;
     let channelLost = false;
     const waits = storeWaits(undefined);
+    const reads = storeWaits(undefined);
+    const channelWaits = storeWaits(undefined);
     /** The attempt in flight must be followed by a readiness check. */
     let checkAgain = false;
     let checking = false;
     let reported = false;
     let hydrating: Promise<void> | undefined;
-    let abandonLoad: (() => void) | undefined;
     let source: { readonly load: () => unknown; readonly byId: ((id: EntityKey) => unknown) | undefined } | undefined;
     const pending = new Set<Promise<unknown>>();
     /** The keys to publish, newest change per entity and id; a failed publish keeps them for the next attempt. */
@@ -547,6 +556,16 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
      */
     function untilLost<T>(work: Promise<T>): Promise<T | undefined> {
       return waits.until(work, storeLost);
+    }
+
+    /** The source's answer, or undefined once the instance stops: a late result or failure goes nowhere. */
+    async function untilStopped<T>(read: () => Promise<T>): Promise<T | undefined> {
+      return stopped ? undefined : reads.until(read(), false);
+    }
+
+    /** A stop does not wait for a lost channel, whose native client may hold a call until it reconnects. */
+    async function publish(message: ReplicationMessage): Promise<void> {
+      await channelWaits.until(channel.publish(message), stopped && channelLost);
     }
 
     function background(work: () => Promise<unknown>, onError: (error: unknown) => void): Promise<void> {
@@ -632,7 +651,7 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
         await store.invalidate(keyspace);
         // A marker read before the store knew may have made this instance ready meanwhile.
         unready();
-        await channel.publish({ type: "clear", origin, keyspace });
+        await publish({ type: "clear", origin, keyspace });
       } catch (error) {
         dirty = true;
         throw error;
@@ -867,7 +886,7 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
             return false;
           }
 
-          await channel.publish({ type: "clear", origin, keyspace });
+          await publish({ type: "clear", origin, keyspace });
 
           if (halted()) {
             return false;
@@ -879,17 +898,9 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
             return false;
           }
 
-          // Stop ends this wait, and the attempt reaches its halted check; a late result or failure goes nowhere.
-          const loaded = await new Promise<unknown>((resolve, reject) => {
-            abandonLoad = () => resolve(undefined);
-            Promise.resolve(load()).then(resolve, reject);
-          });
+          const loaded = await untilStopped(async () => load());
 
-          const pages: AsyncIterable<readonly unknown[]> | Iterable<readonly unknown[]> = isAsyncIterable(loaded)
-            ? loaded
-            : [itemsOf(loaded)];
-
-          for await (const page of pages) {
+          for await (const page of pagesOf(loaded, untilStopped, undefined)) {
             if (halted()) {
               return false;
             }
@@ -935,7 +946,7 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
             return false;
           }
 
-          await channel.publish({ type: "ready", origin, keyspace });
+          await publish({ type: "ready", origin, keyspace });
           return true;
         })
         .catch((error: unknown) => {
@@ -1140,7 +1151,7 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
         const sent = [...backlog];
 
         try {
-          await channel.publish({ type: "changes", origin, keyspace, changes: sent.map(([, change]) => change) });
+          await publish({ type: "changes", origin, keyspace, changes: sent.map(([, change]) => change) });
 
           // Only what was sent leaves the backlog; a change merged during the publish is still owed.
           for (const [key, change] of sent) {
@@ -1243,6 +1254,9 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
         channelLost = true;
         replica.healthy = false;
         unready();
+        if (stopped) {
+          channelWaits.release();
+        }
       },
       restored() {
         channelLost = false;
@@ -1347,9 +1361,12 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
           first,
           async stop() {
             stopped = true;
-            abandonLoad?.();
+            reads.release();
+            if (channelLost) {
+              channelWaits.release();
+            }
             const drained = (async () => {
-              await subscription.close();
+              await channelWaits.until(subscription.close(), channelLost);
               await Promise.allSettled(pending);
 
               // No later event of this instance tells the store.

@@ -1,4 +1,4 @@
-import { isAsyncIterable, keyOf, layered, layerStartup, storeWaits } from "./layers.ts";
+import { keyOf, layered, layerStartup, pagesOf, storeWaits } from "./layers.ts";
 import type { CacheResult } from "./result.ts";
 import { asCacheResult } from "./result.ts";
 import type { ReaderComposition, ReaderDefinition, ReaderFunction } from "@openknot-ts/behavior";
@@ -76,9 +76,30 @@ export type PortState<P> = {
 /** Reader implementations a cache layer binds, one optional member per port member. */
 export type CacheMemberReads<P> = { readonly [K in keyof Members<P>]?: MemberRead<Members<P>[K]> };
 
+type ListState<T> = T extends readonly (infer S)[] ? S : T extends { readonly items: readonly (infer S)[] } ? S : never;
+type LoadedState<T> = ListState<T extends AsyncIterable<infer Page> ? Page : T>;
+
+/**
+ * What a layer's `load` must also be when it is a reader: called without arguments, it answers a list of the port's
+ * managed states, or pages of it. Any other reader would leave a layer that counts as complete and misses states.
+ */
+export type CompleteLoad<P, L> = L extends { readonly [BindPort]: (implementation: infer F) => unknown }
+  ? F extends (...args: infer A) => infer Result
+    ? [] extends A
+      ? [PortEntity<P>] extends [EntityOf<LoadedState<Awaited<Result>>>]
+        ? unknown
+        : { readonly "a load that answers a list of": PortEntity<P> }
+      : { readonly "a load without arguments that answers a list of": PortEntity<P> }
+    : never
+  : unknown;
+
 type Loaded = readonly unknown[] | AsyncIterable<readonly unknown[]>;
 
-interface Options<P extends ReaderDefinition | ReaderComposition, R extends Requirements> {
+type Load<R extends Requirements> =
+  | ReaderDefinition
+  | ((dependencies: Dependencies<R>) => Loaded | PromiseLike<Loaded>);
+
+interface Options<P extends ReaderDefinition | ReaderComposition, R extends Requirements, L extends Load<R>> {
   /** Names the layer's health check and spans; defaults to `<entity>-cache`. */
   readonly name?: string;
   readonly strategy?: CacheStrategy;
@@ -98,7 +119,7 @@ interface Options<P extends ReaderDefinition | ReaderComposition, R extends Requ
    * snapshot: a reader, called without arguments through the layers below, loads a complete set; a function loads a
    * partial set. Large loads may return pages as an async iterable.
    */
-  readonly load?: ReaderDefinition | ((dependencies: Dependencies<R>) => Loaded | PromiseLike<Loaded>);
+  readonly load?: L & CompleteLoad<P, L>;
   /** snapshot: \`blocking\` starts the application once the load completes. */
   readonly startup?: "background" | "blocking";
   /** Which of two states of an entity is newer; defaults to its \`version\`. */
@@ -106,7 +127,11 @@ interface Options<P extends ReaderDefinition | ReaderComposition, R extends Requ
 }
 
 /** A port returning managed states names their entity; a layer over other results caches them by arguments. */
-export type CacheOptions<P extends ReaderDefinition | ReaderComposition, R extends Requirements> = Options<P, R> &
+export type CacheOptions<
+  P extends ReaderDefinition | ReaderComposition,
+  R extends Requirements,
+  L extends Load<R> = Load<R>,
+> = Options<P, R, L> &
   ([PortEntity<P>] extends [never] ? { readonly entity?: never } : { readonly entity: PortEntity<P> });
 
 /** The key of results that are not managed entities: the serialized arguments. */
@@ -210,6 +235,8 @@ function encode(value: unknown, visiting: Set<object>): string | undefined {
 
 /** What a store call answers once the store is lost; distinct from every answer a store can give. */
 const storeLost = Symbol("store lost");
+/** What a load's source answers once the layer stops. */
+const layerStopped = Symbol("layer stopped");
 
 /** The newest change of an entity while operations on it are in flight. */
 interface Mark {
@@ -239,10 +266,15 @@ interface Layer {
   /** Ends every wait on the store; a native client may hold a call until it reconnects. */
   release(): void;
   untilLost<T>(work: Promise<T>): Promise<T | typeof storeLost>;
+  /** Ends the load or recovery in hand, once the write it has begun is over, and starts no other. */
+  stop(): Promise<void>;
   recover(): Promise<void>;
   apply(changes: readonly CacheChange[]): Promise<void>;
-  /** A fill reads from now on; its result is compared with commits that arrive meanwhile. */
-  begin(): number;
+  /**
+   * A fill reads from now on; its result is compared with the commits since then or, inside a Unit of Work, since that
+   * began: its transaction may read a snapshot as old as itself.
+   */
+  begin(transaction?: object): number;
   fill(start: number, values: readonly unknown[]): void | Promise<void>;
   end(): void;
   load(source: () => unknown): Promise<void>;
@@ -262,9 +294,11 @@ export type CacheLayer = Readonly<
   readonly health: HealthCheckDefinition<Requirements>;
 };
 
-export function cache<const P extends ReaderDefinition | ReaderComposition, const R extends Requirements = {}>(
-  options: CacheOptions<P, R>,
-): CacheLayer {
+export function cache<
+  const P extends ReaderDefinition | ReaderComposition,
+  const R extends Requirements = {},
+  const L extends Load<R> = Load<R>,
+>(options: CacheOptions<P, R, L>): CacheLayer {
   const strategy = options.strategy ?? "read-through";
   const entity: string | undefined = options.entity;
 
@@ -310,9 +344,21 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
     const persist = options.persist(dependencies);
     const include = options.include?.(dependencies) ?? (() => true);
 
+    /** `include` and `order` are the application's: a throw is reported, and leaves the state not included or without an order. */
+    const decided = <T>(decide: () => T): T | undefined => {
+      try {
+        return decide();
+      } catch (error) {
+        failures({ error, source: "openknot.cache", attributes: { "openknot.cache.name": name } });
+        return undefined;
+      }
+    };
+
     const writes = new Map<string, number>();
     const marks = new Map<string, Mark>();
     const waits = storeWaits(storeLost);
+    const loads = storeWaits(layerStopped);
+    let stopped = false;
 
     // Captures the context of application startup, including its tracing context.
     // Start the application outside transactions; recovery and its continuations retain this context.
@@ -321,10 +367,16 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
     let fills = 0;
     let epoch = 0;
     let clearedAt = 0;
+    /** The newest commit that no mark tells of: a fill that reads from before it cannot know what it changed. */
+    let forgottenAt = 0;
+    /** The epoch each Unit of Work began at. */
+    const begun = new WeakMap<object, number>();
 
     const prune = (key: string) => {
-      if (fills === 0 && !writes.has(key)) {
+      const mark = marks.get(key);
+      if (mark !== undefined && fills === 0 && !writes.has(key)) {
         marks.delete(key);
+        forgottenAt = Math.max(forgottenAt, mark.epoch);
       }
     };
 
@@ -371,6 +423,13 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
         return waits.until(work, layer.disconnected);
       },
 
+      async stop() {
+        stopped = true;
+        loads.release();
+        // The write in hand still needs its store; the load behind it ends there.
+        await layer.recovering;
+      },
+
       apply(changes) {
         if (changes.length === 0 || layer.unavailable) {
           return Promise.resolve();
@@ -388,9 +447,9 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
 
         return Promise.resolve();
       },
-      begin() {
+      begin(transaction) {
         fills++;
-        return epoch;
+        return (transaction && begun.get(transaction)) ?? epoch;
       },
       fill(start, values) {
         const changes: CacheChange[] = [];
@@ -402,7 +461,12 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
           }
 
           const mark = marks.get(keyOf(own.id));
-          const next = order(value);
+
+          if (mark === undefined && start < forgottenAt) {
+            continue;
+          }
+
+          const next = decided(() => order(value));
 
           // A commit that arrived after the fill read wins unless the fill read a strictly newer state.
           const outdated =
@@ -418,7 +482,11 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
             continue;
           }
 
-          changes.push(include(value) ? { type: "set", key: own.id, value } : { type: "delete", key: own.id });
+          changes.push(
+            decided(() => include(value)) === true
+              ? { type: "set", key: own.id, value }
+              : { type: "delete", key: own.id },
+          );
         }
 
         return layer.apply(changes);
@@ -437,19 +505,17 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
         // The layers below may not hold an unsettled commit yet, and may not even list its row.
         await layer.apply([...marks.values()].map((mark) => mark.change));
         const start = layer.begin();
+        // A source that never settles must not hold the application's stop open.
+        const next = async <T>(read: () => Promise<T>) => (stopped ? layerStopped : loads.until(read(), false));
 
         try {
-          const loaded = await source();
+          const loaded = await next(async () => source());
 
-          if (isAsyncIterable(loaded)) {
-            for await (const page of loaded) {
-              await layer.fill(start, page);
-            }
-          } else {
-            await layer.fill(start, itemsOf(loaded));
+          for await (const page of pagesOf(loaded, next, layerStopped)) {
+            await layer.fill(start, page);
           }
 
-          layer.ready = !layer.unavailable;
+          layer.ready = !layer.unavailable && !stopped;
         } catch (error) {
           layer.fail(error);
         } finally {
@@ -457,7 +523,7 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
         }
       },
       recover() {
-        if (layer.disconnected || layer.recovering !== undefined) {
+        if (stopped || layer.disconnected || layer.recovering !== undefined) {
           return layer.recovering ?? Promise.resolve();
         }
 
@@ -506,6 +572,9 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
     };
 
     context.subscribe({
+      began(transaction) {
+        begun.set(transaction, epoch);
+      },
       recorded(identity) {
         if (identity.entity !== entity) {
           return;
@@ -531,7 +600,7 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
           }
 
           const key = keyOf(change.id);
-          const next = order(change.state);
+          const next = decided(() => order(change.state));
 
           if (stale(marks.get(key), next, change.type)) {
             continue;
@@ -541,28 +610,24 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
           const reloads = layer.unavailable && layer.snapshot !== undefined && next === undefined;
           const marked = !reloads && (fills > 0 || writes.has(key));
 
-          const mark = (requested: CacheChange) => {
-            if (marked) {
-              marks.set(key, { order: next, epoch, deleted: change.type === "delete", change: requested });
-            }
-          };
-          // Before `include` runs, because a throw must not leave a lower store's old entry free to fill this layer.
-          mark({ type: "delete", key: change.id });
-
           const listed = change.writer !== undefined && writers.has(change.writer);
 
           // Without an order a later commit could not tell an older set apart, so unordered entities are evicted.
           const set =
             change.type === "set" &&
             next !== undefined &&
-            include(change.state) &&
-            (strategy !== "write-through" || listed);
+            (strategy !== "write-through" || listed) &&
+            decided(() => include(change.state)) === true;
 
           const applied: CacheChange = set
             ? { type: "set", key: change.id, value: change.state }
             : { type: "delete", key: change.id };
 
-          mark(applied);
+          if (marked) {
+            marks.set(key, { order: next, epoch, deleted: change.type === "delete", change: applied });
+          } else {
+            forgottenAt = epoch;
+          }
           changes.push(applied);
         }
         // A layer down at the commit keeps its marks: once it recovers, a lower store's old entry must not fill it.
@@ -635,7 +700,13 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
         });
       }
 
-      return { value: layer, release: () => unsubscribe?.() };
+      return {
+        value: layer,
+        async release() {
+          unsubscribe?.();
+          await layer.stop();
+        },
+      };
     },
   });
 
@@ -754,7 +825,7 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
         );
       }
 
-      const start = fill ? layer.begin() : 0;
+      const start = fill ? layer.begin(token) : 0;
 
       let result: unknown;
 
@@ -825,7 +896,7 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
         return fromSource(args, false);
       }
 
-      if (layer.complete && (list || value === undefined) && wroteEntity()) {
+      if ((list || value === undefined) && wroteEntity()) {
         return fromSource(args, false);
       }
 
@@ -869,10 +940,10 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
     }) as ReaderFunction;
   }
 
-  const reads = new Map<ReaderDefinition, string>(memberOf);
+  const reads = new Map<ReaderDefinition, string>([...memberOf].map(([reader, member]) => [reader, `read:${member}`]));
 
   if (isReader(loader) && !reads.has(loader)) {
-    reads.set(loader, "load");
+    reads.set(loader, "loader");
   }
 
   const startup =
@@ -882,21 +953,33 @@ export function cache<const P extends ReaderDefinition | ReaderComposition, cons
           layer: activation,
           requirements: { state: activation } as Requirements,
           reads: isReader(loader) ? [loader] : [],
-          start: ({ state }, below) => {
+          start: async ({ state }, below, signal) => {
             const layer = state as Layer;
             layer.complete = isReader(loader) && options.include === undefined;
             layer.snapshot = isReader(loader)
               ? (below(loader) as () => unknown)
               : () => (loader as (dependencies: unknown) => unknown)(layer.dependencies);
             const loading = layer.recover();
-            return options.startup === "blocking" ? loading : undefined;
+            const stop = () => layer.stop();
+
+            if (options.startup === "blocking") {
+              signal.addEventListener("abort", stop, { once: true });
+              try {
+                await loading;
+              } finally {
+                signal.removeEventListener("abort", stop);
+              }
+              signal.throwIfAborted();
+            }
+
+            return stop;
           },
         });
 
   return Object.freeze({
     ...Object.fromEntries(
-      [...reads].map(([reader, member]) => [
-        `read:${member}`,
+      [...reads].map(([reader, key]) => [
+        key,
         decorate(reader, {
           requirements: { state: activation, changes: unitOfWorkChanges } as Requirements,
           wrap: (inner: unknown, { state, changes }: Readonly<Record<string, unknown>>) => {

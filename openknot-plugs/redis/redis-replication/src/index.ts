@@ -375,8 +375,12 @@ export function redisReplicationChannelOf(
 
       return {
         async close() {
-          unwatch();
-          await connections.subscriber.unsubscribe(name, listener);
+          // Watched until the end: the client holds an unsubscription while it reconnects.
+          try {
+            await connections.subscriber.unsubscribe(name, listener);
+          } finally {
+            unwatch();
+          }
         },
       };
     },

@@ -109,7 +109,10 @@ test(
     const { rabbitListener } = rabbitTopology({ exchanges: [], queues: [{ queue: "test" }], routes: [] });
     const starting = runApplication(
       defineApplication({
-        modules: [provideFlow([received]), providePlugs([rabbitListener(received)])],
+        modules: [
+          provideFlow([received]),
+          providePlugs([rabbitListener({ queue: "test", deadLetter: false }, received)]),
+        ],
       }),
       {
         env: { RABBITMQ_URL: `amqp://127.0.0.1:${address.port}`, RABBITMQ_STARTUP_TIMEOUT_MS: "30000" },

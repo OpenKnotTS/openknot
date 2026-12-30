@@ -5,6 +5,7 @@ import type { Logger } from "@openknot-ts/logging";
 import { logger } from "@openknot-ts/logging/wire";
 import { config, resource, unit } from "@openknot-ts/wire";
 import type { CancellationOptions, Requirements, RequirementsOptions, ResolvedReferences } from "@openknot-ts/wire";
+import { addAbortListener } from "node:events";
 import { Connection } from "rabbitmq-client";
 import { z } from "zod";
 
@@ -35,12 +36,37 @@ export const rabbitErrors = unit({
       failures({ error, source: "openknot.rabbitmq", attributes }),
 });
 
-/** Owns the native connection returned by create, including every SDK option and inferred custom member. */
+/**
+ * What a connection is for. A broker under a memory or disk alarm stops reading from every connection that publishes, so
+ * a consumer that shared one could not even acknowledge, and the queues that caused the alarm would never drain.
+ */
+export type RabbitRole = "consuming" | "publishing";
+
+/** The two connections of an application; each opens only when a selected binding needs it. */
+export interface RabbitConnections<C> {
+  readonly consuming: C;
+  readonly publishing: C;
+}
+
+/** Owns the native connections create returns, one for each role, with every SDK option and inferred custom member. */
 export function rabbitClient<const R extends Requirements = {}, C extends Connection = Connection>(
   options: RequirementsOptions<R> & {
     readonly create: (dependencies: ResolvedReferences<R>, acquisition: CancellationOptions) => C;
     readonly startupTimeoutMs?: (dependencies: ResolvedReferences<R>) => number;
   },
+) {
+  return Object.freeze({
+    consuming: rabbitConnection(options, "consuming"),
+    publishing: rabbitConnection(options, "publishing"),
+  });
+}
+
+function rabbitConnection<R extends Requirements, C extends Connection>(
+  options: RequirementsOptions<R> & {
+    readonly create: (dependencies: ResolvedReferences<R>, acquisition: CancellationOptions) => C;
+    readonly startupTimeoutMs?: (dependencies: ResolvedReferences<R>) => number;
+  },
+  role: RabbitRole,
 ) {
   return resource({
     requirements: { ...options.requirements, __report: rabbitErrors, __logger: logger } as R & {
@@ -50,7 +76,8 @@ export function rabbitClient<const R extends Requirements = {}, C extends Connec
     async initialize(dependencies, acquisition) {
       const { signal } = acquisition;
       signal.throwIfAborted();
-      const report = dependencies.__report as RabbitErrors;
+      const failures = dependencies.__report as RabbitErrors;
+      const report = (error: unknown) => failures(error, { "openknot.rabbitmq.connection": role });
       const log = dependencies.__logger as Logger;
       const timeoutMs = options.startupTimeoutMs?.(dependencies) ?? 10_000;
       if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
@@ -81,17 +108,26 @@ export function rabbitClient<const R extends Requirements = {}, C extends Connec
           await Promise.race([connected.promise, cancelled.promise]);
         }
         signal.throwIfAborted();
-        log.info("Connected to RabbitMQ");
-        // The connection reports its own errors, so only the end of an outage is left to log.
+        log.info(`Connected to RabbitMQ for ${role}`);
+        // The connection reports its own errors, but the broker's block is none: it is logged here, as is the end of both.
+        const blocked = (reason: string) => log.warn(`RabbitMQ blocked the ${role} connection`, { reason });
+        connection.on("connection.blocked", blocked);
         const unwatch = rabbitConnectionOf(connection).watch({
           lost: () => undefined,
-          restored: () => log.info("RabbitMQ connection restored"),
+          restored: () => log.info(`RabbitMQ ${role} connection restored`),
         });
         return {
           value: connection,
-          release() {
+          async release({ signal }) {
             unwatch();
-            return connection.close();
+            connection.off("connection.blocked", blocked);
+            // The broker answers a close only on a connection that it reads from.
+            if (!connection.ready) {
+              connection.unsafeDestroy();
+              return;
+            }
+            addAbortListener(signal, () => connection.unsafeDestroy());
+            await connection.close();
           },
         };
       } catch (error) {
@@ -106,7 +142,7 @@ export function rabbitClient<const R extends Requirements = {}, C extends Connec
   });
 }
 
-/** Acquired once per application, automatically through topology requirements. */
+/** Each acquired once per application, automatically through topology requirements. */
 export const rabbit = rabbitClient({
   requirements: { config: rabbitConfig },
   create: ({ config }) =>

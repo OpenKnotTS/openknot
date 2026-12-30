@@ -27,14 +27,15 @@ export interface ResourceOptions extends Omit<ProviderOptions, "lifetime"> {
 
 export interface ResourceHandle<T> {
   readonly value: T;
-  release(): void | Promise<void>;
+  /** Releases the value gracefully; once the signal aborts, the shutdown's limit has passed and it closes by force. */
+  release(options: CancellationOptions): void | Promise<void>;
 }
 
-/** What a lifecycle step receives: resource acquisition and application hooks. */
+/** What a lifecycle step receives: resource acquisition and release, and application hooks. */
 export interface CancellationOptions {
   /**
-   * Aborts when the step's result is no longer wanted: its startup or scope was cancelled while it ran.
-   * A shutdown task's signal never aborts, because shutdown runs to completion.
+   * Aborts when the step is no longer awaited: its startup or scope was cancelled while it ran, or, for a release and
+   * a shutdown task, the application's `stopTimeoutMs` has passed.
    */
   readonly signal: AbortSignal;
 }

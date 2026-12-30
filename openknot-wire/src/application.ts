@@ -18,14 +18,28 @@ import { createRootScope } from "./internal/container.ts";
 import type { AcquisitionStep } from "./internal/plans.ts";
 import { onProcessSignal } from "./internal/process-signals.ts";
 import { createRegistrations } from "./internal/registrations.ts";
+import { shutdownSteps } from "./internal/shutdown.ts";
 import type { LifecycleEvent } from "./lifecycle.ts";
-import type { AnyProvider, ApplicationHook, Definition, Provider, Requirement, Resolved } from "./providers.ts";
+import type {
+  AnyProvider,
+  ApplicationHook,
+  CancellationOptions,
+  Definition,
+  Provider,
+  Requirement,
+  Resolved,
+} from "./providers.ts";
 
 /** Process signals that stopOn can bind. */
 export type ShutdownSignal = "SIGINT" | "SIGTERM" | "SIGHUP" | "SIGQUIT" | "SIGUSR2";
 
 /** Ctrl+C in a terminal and the termination request of process managers and containers. */
 const defaultStopSignals: readonly ShutdownSignal[] = Object.freeze(["SIGINT", "SIGTERM"]);
+
+/** Below the 30 seconds after which Kubernetes, by default, kills a container. */
+const defaultStopTimeoutMs = 25_000;
+/** The longest delay a timer accepts. */
+const longestTimeoutMs = 2 ** 31 - 1;
 
 export interface RunApplicationOptions {
   readonly overrides?: readonly ValueOverride[];
@@ -37,6 +51,11 @@ export interface RunApplicationOptions {
    * A repeated signal falls back to the platform default. Bound only for this run.
    */
   readonly stopOn?: readonly ShutdownSignal[];
+  /**
+   * How long the whole shutdown may take, 25 seconds by default: afterwards what is left closes by force, and the stop
+   * fails naming the step it was waiting for. Infinity waits for as long as it takes.
+   */
+  readonly stopTimeoutMs?: number;
   /** The environment configs read; defaults to process.env. */
   readonly env?: Environment;
 }
@@ -77,17 +96,6 @@ export interface Application extends ExecutionScope {
   readonly stopped: Promise<void>;
 }
 
-async function release(stack: Cleanup[], errors: unknown[]): Promise<void> {
-  while (stack.length > 0) {
-    const cleanup = stack.pop();
-    try {
-      await cleanup?.();
-    } catch (error) {
-      errors.push(error);
-    }
-  }
-}
-
 /** Rethrows an operation's own failure together with its cleanup failures, or the cleanup failures alone. */
 function settle(cleanupErrors: readonly unknown[], message: string, failure?: { readonly error: unknown }): void {
   if (failure !== undefined) {
@@ -121,6 +129,12 @@ export async function runApplication<
 
   if (runOptions.stopOn !== undefined && runOptions.stopOn.length > 0 && !hosted) {
     throw new TypeError("stopOn requires a Node.js-compatible process.");
+  }
+
+  const stopTimeoutMs = runOptions.stopTimeoutMs ?? defaultStopTimeoutMs;
+
+  if (!(stopTimeoutMs > 0 && (stopTimeoutMs <= longestTimeoutMs || stopTimeoutMs === Infinity))) {
+    throw new TypeError(`stopTimeoutMs must be from 1 to ${longestTimeoutMs} milliseconds, or Infinity.`);
   }
 
   // Without a process the default has nothing to bind; explicit signals were rejected above.
@@ -168,6 +182,8 @@ export async function runApplication<
   const {
     keys,
     keyFor,
+    labelOf,
+    usedNameOf,
     providers,
     optionalIdentity,
     lifecycleList,
@@ -224,6 +240,7 @@ export async function runApplication<
   const activeScopes = new Set<Promise<unknown>>();
   let scopesDrained = false;
   let observers: readonly ((event: LifecycleEvent) => void)[] = [];
+  const shutdown = shutdownSteps(stopTimeoutMs);
 
   function notify(event: LifecycleEvent): void {
     Object.freeze(event);
@@ -293,7 +310,15 @@ export async function runApplication<
       unbind();
     }
 
-    const errors: unknown[] = [];
+    const { errors, run } = shutdown;
+    const endLimit = shutdown.begin();
+
+    async function release(stack: Cleanup[], owner = "the"): Promise<void> {
+      for (let cleanup = stack.pop(); cleanup !== undefined; cleanup = stack.pop()) {
+        const { key } = cleanup;
+        await run(() => `${owner} ${usedNameOf(key)}`, cleanup.release);
+      }
+    }
 
     try {
       notify(cause);
@@ -302,32 +327,34 @@ export async function runApplication<
     }
 
     if (tasksReady) {
-      // Shutdown runs to completion: its tasks receive a signal that never aborts.
-      const completion = new AbortController().signal;
       for (const provider of shutdownTasks) {
-        try {
-          await runHook(provider, completion);
-        } catch (error) {
-          errors.push(error);
-        }
+        await run(
+          () => `the shutdown task, ${labelOf(provider)}`,
+          (options) => runHook(provider, options),
+        );
       }
     }
 
-    await release(intakeCleanup, errors);
+    await release(intakeCleanup, "the intake's");
     intakeOpen = false;
 
     // A draining scope may open a cleanup scope, which is drained as well; none opens after the last one.
-    while (activeScopes.size > 0) {
-      for (const result of await Promise.allSettled(activeScopes)) {
-        if (result.status === "rejected") {
-          errors.push(result.reason);
+    await run(
+      () => "the active execution scopes",
+      async () => {
+        while (activeScopes.size > 0) {
+          for (const result of await Promise.allSettled(activeScopes)) {
+            if (result.status === "rejected") {
+              errors.push(result.reason);
+            }
+          }
         }
-      }
-    }
+      },
+    );
     scopesDrained = true;
 
     root.release();
-    await release(resourceCleanup, errors);
+    await release(resourceCleanup);
 
     // The observers report the end while what they need is still open.
     try {
@@ -339,17 +366,20 @@ export async function runApplication<
     } catch (error) {
       errors.push(error);
     }
-    await release(observerCleanup, errors);
+    await release(observerCleanup);
+    endLimit();
 
     status = "stopped";
     settle(errors, "Application shutdown failed.");
   }
 
-  async function runHook(provider: Provider<ApplicationHook, never, "hook">, signal: AbortSignal): Promise<void> {
-    const key = keyFor(provider);
+  async function runHook(
+    provider: Provider<ApplicationHook, never, "hook">,
+    options: CancellationOptions,
+  ): Promise<void> {
     const task = resolveFrom(root, provider);
-    checkMethod(task, "run", key);
-    await step(signal, async () => task.run({ signal }));
+    checkMethod(task, "run", keyFor(provider));
+    await task.run(options);
   }
 
   function runInScope<T>(
@@ -404,8 +434,12 @@ export async function runApplication<
         const errors: unknown[] = [];
 
         resolution.release();
-        if (cleanup.length > 0) {
-          await release(cleanup, errors);
+        for (const { release } of cleanup.reverse()) {
+          try {
+            await release({ signal: shutdown.signal });
+          } catch (error) {
+            errors.push(error);
+          }
         }
 
         settle(errors, "Scope cleanup failed.", failed ? { error: workError } : undefined);
@@ -489,7 +523,7 @@ export async function runApplication<
     tasksReady = true;
 
     for (const provider of startupTasks) {
-      await runHook(provider, startup.signal);
+      await step(startup.signal, () => runHook(provider, { signal: startup.signal }));
     }
 
     startup.signal.throwIfAborted();

@@ -7,6 +7,8 @@ import type { ManagedResource, Plug, Provider, Requirements, ResolvedReferences 
 import type { HeaderFields, PublisherProps, Publisher as NativePublisher } from "rabbitmq-client";
 
 export interface RabbitPublisherConfig<Message = unknown> extends RabbitRoute {
+  /** How long a publication waits for the broker to accept and confirm it. 20 seconds by default. */
+  readonly confirmTimeoutMs?: number;
   readonly properties?: HeaderFields | ((message: Message, options: PublishOptions) => HeaderFields);
   readonly publisher?: Omit<PublisherProps, "confirm" | "exchanges" | "queues" | "queueBindings" | "exchangeBindings">;
   readonly configure?: (publisher: NativePublisher) => void;
@@ -76,6 +78,7 @@ export function bindRabbitPublisher<Message, C extends RabbitResource, D extends
           contentType: "application/json",
         }),
         mandatory: true,
+        ...(config?.confirmTimeoutMs === undefined ? {} : { confirmTimeoutMs: config.confirmTimeoutMs }),
         ...(config?.publisher === undefined ? {} : { publisher: config.publisher }),
         ...(config?.configure === undefined ? {} : { configure: config.configure }),
         signal,

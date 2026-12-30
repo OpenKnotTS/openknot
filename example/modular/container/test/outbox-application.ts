@@ -220,10 +220,10 @@ export function outboxApplication(options: OutboxApplicationOptions) {
                 await (await transaction.current()).insert(orders).values(order);
               },
           }),
-          outbox({ name: "orders", plug: observed, connection: rabbitConnection }),
+          outbox({ name: "orders", plug: observed, connection: rabbitConnection.publishing }),
           drizzleOutbox({ transaction, ...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }) }),
           outboxControl,
-          rabbitListener({ queue }, orderPlaced),
+          rabbitListener({ queue, deadLetter: false }, orderPlaced),
           restRoutes({
             port: placeOrder,
             routes: { post: "/orders", input: z.object({ id: z.string(), name: z.string() }), status: 201 },

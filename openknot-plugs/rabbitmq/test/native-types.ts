@@ -12,7 +12,7 @@ const client = rabbitClient({
     }),
 });
 const topology = rabbitTopology({ connection: client, exchanges: [], queues: [{ queue: "one" }], routes: [] });
-declare const native: Resolved<typeof topology.rabbitNativeConnection>;
+declare const native: Resolved<typeof topology.rabbitNativeConnection.publishing>;
 const marker: true = native.nativeMarker;
 void marker;
 

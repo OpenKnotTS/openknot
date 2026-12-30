@@ -1,9 +1,12 @@
-import type { ManagedResource } from "../providers.ts";
+import type { CancellationOptions, ManagedResource } from "../providers.ts";
 import { kindOf } from "./composition.ts";
 import type { Registration, ResolutionScope } from "./container.ts";
 import type { AcquisitionStep } from "./plans.ts";
 
-export type Cleanup = () => void | Promise<void>;
+export interface Cleanup {
+  readonly key: object;
+  release(options: CancellationOptions): void | Promise<void>;
+}
 
 /**
  * One lifecycle step: an acquisition or a task. It does not begin once its signal has aborted,
@@ -101,7 +104,7 @@ export async function initializeResources(
         });
 
         checkMethod(handle, "release", key);
-        cleanup.push(() => handle.release());
+        cleanup.push({ key, release: (options) => handle.release(options) });
 
         if (!("value" in handle)) {
           throw new TypeError("A resource returned a handle without value.");

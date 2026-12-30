@@ -70,7 +70,7 @@ test(
     );
     cleanup(() => observerConnection.queueDelete({ queue }));
     cleanup(() => app.stop());
-    const raw = app.resolve(rabbitNativeConnection);
+    const raw = app.resolve(rabbitNativeConnection.publishing);
     assert.ok(raw instanceof Connection && raw.ready);
     await app.withScope((scope) => scope.resolve(emit)({}));
     const delivery = await raw.basicGet({ queue, noAck: true });
@@ -120,7 +120,7 @@ test(
         modules: [
           provideFlow([received, send, events, missing]),
           providePlugs([
-            rabbitListener({ queue }, received),
+            rabbitListener({ queue, deadLetter: false }, received),
             rabbitPublisher({ exchange, routingKey: "role.created" }, events),
             rabbitPublisher(
               {
@@ -271,7 +271,10 @@ test(
         modules: [
           provideFlow([received, send, events]),
           providePlugs([
-            rabbitListener(({ settings }) => ({ queue: settings.NUMBERS_QUEUE, qos: { prefetchCount: 1 } }), received),
+            rabbitListener(
+              ({ settings }) => ({ queue: settings.NUMBERS_QUEUE, qos: { prefetchCount: 1 }, deadLetter: false }),
+              received,
+            ),
             rabbitPublisher(events),
           ]),
         ],

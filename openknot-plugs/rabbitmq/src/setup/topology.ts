@@ -1,8 +1,9 @@
-import type { RabbitErrors } from "./connection.ts";
+import type { RabbitErrors, RabbitRole } from "./connection.ts";
 import { rabbitErrors } from "./connection.ts";
 import type { RabbitExchange, RabbitExchangeBinding, RabbitQueue, RabbitQueueBinding } from "./native.ts";
-import { resource } from "@openknot-ts/wire";
-import type { ManagedResource, Provider, Requirements, ResolvedReferences } from "@openknot-ts/wire";
+import { rabbitConnectionOf } from "./watch.ts";
+import { resource, unit } from "@openknot-ts/wire";
+import type { ConnectionWatch, ManagedResource, Provider, Requirements, ResolvedReferences } from "@openknot-ts/wire";
 import type { Connection } from "rabbitmq-client";
 
 export interface RabbitRoute {
@@ -60,8 +61,19 @@ export function rabbitDeclarations(options: RabbitDeclarations): RabbitDeclarati
   return declarations;
 }
 
+/** An exclusive queue belongs to the connection that declares it, which is the one that consumes it. */
+function withoutExclusive(declarations: RabbitDeclarations): RabbitDeclarations {
+  const exclusive = new Set(declarations.queues.filter((entry) => entry.exclusive).map((entry) => entry.queue));
+  return {
+    ...declarations,
+    queues: declarations.queues.filter((entry) => !exclusive.has(entry.queue)),
+    queueBindings: (declarations.queueBindings ?? []).filter((entry) => !exclusive.has(entry.queue ?? "")),
+  };
+}
+
 export interface RegisteredRabbitTopology<R extends Requirements = {}> {
   readonly connection: Connection;
+  readonly watch: ConnectionWatch;
   /** What the topology was declared from, for bindings that select by the same settings. */
   readonly dependencies: ResolvedReferences<R>;
   readonly declarations: RabbitDeclarations;
@@ -69,10 +81,15 @@ export interface RegisteredRabbitTopology<R extends Requirements = {}> {
   readonly report: RabbitErrors;
 }
 
+/** The native connections a topology's selected bindings opened, for its health check. */
+export const openedConnections = () => unit({ factory: (): Set<Connection> => new Set() });
+export type OpenedConnections = ReturnType<typeof openedConnections>;
+
 export type RabbitResource = Provider<ManagedResource<Connection>, never, "resource">;
 type TopologyRequirements<C extends RabbitResource, R extends Requirements> = R & {
   readonly __rabbit: C;
   readonly __report: typeof rabbitErrors;
+  readonly __opened: OpenedConnections;
 };
 
 export type RabbitTopologyResource<C extends RabbitResource = RabbitResource, R extends Requirements = {}> = Provider<
@@ -85,6 +102,8 @@ export type RabbitTopologyResource<C extends RabbitResource = RabbitResource, R 
 /** Resource identity binds registration and cleanup to the topology's consumers. */
 export function registerRabbitTopology<C extends RabbitResource, R extends Requirements>(options: {
   readonly connection: C;
+  readonly role: RabbitRole;
+  readonly opened: OpenedConnections;
   readonly requirements: R;
   readonly declarations: (dependencies: ResolvedReferences<R>) => RabbitDeclarations;
 }): RabbitTopologyResource<C, R> {
@@ -93,11 +112,14 @@ export function registerRabbitTopology<C extends RabbitResource, R extends Requi
       ...options.requirements,
       __rabbit: options.connection,
       __report: rabbitErrors,
+      __opened: options.opened,
     } as TopologyRequirements<C, R>,
     async initialize(dependencies, { signal }) {
       const rabbit = dependencies.__rabbit as Connection;
       const fail = dependencies.__report as RabbitErrors;
-      const declarations = options.declarations(dependencies);
+      const opened = dependencies.__opened as Set<Connection>;
+      const declared = options.declarations(dependencies);
+      const declarations = options.role === "publishing" ? withoutExclusive(declared) : declared;
       let closing = false;
       async function declare() {
         const channel = await rabbit.acquire();
@@ -153,9 +175,11 @@ export function registerRabbitTopology<C extends RabbitResource, R extends Requi
         throw error;
       }
 
+      opened.add(rabbit);
       return {
-        value: { connection: rabbit, dependencies, declarations, report: fail },
+        value: { connection: rabbit, watch: rabbitConnectionOf(rabbit), dependencies, declarations, report: fail },
         async release() {
+          opened.delete(rabbit);
           closing = true;
           rabbit.off("connection", recover);
           await Promise.allSettled([pending]);

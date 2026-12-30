@@ -167,12 +167,12 @@ export async function redisPubSub<Key, Message>(
         return messages;
       },
     }),
-    async release(): Promise<void> {
+    async release(options): Promise<void> {
       released = true;
       unwatch();
       const errors: unknown[] = [];
       try {
-        await local.release();
+        await local.release(options);
       } catch (error) {
         errors.push(error);
       }

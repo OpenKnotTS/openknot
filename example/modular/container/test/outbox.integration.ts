@@ -16,7 +16,6 @@ import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
 import { test } from "node:test";
 import { promisify } from "node:util";
@@ -124,11 +123,10 @@ test(
     const { schema, attempts, deliveries } = await setup(t);
     const producer = spawn(process.execPath, [new URL("outbox-producer.ts", import.meta.url).pathname, schema, "k1"], {
       env: { ...process.env, E2E_RUN: run },
-      stdio: ["ignore", "pipe", "inherit"],
+      stdio: ["ignore", "inherit", "inherit", "ipc"],
     });
-    const lines = createInterface({ input: producer.stdout })[Symbol.asyncIterator]();
     try {
-      assert.equal((await within(lines.next(), t.signal)).value, "held");
+      assert.deepEqual(await within(once(producer, "message"), t.signal), ["held", undefined]);
     } finally {
       const exited = once(producer, "exit");
       producer.kill("SIGKILL");

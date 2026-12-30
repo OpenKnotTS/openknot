@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
 
+/** A release outside an application, which no shutdown limit bounds. */
+const unlimited = { signal: new AbortController().signal };
+
 /** The current job keeps the objects it created alive until it ends: two turns of the event loop, then a collection. */
 async function collect(): Promise<void> {
   const gc = (globalThis as { gc?: (options: object) => void }).gc ?? assert.fail("run with node --expose-gc");
@@ -20,7 +23,7 @@ const alice: Audience = { userId: "alice", roleId: 7, scope: "detail" };
 test("native routing uses the supplied structured-key encoding and exposes unique active audiences", async (t) => {
   const events = new EventEmitter();
   const managed = await inMemoryTopic<Audience, Change>({ events, event });
-  t.after(() => managed.release());
+  t.after(() => managed.release(unlimited));
   const delivery = managed.value;
   const first = delivery.subscribe(alice);
   const duplicate = delivery.subscribe({ ...alice });
@@ -57,7 +60,7 @@ test("native routing uses the supplied structured-key encoding and exposes uniqu
 test("subscriptions attach before the first read and have no replay after unsubscribe", async (t) => {
   const events = new EventEmitter();
   const managed = await inMemoryTopic<number, number>({ events, event: (key) => `number:${key}` });
-  t.after(() => managed.release());
+  t.after(() => managed.release(unlimited));
   const first = managed.value.subscribe(42);
   managed.value.publish(42, 1);
   managed.value.publish(42, 2);
@@ -75,8 +78,8 @@ test("native symbols isolate broadcast routes on a shared emitter", async (t) =>
   const logs = await inMemoryBroadcast<string>({ events, event: Symbol("logs") });
   const alerts = await inMemoryBroadcast<string>({ events, event: Symbol("logs") });
   t.after(async () => {
-    await logs.release();
-    await alerts.release();
+    await logs.release(unlimited);
+    await alerts.release(unlimited);
   });
   const first = logs.value.subscribe();
   const second = logs.value.subscribe();
@@ -86,7 +89,7 @@ test("native symbols isolate broadcast routes on a shared emitter", async (t) =>
   assert.deepEqual(await second.next(), { done: false, value: "created" });
   const pending = other.next();
   assert.equal(logs.value.subscriberCount(), 2);
-  await alerts.release();
+  await alerts.release(unlimited);
   assert.deepEqual(await pending, { done: true, value: undefined });
   assert.equal(logs.value.subscriberCount(), 2);
 });
@@ -94,7 +97,7 @@ test("native symbols isolate broadcast routes on a shared emitter", async (t) =>
 test("return, throw and for-await break release native subscriptions, including a pending read", async (t) => {
   const events = new EventEmitter();
   const managed = await inMemoryBroadcast<number>({ events, event: "data" });
-  t.after(() => managed.release());
+  t.after(() => managed.release(unlimited));
   const unstarted = managed.value.subscribe();
   await unstarted.return!();
   assert.equal(events.listenerCount("data"), 0);
@@ -119,7 +122,7 @@ test("return, throw and for-await break release native subscriptions, including 
 test("ended subscriptions keep neither their streams, keys nor unread messages reachable", async (t) => {
   const events = new EventEmitter();
   const managed = await inMemoryTopic<Audience, Change>({ events, event });
-  t.after(() => managed.release());
+  t.after(() => managed.release(unlimited));
   const kept: WeakRef<object>[] = [];
   // Each subscription owns its key, stream and messages, so no frame of this test keeps one.
   const subscribe = async (index: number) => {
@@ -147,7 +150,7 @@ test("ended subscriptions keep neither their streams, keys nor unread messages r
 test("abort releases pending or unread subscriptions without retaining lifetime listeners", async (t) => {
   const events = new EventEmitter();
   const managed = await inMemoryBroadcast<number>({ events, event: "data" });
-  t.after(() => managed.release());
+  t.after(() => managed.release(unlimited));
   const controller = new AbortController();
   const reading = managed.value.subscribe({ signal: controller.signal });
   const unread = managed.value.subscribe({ signal: controller.signal });
@@ -169,7 +172,7 @@ test("abort releases pending or unread subscriptions without retaining lifetime 
 test("overflow errors and detaches only the slow subscription while publishers and fast readers continue", async (t) => {
   const events = new EventEmitter();
   const managed = await inMemoryTopic<string, number>({ events, event: (key) => key, capacity: 2 });
-  t.after(() => managed.release());
+  t.after(() => managed.release(unlimited));
   const slow = managed.value.subscribe("data");
   const fast = managed.value.subscribe("data");
   for (const value of [1, 2, 3]) {
@@ -190,7 +193,7 @@ test("overflow errors and detaches only the slow subscription while publishers a
 test("interrupt ends every active subscription with its reason, and later subscriptions open as usual", async (t) => {
   const events = new EventEmitter();
   const managed = await inMemoryTopic<string, number>({ events, event: (key) => key });
-  t.after(() => managed.release());
+  t.after(() => managed.release(unlimited));
   const waiting = managed.value.subscribe("a");
   const queued = managed.value.subscribe("b");
   managed.value.publish("b", 1);
@@ -219,9 +222,9 @@ test("managed release closes pending and unread streams while preserving foreign
   const other = managed.value.subscribe("other");
   const pending = active.next();
   const anotherPending = other.next();
-  const releasing = managed.release();
+  const releasing = managed.release(unlimited);
   await releasing;
-  await managed.release();
+  await managed.release(unlimited);
   assert.deepEqual(await pending, { done: true, value: undefined });
   assert.deepEqual(await anotherPending, { done: true, value: undefined });
   assert.deepEqual(await unread.next(), { done: true, value: undefined });
@@ -242,21 +245,21 @@ test("resources sharing a native event clean up only their own subscriptions", a
   try {
     first.value.subscribe();
     const subscription = second.value.subscribe();
-    await first.release();
+    await first.release(unlimited);
     assert.equal(events.listenerCount("data"), 1);
     second.value.publish("active");
     assert.deepEqual(await subscription.next(), { done: false, value: "active" });
     assert.equal(second.value.subscriberCount(), 1);
   } finally {
-    await first.release();
-    await second.release();
+    await first.release(unlimited);
+    await second.release(unlimited);
   }
 });
 
 test("initialization failure removes a partially attached native subscription", async (t) => {
   const events = new EventEmitter();
   const managed = await inMemoryBroadcast<number>({ events, event: "data" });
-  t.after(() => managed.release());
+  t.after(() => managed.release(unlimited));
   const defect = new Error("native registration failed");
   const failing = () => {
     throw defect;
@@ -281,7 +284,7 @@ test("native configuration is snapshotted and invalid capacities fail before acq
   options.event = "changed";
   options.capacity = 0;
   const managed = await acquiring;
-  t.after(() => managed.release());
+  t.after(() => managed.release(unlimited));
   const subscription = managed.value.subscribe();
   assert.equal(events.listenerCount("original"), 1);
   assert.equal(events.listenerCount("changed"), 0);
@@ -309,6 +312,6 @@ test("a subscriber that never reads is detached once full and keeps no messages 
     assert.equal(kept.filter((message) => message.deref() !== undefined).length, 0);
     await assert.rejects(idle.next(), SlowSubscriberError.is);
   } finally {
-    await managed.release();
+    await managed.release(unlimited);
   }
 });

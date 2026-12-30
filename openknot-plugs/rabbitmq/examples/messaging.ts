@@ -34,7 +34,13 @@ const sendGreeting = expose<Greeting>()({
 // RabbitMQ: one topology, and a binding for each port
 const { rabbitListener, rabbitPublisher } = rabbitTopology({
   exchanges: [{ exchange: "openknot.greetings", type: "topic" }],
-  queues: [{ queue: "openknot.greetings" }],
+  queues: [
+    {
+      queue: "openknot.greetings",
+      arguments: { "x-dead-letter-exchange": "", "x-dead-letter-routing-key": "openknot.greetings.failed" },
+    },
+    { queue: "openknot.greetings.failed" },
+  ],
   routes: [{ exchange: "openknot.greetings", routingKey: "greeting.created" }],
   queueBindings: [
     {
@@ -45,7 +51,7 @@ const { rabbitListener, rabbitPublisher } = rabbitTopology({
   ],
 });
 
-const consuming = rabbitListener(received);
+const consuming = rabbitListener({ queue: "openknot.greetings" }, received);
 const publishing = rabbitPublisher(greetings);
 
 const app = await runApplication(

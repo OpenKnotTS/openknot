@@ -181,11 +181,15 @@ const storage = {
 export const redis = redisClient({
   requirements: { services },
   // As Postgres's query timeout does, the native socket timeout bounds a command a server that stops answering holds;
-  // pings keep an idle connection from reaching it.
-  create: ({ services }) => ({
-    commands: createClient({ url: services.REDIS_URL, pingInterval: 1_000, socket: { socketTimeout: 5_000 } }),
-    subscriber: createClient({ url: services.REDIS_URL, pingInterval: 1_000, socket: { socketTimeout: 5_000 } }),
-  }),
+  // pings keep an idle connection from reaching it. The native reconnection strategy would give up on that timeout.
+  create: ({ services }) => {
+    const options = {
+      url: services.REDIS_URL,
+      pingInterval: 1_000,
+      socket: { socketTimeout: 5_000, reconnectStrategy: (retries: number) => Math.min(50 * 2 ** retries, 2_000) },
+    };
+    return { commands: createClient(options), subscriber: createClient(options) };
+  },
 });
 const redisHealth = redisHealthCheck({ redis });
 export const cacheKey = (id: unknown) => `openknot-e2e:${run}:role:${String(id)}`;
@@ -321,13 +325,13 @@ export function application(env: Readonly<Record<string, string>> = {}) {
         trpcHttp,
         healthHttp,
         providePlugs([database, transaction, databaseHealth, identity, storage, roleCache, redisHealth]),
-        providePlugs([rabbitConnection, rabbitHealthCheck()]),
+        providePlugs([rabbitConnection.publishing, rabbitHealthCheck()]),
         providePlugs([
           rabbitPublisher({ exchange, routingKey: "role.changed" }, rolePublisher),
           rabbitPublisher({ exchange, routingKey: "log.created" }, logPublisher),
-          rabbitListener({ queue: queues.roles }, roleChangedListener),
-          rabbitListener({ queue: queues.logs }, logCreated.port),
-          rabbitListener({ queue: queues.rejected }, roleRejected.port),
+          rabbitListener({ queue: queues.roles, retryDelaysMs: [10] }, roleChangedListener),
+          rabbitListener({ queue: queues.logs, deadLetter: false }, logCreated.port),
+          rabbitListener({ queue: queues.rejected, deadLetter: false }, roleRejected.port),
         ]),
       ],
     }),

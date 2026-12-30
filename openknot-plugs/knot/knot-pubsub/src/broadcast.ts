@@ -27,7 +27,7 @@ export function inMemoryBroadcast<Message>(
         subscriberCount: () => managed.value.subscriberCount(),
         interrupt: (reason: unknown) => managed.value.interrupt(reason),
       }),
-      release: () => managed.release(),
+      release: (options) => managed.release(options),
     };
   }
   return open();

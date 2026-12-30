@@ -163,7 +163,7 @@ const storage = plug({
 export const io = providePlugs([database, transaction, storage]);
 ```
 
-A plug takes one port or one composition (`reader.compose({ ... })`), whose `bind` returns one implementation per member. Output bindings return the implementation; input bindings may be asynchronous and return a `PlugHandle` (`{ release() }`). `providePlugs()` accepts plugs, units, resources and decorations.
+A plug takes one port or one composition (`reader.compose({ ... })`), whose `bind` returns one implementation per member. Output bindings return the implementation; input bindings may be asynchronous and return a `PlugHandle` (`{ release({ signal }) }`). `providePlugs()` accepts plugs, units, resources and decorations.
 
 ## Configuration
 
@@ -196,6 +196,7 @@ await app.stopped;
 | `overrides` | `override(reference, value)`: ready values that skip construction; Wire never releases them. |
 | `signal` | Bounds the application: aborting during startup unwinds, aborting later calls `app.stop()`. |
 | `stopOn` | Process signals that stop it; `["SIGINT", "SIGTERM"]` by default, such as `["SIGTERM", "SIGHUP"]`, or `[]` to leave signals to the host. A signal-initiated stop exits with status 0. |
+| `stopTimeoutMs` | How long the whole shutdown may take, `25_000` by default, below the 30 seconds after which Kubernetes kills a container; `Infinity` removes the limit. |
 
 The `Application` has `resolve(reference)`, `withScope(work, options?)`, `stop()`, `stopped`, `ready` and `status`.
 
@@ -249,6 +250,18 @@ Hosts listen before startup tasks run, while readiness stays down; put prerequis
 
 `stop()` clears readiness, runs shutdown tasks in order, closes intake in reverse (hosts, then sources, so a draining request can still publish), drains active scopes, then releases resources in reverse. Every step is attempted after failures, which are reported together. A failed startup unwinds the same way; a failed resource acquisition runs no hooks.
 
+`stopTimeoutMs` bounds all of it together. When it passes, the signal of every shutdown task and `release({ signal })` aborts, so that what is left closes by force instead of gracefully. A step that ignores its signal is left behind after a second, the later ones still run, and `stop()` rejects naming the step it was waiting for:
+
+```ts
+return {
+  value: client,
+  async release({ signal }) {
+    signal.addEventListener("abort", () => client.destroy(), { once: true });
+    await client.close();
+  },
+};
+```
+
 ## Execution scopes
 
 ```ts
@@ -290,7 +303,7 @@ Startup validation stays the complete check: same-signature contracts are one st
 
 - `applicationStatus` resolves to `() => ApplicationStatus`: `starting`, `ready`, `stopping` (synchronously inside `stop()`), `stopped`. Each application has its own; [`@openknot-ts/health`](../openknot-capabilities/health/README.md) builds on it.
 - `unit({ factory, onLifecycle: (value, event) => void })` observes the lifecycle of every application that reaches the unit: `starting`, `ready` or `failed`, `stopping` with the signal's reason, and `stopped`, with durations and the shutdown's errors. What the unit needs opens before the other resources and closes after them. The [`logger`](../openknot-capabilities/logging/README.md#lifecycle-logs) writes its application's lifecycle this way.
-- `ConnectionWatch` reports a native connection's outages: `watch({ lost, restored })` returns an unsubscribe. Plugs build one with `connectionWatch(attach)`, which attaches to the client with the first watcher, detaches with the last and reports each outage once. Examples: `@openknot-ts/redis-client`'s `connection.commands` and `connection.subscriber`, and `@openknot-ts/rabbitmq`'s `rabbitConnection`; the cache, replication and outbox accept one.
+- `ConnectionWatch` reports a native connection's outages: `watch({ lost, restored })` returns an unsubscribe. Plugs build one with `connectionWatch(attach)`, which attaches to the client with the first watcher, detaches with the last and reports each outage once. Examples: `@openknot-ts/redis-client`'s `connection.commands` and `connection.subscriber`, and `@openknot-ts/rabbitmq`'s `rabbitConnection.publishing`; the cache, replication and outbox accept one.
 
 ## Introspection
 

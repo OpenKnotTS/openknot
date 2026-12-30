@@ -2,6 +2,7 @@ import { rabbitTopology } from "../src/index.ts";
 import { success } from "@openknot-ts/behavior";
 import { listener, publisher } from "@openknot-ts/flow";
 import { provideFlow } from "@openknot-ts/flow/wire";
+import { health, healthProbes } from "@openknot-ts/health";
 import { config, defineApplication, providePlugs, resource, runApplication } from "@openknot-ts/wire";
 import type { Plug } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
@@ -28,7 +29,7 @@ function recordingConnection() {
       return { value: native as unknown as Connection, release: () => undefined };
     },
   });
-  return { connection, declared, state };
+  return { connection: { consuming: connection, publishing: connection }, declared, native, state };
 }
 
 const settings = config({ ROLES_QUEUE: z.string().min(1), AUDIT_QUEUE: z.string().optional() });
@@ -77,6 +78,45 @@ test("bindings require an explicit selection when several queues or publish rout
   assert.throws(() => topology.rabbitPublisher(events), /Select a declared Rabbit publish route/);
 });
 
+test("a listener's queue declares its dead-letter exchange unless the listener accepts losing messages", async () => {
+  const received = listener({ run: () => success() });
+  const refusal = /"roles" would lose the messages .* declare its "x-dead-letter-exchange"/;
+  const declared = (arguments_?: Record<string, unknown>) => ({
+    exchanges: [],
+    queues: [{ queue: "roles", ...(arguments_ === undefined ? {} : { arguments: arguments_ }) }],
+    routes: [],
+  });
+  const none = rabbitTopology(declared());
+  assert.throws(() => none.rabbitListener(received), refusal);
+  assert.throws(() => none.rabbitListener({ queue: "roles" }, received), refusal);
+  assert.ok(none.rabbitListener({ queue: "roles", deadLetter: false }, received));
+  // The default exchange has an empty name.
+  assert.ok(rabbitTopology(declared({ "x-dead-letter-exchange": "" })).rabbitListener(received));
+
+  const configured = rabbitTopology({
+    connection: recordingConnection().connection,
+    requirements: { settings },
+    declare: () => declared(),
+  });
+  await assert.rejects(start(configured.rabbitListener(received), { ROLES_QUEUE: "roles" }), refusal);
+});
+
+test("retry delays that a timer cannot wait for fail startup", async () => {
+  const { rabbitListener } = rabbitTopology({
+    connection: recordingConnection().connection,
+    exchanges: [],
+    queues: [{ queue: "roles" }],
+    routes: [],
+  });
+  const received = listener({ run: () => success() });
+  for (const delay of [-1, 1.5, Number.NaN, 2_147_483_648]) {
+    await assert.rejects(
+      start(rabbitListener({ queue: "roles", deadLetter: false, retryDelaysMs: [delay] }, received), {}),
+      /retry delays/,
+    );
+  }
+});
+
 test("a topology declared from config takes its names, arguments and optional queues from the environment", async () => {
   const { connection, declared } = recordingConnection();
   const { rabbitConnection } = rabbitTopology({
@@ -92,7 +132,7 @@ test("a topology declared from config takes its names, arguments and optional qu
       queueBindings: [{ exchange: settings.ROLES_QUEUE, queue: settings.ROLES_QUEUE, routingKey: "role.*" }],
     }),
   });
-  const application = defineApplication({ modules: [providePlugs([rabbitConnection])] });
+  const application = defineApplication({ modules: [providePlugs([rabbitConnection.consuming])] });
   const roles = [
     { durable: true, exchange: "roles" },
     { durable: true, queue: "roles", arguments: { "x-message-ttl": 5_000 } },
@@ -155,4 +195,60 @@ test("a topology declared from config refuses at startup what a literal one refu
     ),
     /Select a declared Rabbit publish route/,
   );
+});
+
+test("an exclusive queue is declared only where it is consumed, and each role opens only when it is used", async () => {
+  const consuming = recordingConnection();
+  const publishing = recordingConnection();
+  const topology = rabbitTopology({
+    connection: { consuming: consuming.connection.consuming, publishing: publishing.connection.publishing },
+    exchanges: [{ exchange: "events" }],
+    queues: [{ queue: "shared" }, { queue: "own", exclusive: true }],
+    routes: [{ exchange: "events", routingKey: "event" }],
+    queueBindings: [
+      { exchange: "events", queue: "shared", routingKey: "event" },
+      { exchange: "events", queue: "own", routingKey: "event" },
+    ],
+  });
+  const run = async (watched: (typeof topology.rabbitConnection)["consuming"]) => {
+    const app = await runApplication(defineApplication({ modules: [providePlugs([watched])] }), {
+      env: {},
+      stopOn: [],
+    });
+    await app.stop();
+  };
+  await run(topology.rabbitConnection.publishing);
+  assert.deepEqual([consuming.state.acquired, publishing.state.acquired], [0, 1]);
+  assert.deepEqual(publishing.declared, [
+    { durable: true, exchange: "events" },
+    { durable: true, queue: "shared" },
+    { exchange: "events", queue: "shared", routingKey: "event" },
+  ]);
+  await run(topology.rabbitConnection.consuming);
+  assert.deepEqual([consuming.state.acquired, publishing.state.acquired], [1, 1]);
+  assert.equal(consuming.declared.length, 5);
+});
+
+test("the health check follows the connections in use and opens none", async () => {
+  const consuming = recordingConnection();
+  const publishing = recordingConnection();
+  const { rabbitConnection, rabbitHealthCheck } = rabbitTopology({
+    connection: { consuming: consuming.connection.consuming, publishing: publishing.connection.publishing },
+    exchanges: [],
+    queues: [{ queue: "roles" }],
+    routes: [],
+  });
+  const app = await runApplication(
+    defineApplication({ modules: [health, providePlugs([rabbitConnection.publishing, rabbitHealthCheck()])] }),
+    { env: {}, stopOn: [] },
+  );
+  const { signal } = new AbortController();
+  const checked = async () => (await app.resolve(healthProbes).health({ signal })).checks.rabbitmq;
+  assert.deepEqual([consuming.state.acquired, publishing.state.acquired], [0, 1]);
+  assert.equal(await checked(), "up");
+  publishing.native.ready = false;
+  assert.equal(await checked(), "down");
+  publishing.native.ready = true;
+  assert.equal(await checked(), "up");
+  await app.stop();
 });

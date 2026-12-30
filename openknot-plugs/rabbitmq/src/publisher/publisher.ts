@@ -26,6 +26,8 @@ export interface RabbitPublisherOptions<Message> {
   readonly publisher?: Omit<PublisherProps, keyof RabbitTopology | "queues" | "confirm">;
   readonly configure?: (publisher: Publisher) => void;
   readonly mandatory?: boolean;
+  /** How long a publication waits for the broker to accept and confirm it. 20 seconds by default. */
+  readonly confirmTimeoutMs?: number;
   /** The initializer's signal: aborting stops waiting for the topology, for instance while the broker is down. */
   readonly signal: AbortSignal;
 }
@@ -72,6 +74,49 @@ export function rabbitmqPublisher<Message>(
     throw new TypeError("Publisher maxAttempts must be a positive safe integer");
   }
 
+  const confirmTimeoutMs = options.confirmTimeoutMs ?? 20_000;
+
+  if (!Number.isSafeInteger(confirmTimeoutMs) || confirmTimeoutMs < 1 || confirmTimeoutMs > 2_147_483_647) {
+    throw new TypeError("Publisher confirmTimeoutMs must be a positive signed 32-bit integer");
+  }
+
+  // The client keeps what is written to a blocked connection and sends it once unblocked, even after its publication
+  // was given up; so nothing is written until then.
+  let blocked: PromiseWithResolvers<void> | undefined;
+  const onBlocked = () => {
+    blocked ??= Promise.withResolvers<void>();
+  };
+  const onUnblocked = () => {
+    blocked?.resolve();
+    blocked = undefined;
+  };
+
+  /** Runs send once the broker accepts publications; both share one limit, and only past the first is the outcome open. */
+  async function confirmed(send: () => Promise<void>): Promise<void> {
+    const overdue = Promise.withResolvers<never>();
+    let sent = false;
+    const timer = setTimeout(
+      () =>
+        overdue.reject(
+          new Error(
+            sent
+              ? `RabbitMQ did not confirm the publication within ${confirmTimeoutMs} ms; it may still be delivered`
+              : `RabbitMQ blocked publications for ${confirmTimeoutMs} ms; the message was not sent`,
+          ),
+        ),
+      confirmTimeoutMs,
+    );
+    try {
+      while (blocked !== undefined) {
+        await Promise.race([blocked.promise, overdue.promise]);
+      }
+      sent = true;
+      await Promise.race([send(), overdue.promise]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function open(): Promise<ResourceHandle<RabbitPublisher<Message>>> {
     signal.throwIfAborted();
 
@@ -87,9 +132,18 @@ export function rabbitmqPublisher<Message>(
         returned.set(message.messageId, message);
       }
     });
+    connection.on("connection.blocked", onBlocked);
+    connection.on("connection.unblocked", onUnblocked);
+    connection.on("connection", onUnblocked);
+    const unwatch = () => {
+      connection.off("connection.blocked", onBlocked);
+      connection.off("connection.unblocked", onUnblocked);
+      connection.off("connection", onUnblocked);
+    };
     try {
       options.configure?.(publisher);
     } catch (error) {
+      unwatch();
       await publisher.close();
       throw error;
     }
@@ -132,16 +186,19 @@ export function rabbitmqPublisher<Message>(
           const propagation = capturePropagation(tracing) ?? execution.propagation;
           // The confirm settles the send: the broker took the message, and its topology decides where it goes.
           try {
-            await publisher.send(
-              {
-                ...supplied,
-                messageId,
-                headers: { ...headers, ...propagation },
-                exchange,
-                routingKey: key,
-                ...(options.mandatory === undefined ? {} : { mandatory: options.mandatory }),
-              },
-              encode(message),
+            const body = encode(message);
+            await confirmed(() =>
+              publisher.send(
+                {
+                  ...supplied,
+                  messageId,
+                  headers: { ...headers, ...propagation },
+                  exchange,
+                  routingKey: key,
+                  ...(options.mandatory === undefined ? {} : { mandatory: options.mandatory }),
+                },
+                body,
+              ),
             );
             if (options.mandatory === true) {
               // The SDK dispatches basic.return with setImmediate, after resolving the native confirm.
@@ -180,7 +237,11 @@ export function rabbitmqPublisher<Message>(
         return (release ??= (async () => {
           closing = true;
           await Promise.allSettled(active);
-          await publisher.close();
+          unwatch();
+          // On a connection that is lost or blocked nothing answers the close; releasing the connection ends it.
+          if (connection.ready) {
+            await publisher.close();
+          }
         })());
       },
     };

@@ -38,6 +38,19 @@ test("a connection reports one loss and one restoration per outage to every watc
   assert.deepEqual(seen.slice(4), ["second lost"]);
 });
 
+test("a connection the broker blocks is lost until it is unblocked", () => {
+  const connection = native();
+  const seen: string[] = [];
+  rabbitConnectionOf(connection as never).watch({
+    lost: () => seen.push("lost"),
+    restored: () => seen.push("restored"),
+  });
+  connection.emit("connection.blocked", "low on memory");
+  assert.deepEqual(seen, ["lost"]);
+  connection.emit("connection.unblocked");
+  assert.deepEqual(seen, ["lost", "restored"]);
+});
+
 test("native listeners attach with the first watcher and are removed with the last", () => {
   const connection = native();
   const watched = rabbitConnectionOf(connection as never);
@@ -75,7 +88,7 @@ test("by default a connection failure is written through the logger and reported
     routes: [{ exchange: "events", routingKey: "event" }],
   });
   await assert.rejects(
-    runApplication(defineApplication({ modules: [providePlugs([rabbitConnection, recorded, reporter])] }), {
+    runApplication(defineApplication({ modules: [providePlugs([rabbitConnection.publishing, recorded, reporter])] }), {
       env: { RABBITMQ_URL: `amqp://127.0.0.1:${port}`, LOG_LEVEL: "warn" },
       signal: controller.signal,
       stopOn: [],

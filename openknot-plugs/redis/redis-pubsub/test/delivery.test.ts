@@ -5,6 +5,9 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
 
+/** A release outside an application, which no shutdown limit bounds. */
+const unlimited = { signal: new AbortController().signal };
+
 type Listener = (message: string, channel: string) => unknown;
 
 function redis() {
@@ -63,7 +66,7 @@ test("local subscribers of a key share one channel subscription, which ends afte
     ...native.clients,
     channel: (key) => `roles:${key}`,
   });
-  t.after(() => managed.release());
+  t.after(() => managed.release(unlimited));
   const delivery = managed.value;
   const first = await delivery.subscribe("1");
   const second = await delivery.subscribe("1");
@@ -89,7 +92,7 @@ test("local subscribers of a key share one channel subscription, which ends afte
 test("a payload that does not decode is dropped", async (t) => {
   const native = redis();
   const managed = await redisTopic<string, string>({ ...native.clients, channel: (key) => key });
-  t.after(() => managed.release());
+  t.after(() => managed.release(unlimited));
   const messages = await managed.value.subscribe("logs");
   native.channels.get("logs")!("not json", "logs");
   await managed.value.publish("logs", "created");
@@ -99,7 +102,7 @@ test("a payload that does not decode is dropped", async (t) => {
 test("a lost subscriber connection ends every subscription and refuses new ones until it is restored", async (t) => {
   const native = redis();
   const managed = await redisTopic<string, string>({ ...native.clients, channel: (key) => key });
-  t.after(() => managed.release());
+  t.after(() => managed.release(unlimited));
   const delivery = managed.value;
   const messages = await delivery.subscribe("roles");
   const waiting = messages.next();
@@ -119,7 +122,7 @@ test("a lost subscriber connection ends every subscription and refuses new ones 
 test("a refused channel subscription rejects subscribe and a later subscription subscribes again", async (t) => {
   const native = redis();
   const managed = await redisTopic<string, string>({ ...native.clients, channel: (key) => key });
-  t.after(() => managed.release());
+  t.after(() => managed.release(unlimited));
   const refusal = new Error("NOPERM");
   native.fault.subscribe = refusal;
   await assert.rejects(managed.value.subscribe("roles"), (error) => error === refusal);
@@ -139,7 +142,7 @@ test("a broadcast delivers on its channel, and release ends it and reports a fai
   const refusal = new Error("connection closed");
   native.fault.unsubscribe = refusal;
   await assert.rejects(
-    async () => managed.release(),
+    async () => managed.release(unlimited),
     (error: unknown) => error instanceof AggregateError && error.errors[0] === refusal,
   );
   assert.deepEqual(await messages.next(), { done: true, value: undefined });

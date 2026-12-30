@@ -5,6 +5,9 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { Connection } from "rabbitmq-client";
 
+/** A release outside an application, which no shutdown limit bounds. */
+const unlimited = { signal: new AbortController().signal };
+
 const encode = (input: number) => Buffer.from(String(input));
 const signal = new AbortController().signal;
 const decode = ({ body }: { body: unknown }) => {
@@ -82,7 +85,7 @@ test(
       },
       signal,
     });
-    cleanup(() => managed.release());
+    cleanup(() => managed.release(unlimited));
     // The exchange exists before anything is published.
     await channel.exchangeDeclare({ exchange: routed, passive: true });
     // No binding accepts the routing key: the broker routes the message to the alternate exchange.
@@ -109,7 +112,7 @@ test(
       encode,
       signal,
     });
-    cleanup(() => missing.release());
+    cleanup(() => missing.release(unlimited));
     await assert.rejects(missing.value.publish(1), /NOT_FOUND/);
     await channel.exchangeDeclare({ exchange: `${queue}.absent`, type: "direct", durable: true });
     await channel.queueBind({ queue, exchange: `${queue}.absent`, routingKey: "any" });
@@ -124,7 +127,7 @@ test(
     });
     cleanup(() => connection.queueDelete({ queue: fullQueue }));
     const bounded = await rabbitmqPublisher({ connection, exchange: "", routingKey: fullQueue, encode, signal });
-    cleanup(() => bounded.release());
+    cleanup(() => bounded.release(unlimited));
     await bounded.value.publish(1);
     await assert.rejects(
       bounded.value.publish(2),

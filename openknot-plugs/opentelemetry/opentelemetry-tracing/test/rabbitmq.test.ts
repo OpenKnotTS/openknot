@@ -20,6 +20,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+/** A release outside an application, which no shutdown limit bounds. */
+const unlimited = { signal: new AbortController().signal };
+
 // These publishers declare no topology, so nothing calls the connection's declarations.
 const undeclared = async (): Promise<never> => {
   throw new Error("No topology is declared");
@@ -29,6 +32,9 @@ const declarations = {
   exchangeDeclare: undeclared,
   queueBind: undeclared,
   exchangeBind: undeclared,
+  ready: true,
+  on: () => undefined,
+  off: () => undefined,
 };
 const signal = new AbortController().signal;
 
@@ -107,7 +113,8 @@ test("container tracing automatically instruments AMQP across separate SDKs and 
       connection: consumerConnection,
       consumer: { queue: "logs", qos: { prefetchCount: 1 } },
       decode: (message) => Number(String(message.body)),
-      failurePolicy: () => "reject",
+      watch: { watch: () => () => undefined },
+      retryDelaysMs: [],
       onError: (error) => {
         throw error;
       },
@@ -167,10 +174,10 @@ test("container tracing automatically instruments AMQP across separate SDKs and 
     assert.equal(child.context.traceId, remoteTraceId);
     assert.equal(child.parent?.spanId, send.spanContext().spanId);
   } finally {
-    await input.release();
+    await input.release(unlimited);
     await receiving.stop();
     await app.stop();
-    await managed.release();
+    await managed.release(unlimited);
     await producer.release();
     await consumer.release();
   }
@@ -231,7 +238,7 @@ test("one native publisher serves traced and untraced containers without sharing
     assert.equal(sent.size, 3);
   } finally {
     await Promise.all([one.stop(), two.stop(), plain.stop()]);
-    await managed.release();
+    await managed.release(unlimited);
     await Promise.all([first.release(), second.release()]);
   }
 });
@@ -271,7 +278,8 @@ test("native listener bindings select the container propagator's baggage fields 
           connection,
           consumer: { queue: "roles", qos: { prefetchCount: 1 } },
           decode: () => 1,
-          failurePolicy: () => "reject",
+          watch: { watch: () => () => undefined },
+          retryDelaysMs: [],
           onError: (error) => {
             throw error;
           },

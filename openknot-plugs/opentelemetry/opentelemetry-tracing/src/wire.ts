@@ -78,10 +78,10 @@ export function provideOpenTelemetry<const R extends Requirements = NoRequiremen
         const active = new Set<Promise<unknown>>();
         return {
           value: { options: handle.value, active },
-          async release() {
+          async release(options) {
             // An input span also covers its scope's cleanup, so it may finish after Wire drains that scope.
             await Promise.allSettled(active);
-            await handle.release();
+            await handle.release(options);
           },
         };
       },

@@ -1,6 +1,6 @@
+import { rabbitConnectionOf } from "../src/index.ts";
 import type { RabbitConsumerConnection } from "../src/index.ts";
 import { rabbitmqListener } from "../src/listener/listener.ts";
-import type { RabbitFailureKind } from "../src/listener/listener.ts";
 import { rabbitmqPublisher } from "../src/publisher/publisher.ts";
 import { success } from "@openknot-ts/behavior";
 import { command, expose, listener, PostCommitError, publisher } from "@openknot-ts/flow";
@@ -13,6 +13,9 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { Connection } from "rabbitmq-client";
 import type { Consumer } from "rabbitmq-client";
+
+/** A release outside an application, which no shutdown limit bounds. */
+const unlimited = { signal: new AbortController().signal };
 
 const encode = (input: number) => Buffer.from(String(input));
 const signal = new AbortController().signal;
@@ -142,9 +145,8 @@ test(
               qos: { prefetchCount: 4 },
             },
             decode,
-            failurePolicy: (failed) => {
-              throw failed.error;
-            },
+            watch: rabbitConnectionOf(connection),
+            retryDelaysMs: [],
             onError: (error) => {
               throw error;
             },
@@ -177,7 +179,7 @@ test(
 );
 
 test(
-  "real broker: malformed and failed outcomes use native dead lettering; post-commit can be acknowledged explicitly",
+  "real broker: malformed deliveries and exhausted retries are dead-lettered; committed work is acknowledged once",
   {
     timeout: 15_000,
   },
@@ -211,7 +213,8 @@ test(
       dead.reject(error);
     });
     cleanup(() => quarantine.close());
-    const failures: RabbitFailureKind[] = [];
+    const undecodable: unknown[] = [];
+    const attempts: number[] = [];
     let native: Consumer | undefined;
     const source = new AbortController();
     const handle = await rabbitmqListener(
@@ -226,30 +229,34 @@ test(
           qos: { prefetchCount: 1 },
         },
         decode,
-        failurePolicy: ({ kind }) => {
-          failures.push(kind);
-          return kind === "post-commit" ? "ack" : "reject";
-        },
-        onError: (error) => {
-          dead.reject(error);
+        watch: rabbitConnectionOf(connection),
+        retryDelaysMs: [1, 1],
+        onError: (error, delivery) => {
+          if (delivery === undefined) {
+            dead.reject(error);
+          } else {
+            undecodable.push(String(delivery.body));
+          }
         },
       },
       {
         signal: source.signal,
         invoke: async ({ input }) => {
+          attempts.push(input);
           throw input === 2 ? PostCommitError("publications", "confirm failed") : new Error("rejected");
         },
       },
     );
-    cleanup(() => handle.release());
+    cleanup(() => handle.release(unlimited));
     const sender = await rabbitmqPublisher({ connection, exchange: "", routingKey: work, encode, signal });
-    cleanup(() => sender.release());
+    cleanup(() => sender.release(unlimited));
     await sender.value.publish(NaN);
     await sender.value.publish(1);
     await sender.value.publish(2);
     await dead.promise;
-    await handle.release();
-    assert.deepEqual(failures, ["decode", "handler", "post-commit"]);
+    await handle.release(unlimited);
+    assert.deepEqual(undecodable, ["NaN"]);
+    assert.deepEqual(attempts, [1, 1, 1, 2]);
     assert.equal(native?.stats.dropped, 2);
     assert.equal(native?.stats.acknowledged, 1);
     assert.equal(received.length, 2);
@@ -273,7 +280,8 @@ test(
         connection: { createConsumer: (options, handler) => (native = connection.createConsumer(options, handler)) },
         consumer: { queue, queueOptions: { durable: true }, qos: { prefetchCount: 1 } },
         decode,
-        failurePolicy: () => "reject",
+        watch: rabbitConnectionOf(connection),
+        retryDelaysMs: [],
         onError: (error) => {
           throw error;
         },
@@ -291,10 +299,10 @@ test(
     );
     cleanup(async () => {
       release.resolve();
-      await handle.release();
+      await handle.release(unlimited);
     });
     const sending = await rabbitmqPublisher({ connection, exchange: "", routingKey: queue, encode, signal });
-    cleanup(() => sending.release());
+    cleanup(() => sending.release(unlimited));
     await sending.value.publish(1);
     await admitted.promise;
     await sending.value.publish(2);
@@ -303,7 +311,7 @@ test(
     assert.equal(native?.stats.acknowledged, 0);
     controller.abort();
     let released = false;
-    const stop = Promise.resolve(handle.release()).then(() => {
+    const stop = Promise.resolve(handle.release(unlimited)).then(() => {
       released = true;
     });
     await channel.queueDeclare({ queue, passive: true });
@@ -331,7 +339,8 @@ test(
           connection: { createConsumer: (options, handler) => (native = connection.createConsumer(options, handler)) },
           consumer: { queue, queueOptions: { durable: false }, qos: { prefetchCount: 1 } },
           decode,
-          failurePolicy: () => "reject",
+          watch: rabbitConnectionOf(connection),
+          retryDelaysMs: [],
           onError: (error) => {
             throw error;
           },
@@ -366,7 +375,8 @@ test(
         connection: connectionView,
         consumer: { queue, queueOptions: { durable: true }, qos: { prefetchCount: 1 } },
         decode,
-        failurePolicy: () => "reject",
+        watch: rabbitConnectionOf(connection),
+        retryDelaysMs: [],
         onError: () => {
           /* Expected native broker cancellation. */
         },
@@ -379,7 +389,7 @@ test(
         },
       },
     );
-    cleanup(() => handle.release());
+    cleanup(() => handle.release(unlimited));
     assert.ok(native);
     // once(..., 'ready') normally rejects on 'error'; the cancellation error here is expected.
     const ready = new Promise<void>((resolve) => native!.once("ready", resolve));
@@ -388,10 +398,10 @@ test(
     await cancelled;
     await ready;
     const sending = await rabbitmqPublisher({ connection, exchange: "", routingKey: queue, encode, signal });
-    cleanup(() => sending.release());
+    cleanup(() => sending.release(unlimited));
     await sending.value.publish(1);
     await observed.promise;
-    await handle.release();
+    await handle.release(unlimited);
     assert.equal(native.stats.acknowledged, 1);
   },
 );
@@ -407,7 +417,7 @@ test(
     await channel.queueDeclare({ queue: quorum, durable: true, arguments: { "x-queue-type": "quorum" } });
     cleanup(() => connection.queueDelete({ queue: quorum }));
     const sending = await rabbitmqPublisher({ connection, exchange: "", routingKey: quorum, encode, signal });
-    cleanup(() => sending.release());
+    cleanup(() => sending.release(unlimited));
     await sending.value.publish(1);
     const first = await channel.basicGet({ queue: quorum, noAck: false });
     assert.ok(first);
@@ -423,7 +433,8 @@ test(
           qos: { prefetchCount: 1 },
         },
         decode,
-        failurePolicy: () => "reject",
+        watch: rabbitConnectionOf(connection),
+        retryDelaysMs: [],
         onError: (error) => {
           observed.reject(error);
         },
@@ -436,7 +447,7 @@ test(
         },
       },
     );
-    cleanup(() => handle.release());
+    cleanup(() => handle.release(unlimited));
     assert.equal(await observed.promise, 2);
   },
 );

@@ -5,6 +5,9 @@ import type { Tracing } from "@openknot-ts/tracing";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+/** A release outside an application, which no shutdown limit bounds. */
+const unlimited = { signal: new AbortController().signal };
+
 const encode = (message: { id: number }) => Buffer.from(JSON.stringify(message));
 const signal = new AbortController().signal;
 
@@ -45,7 +48,7 @@ test("fresh injection clears stale propagation fields without mutating native he
     assert.equal(headers.traceparent, "stale");
     assert.equal(headers.TraceState, "stale=state");
   } finally {
-    await managed.release();
+    await managed.release(unlimited);
   }
 });
 
@@ -93,7 +96,7 @@ test("publication awaits the native confirmation and preserves payload, routing,
   assert.equal(connection.options?.maxAttempts, 1);
   sent.confirm.resolve();
   await published;
-  await managed.release();
+  await managed.release(unlimited);
   assert.equal(connection.publisher.closed, 1);
 });
 
@@ -110,7 +113,7 @@ test("the topology is declared in its native order before the publisher exists; 
   assert.deepEqual(connection.declared, ["queue audit", "exchange roles", "bind roles → audit", "bind roles → mirror"]);
   // The native publisher declares the same topology again on every channel it opens.
   assert.deepEqual(connection.options, { ...topology, confirm: true, maxAttempts: 1 });
-  await managed.release();
+  await managed.release(unlimited);
 
   const refusing = fakePublisherConnection();
   refusing.declaration = Promise.reject(new Error("PRECONDITION_FAILED"));
@@ -139,12 +142,12 @@ test("confirm and codec failures propagate, pre-send cancellation sends nothing,
   connection.publisher.sent[0]!.confirm.reject(new Error("nack"));
   await rejected;
   const active = managed.value.publish({ id: 2 });
-  const stopped = managed.release();
+  const stopped = managed.release(unlimited);
   await Promise.resolve();
   assert.equal(connection.publisher.closed, 0);
   await assert.rejects(managed.value.publish({ id: 3 }), /closing/);
   connection.publisher.sent[1]!.confirm.resolve();
-  await Promise.all([active, stopped, managed.release()]);
+  await Promise.all([active, stopped, managed.release(unlimited)]);
   assert.equal(connection.publisher.closed, 1);
 
   const invalid = await rabbitmqPublisher({
@@ -157,7 +160,7 @@ test("confirm and codec failures propagate, pre-send cancellation sends nothing,
     signal,
   });
   await assert.rejects(invalid.value.publish(undefined), /codec/);
-  await invalid.release();
+  await invalid.release(unlimited);
 });
 
 test("in-flight publication still waits for a definitive confirm after cancellation", async () => {
@@ -173,5 +176,60 @@ test("in-flight publication still waits for a definitive confirm after cancellat
   assert.equal(complete, false);
   connection.publisher.sent[0]!.confirm.resolve();
   await published;
-  await managed.release();
+  await managed.release(unlimited);
+});
+
+test("nothing is written to a blocked connection until the broker unblocks it, and a wait past the limit sends nothing", async () => {
+  const connection = fakePublisherConnection();
+  const managed = await rabbitmqPublisher({
+    connection,
+    exchange: "",
+    routingKey: "q",
+    encode,
+    confirmTimeoutMs: 30,
+    signal,
+  });
+  connection.emit("connection.blocked");
+  await assert.rejects(managed.value.publish({ id: 1 }), /blocked publications for 30 ms; the message was not sent/);
+  assert.equal(connection.publisher.sent.length, 0);
+
+  const waiting = managed.value.publish({ id: 2 });
+  connection.emit("connection.unblocked");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    connection.publisher.sent.map(({ body }) => String(body)),
+    ['{"id":2}'],
+  );
+  connection.publisher.sent[0]!.confirm.resolve();
+  await waiting;
+
+  // A new connection is not blocked, whatever the one before it was.
+  connection.emit("connection.blocked");
+  const reconnected = managed.value.publish({ id: 3 });
+  connection.emit("connection");
+  await new Promise((resolve) => setImmediate(resolve));
+  connection.publisher.sent[1]!.confirm.resolve();
+  await reconnected;
+  await managed.release(unlimited);
+});
+
+test("a confirm that never comes rejects the publication at the limit, and an invalid limit fails initialization", async () => {
+  const connection = fakePublisherConnection();
+  const options = { connection, exchange: "", routingKey: "q", encode, signal };
+  const managed = await rabbitmqPublisher({ ...options, confirmTimeoutMs: 20 });
+  await assert.rejects(managed.value.publish({ id: 1 }), /did not confirm the publication within 20 ms/);
+  assert.equal(connection.publisher.sent.length, 1);
+  await managed.release(unlimited);
+  assert.equal(connection.publisher.closed, 1);
+  for (const confirmTimeoutMs of [0, 1.5, Number.NaN, 2 ** 31]) {
+    assert.throws(() => rabbitmqPublisher({ ...options, confirmTimeoutMs }), /confirmTimeoutMs/);
+  }
+});
+
+test("release leaves the native channel to its connection when nothing can answer its close", async () => {
+  const connection = fakePublisherConnection();
+  const managed = await rabbitmqPublisher({ connection, exchange: "", routingKey: "q", encode, signal });
+  connection.ready = false;
+  await managed.release(unlimited);
+  assert.equal(connection.publisher.closed, 0);
 });

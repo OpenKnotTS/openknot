@@ -11,8 +11,10 @@ import { logging } from "@openknot-ts/logging/wire";
 import { defineApplication, providePlugs, runApplication, unit } from "@openknot-ts/wire";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { test } from "node:test";
 import { Connection } from "rabbitmq-client";
+import type { Consumer } from "rabbitmq-client";
 
 /** An application whose exposure publishes its input to the queue that a listener's command running `run` consumes. */
 async function publishingApplication(
@@ -40,7 +42,7 @@ async function publishingApplication(
     defineApplication({
       modules: [
         provideFlow([received, send, events]),
-        providePlugs([rabbitListener(received), rabbitPublisher(events)]),
+        providePlugs([rabbitListener({ queue, deadLetter: false }, received), rabbitPublisher(events)]),
       ],
     }),
     { env, stopOn: [] },
@@ -49,7 +51,7 @@ async function publishingApplication(
 }
 
 test(
-  "managed setup shares its connection and drains an admitted command before closing it",
+  "managed setup consumes and publishes over separate connections and drains an admitted command before closing it",
   { timeout: 15_000 },
   async (t) => {
     const { connection, queue, cleanup, env } = await observer(t);
@@ -67,8 +69,11 @@ test(
       finish.resolve();
       await app.stop();
     });
-    const native = await app.withScope((scope) => scope.resolve(rabbit));
-    assert.notEqual(native, connection);
+    const [native, sending] = await app.withScope((scope) => [
+      scope.resolve(rabbit.consuming),
+      scope.resolve(rabbit.publishing),
+    ]);
+    assert.equal(new Set([native, sending, connection]).size, 3);
     await app.withScope((scope) => scope.resolve(send)({ input: 42 }));
     assert.equal(await entered.promise, 42);
     let stopped = false;
@@ -77,11 +82,11 @@ test(
     });
     await Promise.resolve();
     assert.equal(stopped, false);
-    assert.equal(native.ready, true);
+    assert.deepEqual([native.ready, sending.ready], [true, true]);
     finish.resolve();
     await stopping;
     assert.deepEqual(completed, [42]);
-    assert.equal(native.ready, false);
+    assert.deepEqual([native.ready, sending.ready], [false, false]);
   },
 );
 
@@ -137,7 +142,10 @@ test(
     const { rabbitListener } = rabbitTopology({ exchanges: [], queues: [{ queue }], routes: [] });
     const app = await runApplication(
       defineApplication({
-        modules: [provideFlow([received]), providePlugs([rabbitListener({ queue, schema }, received)])],
+        modules: [
+          provideFlow([received]),
+          providePlugs([rabbitListener({ queue, schema, deadLetter: false }, received)]),
+        ],
       }),
       { env },
     );
@@ -194,45 +202,41 @@ test("separate applications keep managed connection and defaults isolated", { ti
   const received = listener({ run: () => success() });
   const { rabbitListener } = rabbitTopology({ exchanges: [], queues: [{ queue }], routes: [] });
   const definition = defineApplication({
-    modules: [provideFlow([received]), providePlugs([rabbitListener(received)])],
+    modules: [provideFlow([received]), providePlugs([rabbitListener({ queue, deadLetter: false }, received)])],
   });
   const first = await runApplication(definition, { env });
   cleanup(() => connection.queueDelete({ queue }));
   cleanup(() => first.stop());
   const second = await runApplication(definition, { env });
   cleanup(() => second.stop());
-  const a = await first.withScope((scope) => scope.resolve(rabbit));
-  const b = await second.withScope((scope) => scope.resolve(rabbit));
+  const a = await first.withScope((scope) => scope.resolve(rabbit.consuming));
+  const b = await second.withScope((scope) => scope.resolve(rabbit.consuming));
   assert.notEqual(a, b);
   await first.stop();
   assert.equal(a.ready, false);
   assert.equal(b.ready, true);
 });
 
-test(
-  "a refused managed consumer declaration rolls back and closes its shared connection",
-  { timeout: 15_000 },
-  async (t) => {
-    const { connection, queue, cleanup, env } = await observer(t);
-    await connection.queueDeclare({ queue, durable: true, autoDelete: true });
-    cleanup(() => connection.queueDelete({ queue }));
-    const acquire = Connection.prototype.acquire;
-    let acquired: { ready(): boolean; destroy(): void } | undefined;
-    t.mock.method(Connection.prototype, "acquire", function (this: Connection, ...args: Parameters<typeof acquire>) {
-      acquired = { ready: () => this.ready, destroy: () => this.unsafeDestroy() };
-      return acquire.apply(this, args);
-    });
-    cleanup(() => acquired?.destroy());
-    const received = listener({ run: () => success() });
-    const { rabbitListener } = rabbitTopology({ exchanges: [], queues: [{ queue }], routes: [] });
-    const application = defineApplication({
-      modules: [provideFlow([received]), providePlugs([rabbitListener({ queue }, received)])],
-    });
-    await assert.rejects(runApplication(application, { env }), /PRECONDITION_FAILED/);
-    assert.ok(acquired);
-    assert.equal(acquired.ready(), false);
-  },
-);
+test("a refused managed consumer declaration rolls back and closes its connection", { timeout: 15_000 }, async (t) => {
+  const { connection, queue, cleanup, env } = await observer(t);
+  await connection.queueDeclare({ queue, durable: true, autoDelete: true });
+  cleanup(() => connection.queueDelete({ queue }));
+  const acquire = Connection.prototype.acquire;
+  let acquired: { ready(): boolean; destroy(): void } | undefined;
+  t.mock.method(Connection.prototype, "acquire", function (this: Connection, ...args: Parameters<typeof acquire>) {
+    acquired = { ready: () => this.ready, destroy: () => this.unsafeDestroy() };
+    return acquire.apply(this, args);
+  });
+  cleanup(() => acquired?.destroy());
+  const received = listener({ run: () => success() });
+  const { rabbitListener } = rabbitTopology({ exchanges: [], queues: [{ queue }], routes: [] });
+  const application = defineApplication({
+    modules: [provideFlow([received]), providePlugs([rabbitListener({ queue, deadLetter: false }, received)])],
+  });
+  await assert.rejects(runApplication(application, { env }), /PRECONDITION_FAILED/);
+  assert.ok(acquired);
+  assert.equal(acquired.ready(), false);
+});
 
 test(
   "topology and bindings recover after real AMQP socket loss without duplicating the Flow binding",
@@ -240,6 +244,17 @@ test(
   async (t) => {
     const { queue, cleanup, env } = await observer(t);
     const proxy = await brokerProxy(t, env.RABBITMQ_URL);
+    const consumers: Consumer[] = [];
+    const createConsumer = Connection.prototype.createConsumer;
+    t.mock.method(
+      Connection.prototype,
+      "createConsumer",
+      function (this: Connection, ...args: Parameters<typeof createConsumer>) {
+        const consumer = createConsumer.apply(this, args);
+        consumers.push(consumer);
+        return consumer;
+      },
+    );
     const receivedValues: number[] = [];
     const first = Promise.withResolvers<void>();
     const second = Promise.withResolvers<void>();
@@ -276,7 +291,7 @@ test(
       defineApplication({
         modules: [
           provideFlow([received, send, events]),
-          providePlugs([rabbitListener(received), rabbitPublisher(events), recorded]),
+          providePlugs([rabbitListener({ queue, deadLetter: false }, received), rabbitPublisher(events), recorded]),
         ],
       }),
       { env: { ...env, RABBITMQ_URL: proxy.url } },
@@ -284,16 +299,65 @@ test(
     cleanup(() => app.stop());
     await app.withScope((scope) => scope.resolve(send)({ input: 1 }));
     await first.promise;
-    const native = await app.withScope((scope) => scope.resolve(rabbit));
-    const reconnected = new Promise<void>((resolve) => native.once("connection", resolve));
+    // The queue is exclusive to the consuming connection, so it exists again once the consumer is ready.
+    const reconnected = once(consumers[0]!, "ready");
     proxy.disconnect();
     await reconnected;
     await app.withScope((scope) => scope.resolve(send)({ input: 2 }));
     await second.promise;
     assert.deepEqual(receivedValues, [1, 2]);
     assert.deepEqual(
-      records.map(({ message }) => message).filter((message) => message.includes("RabbitMQ")),
-      ["Connected to RabbitMQ", "RabbitMQ connection restored"],
+      records
+        .map(({ message }) => message)
+        .filter((message) => message.includes("RabbitMQ"))
+        .sort(),
+      [
+        "Connected to RabbitMQ for consuming",
+        "Connected to RabbitMQ for publishing",
+        "RabbitMQ consuming connection restored",
+        "RabbitMQ publishing connection restored",
+      ],
     );
+  },
+);
+
+test(
+  "a delivery waiting for its retry does not hold back the recovery of a lost connection",
+  { timeout: 15_000 },
+  async (t) => {
+    const { connection, queue, cleanup, env } = await observer(t);
+    const proxy = await brokerProxy(t, env.RABBITMQ_URL);
+    const failed = Promise.withResolvers<void>();
+    const recovered = Promise.withResolvers<void>();
+    let runs = 0;
+    const received = listener<number>()({
+      run() {
+        if (++runs === 1) {
+          setImmediate(failed.resolve);
+          throw new Error("The first run fails");
+        }
+        recovered.resolve();
+        return success();
+      },
+    });
+    const { rabbitListener } = rabbitTopology({ exchanges: [], queues: [{ queue }], routes: [] });
+    const app = await runApplication(
+      defineApplication({
+        modules: [
+          provideFlow([received]),
+          providePlugs([rabbitListener({ queue, retryDelaysMs: [60_000], deadLetter: false }, received)]),
+        ],
+      }),
+      { env: { ...env, RABBITMQ_URL: proxy.url }, stopOn: [] },
+    );
+    cleanup(() => connection.queueDelete({ queue }));
+    cleanup(() => app.stop());
+    const sender = connection.createPublisher({ confirm: true });
+    cleanup(() => sender.close());
+    await sender.send({ routingKey: queue }, 1);
+    await failed.promise;
+    proxy.disconnect();
+    await recovered.promise;
+    assert.equal(runs, 2);
   },
 );

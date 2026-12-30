@@ -385,6 +385,19 @@ export async function composeApplication(
     definitions,
   };
 
+  /** A definition by its own name, or by the first one a definition that needs it gives it. */
+  function usedNameOf(key: object): string {
+    if (!exportNames.has(key)) {
+      for (const needed of edges.values()) {
+        const named = needed.find((edge) => edge.identity === key && !edge.unnamed);
+        if (named !== undefined) {
+          return `${kindOf(key)} '${named.name}'`;
+        }
+      }
+    }
+    return labelOf(key);
+  }
+
   const { paths, unbound, configs } = validateGraph(graph, {
     starts: [...listedRoots, ...resourceOrder, ...startupTasks, ...shutdownTasks],
     provided: listedRoots.flatMap((reference) => adapt(reference)?.provides?.map((entry) => entry.reference) ?? []),
@@ -396,6 +409,8 @@ export async function composeApplication(
   return {
     ...graph,
     ...planAcquisitions(graph, { paths, resourceOrder, serviceRoots }),
+    labelOf,
+    usedNameOf,
     declaringDefinition,
     wrappers,
     optionalIdentity,

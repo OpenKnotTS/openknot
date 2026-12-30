@@ -68,9 +68,8 @@ test("Wire activates the source automatically and drains staged confirms before 
           connection: consumer,
           consumer: { queue: "q", qos: { prefetchCount: 1 } },
           decode: () => 1,
-          failurePolicy: (failure) => {
-            throw failure.error;
-          },
+          watch: { watch: () => () => undefined },
+          retryDelaysMs: [],
           onError: (error) => {
             throw error;
           },

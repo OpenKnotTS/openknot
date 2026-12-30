@@ -38,7 +38,7 @@ test(
         });
       },
     });
-    const definition = defineApplication({ modules: [providePlugs([client])] });
+    const definition = defineApplication({ modules: [providePlugs([client.consuming])] });
     try {
       await assert.rejects(
         runApplication(definition, { env: { BUS_URL: "invalid", BUS_NAME: "custom" }, stopOn: [] }),

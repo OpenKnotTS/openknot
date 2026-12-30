@@ -25,7 +25,7 @@ import { failure } from "@openknot-ts/behavior";
 import { protectAsync, requireOutcome } from "@openknot-ts/behavior/internal/safety";
 import type { ErrorReporter } from "@openknot-ts/error-reporting";
 import type { Tracing } from "@openknot-ts/tracing";
-import type { PlugDefinition, PlugHandle } from "@openknot-ts/wire";
+import type { PlugDefinition, PlugHandle, ResourceHandle } from "@openknot-ts/wire";
 
 export interface RuntimeScope {
   readonly execution: ExecutionEnvironment;
@@ -266,7 +266,7 @@ export async function bindInputSource(
   dependencies: object,
   endpoint: RuntimeEndpoint,
   startup: AbortSignal,
-): Promise<{ readonly value: undefined; release(): Promise<void> }> {
+): Promise<ResourceHandle<undefined>> {
   const source = new AbortController();
   const signal = source.signal;
   const cancel = (): void => source.abort(startup.reason);
@@ -303,9 +303,9 @@ export async function bindInputSource(
 
     return {
       value: undefined,
-      async release() {
+      async release(options) {
         source.abort();
-        await handle.release();
+        await handle.release(options);
       },
     };
   } catch (error) {

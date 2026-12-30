@@ -1,19 +1,24 @@
 import { rabbitmqListener } from "../src/listener/listener.ts";
-import type { RabbitFailureKind, RabbitListenerOptions } from "../src/listener/listener.ts";
+import type { RabbitListenerOptions } from "../src/listener/listener.ts";
 import { fakeConsumerConnection } from "./consumer-fakes.ts";
-import type { FakeConsumerConnection } from "./consumer-fakes.ts";
-import { InputCancelledError, InputUnavailableError, PostCommitError } from "@openknot-ts/flow";
+import type { FakeConsumer, FakeConsumerConnection } from "./consumer-fakes.ts";
+import { InputUnavailableError, PostCommitError } from "@openknot-ts/flow";
 import type { ListenerRequest } from "@openknot-ts/flow";
+import type { ConnectionWatch } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ConsumerProps } from "rabbitmq-client";
+
+/** A release outside an application, which no shutdown limit bounds. */
+const unlimited = { signal: new AbortController().signal };
 
 function options(connection: FakeConsumerConnection): RabbitListenerOptions<number> {
   return {
     connection,
     consumer: { queue: "roles", qos: { prefetchCount: 4 }, concurrency: 2 },
     decode: ({ body }) => Number((body as Buffer).toString()),
-    failurePolicy: () => "reject",
+    watch: { watch: () => () => undefined },
+    retryDelaysMs: [],
     onError: (error) => {
       throw error;
     },
@@ -71,7 +76,7 @@ test("listener forwards decoded input, metadata and real attempts; acknowledgmen
   assert.equal(connection.options?.requeue, false);
   finished.resolve();
   assert.equal(await work, 0);
-  await handle.release();
+  await handle.release(unlimited);
 });
 
 test("redelivery and x-death do not invent attempt counters; invalid metadata is omitted", async () => {
@@ -98,91 +103,150 @@ test("redelivery and x-death do not invent attempt counters; invalid metadata is
   assert.ok(requests.every((r) => r.actor === undefined));
   await connection.consumer!.deliver({ headers: { "x-acquired-count": 4, "x-delivery-count": 1 } });
   assert.equal(requests.at(-1)?.trigger?.attempt, 5);
-  await handle.release();
+  await handle.release(unlimited);
 });
 
-test("decode, handler, cancellation and post-commit errors reach the explicit failure policy", async () => {
+/** Runs one delivery, whose executions fail with `failures` in turn and then succeed. */
+async function delivered(retryDelaysMs: readonly number[], failures: unknown[]) {
   const connection = fakeConsumerConnection();
-  const kinds: RabbitFailureKind[] = [];
-  const expected = [new Error("business"), InputCancelledError("cancelled"), PostCommitError("publications", "nack")];
+  const requests: ListenerRequest<number>[] = [];
   const handle = await rabbitmqListener(
+    { ...options(connection), retryDelaysMs },
     {
-      ...options(connection),
-      decode: ({ body }) => {
-        if (body === "bad") {
-          throw new Error("decode");
+      ...context(),
+      invoke: async (request) => {
+        requests.push(request);
+        if (failures.length > 0) {
+          throw failures.shift();
         }
-        return 1;
-      },
-      failurePolicy: ({ kind }) => {
-        kinds.push(kind);
-        return kind === "post-commit" ? "ack" : "reject";
-      },
-    },
-    {
-      ...context(),
-      invoke: async () => {
-        throw expected.shift()!;
       },
     },
   );
-  assert.equal(await connection.consumer!.deliver({ body: "bad" }), 2);
-  for (const status of [2, 2, 0]) {
-    assert.equal(await connection.consumer!.deliver(), status);
-  }
-  assert.deepEqual(kinds, ["decode", "handler", "cancelled", "post-commit"]);
-  await handle.release();
+  const status = await connection.consumer!.deliver({ messageId: "message" });
+  await handle.release(unlimited);
+  return { status, requests };
+}
+
+test("a failed execution is retried with the same delivery and acknowledged once it succeeds", async () => {
+  const { status, requests } = await delivered([1, 1, 1], [new Error("first"), new Error("second")]);
+  assert.equal(status, 0);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(
+    new Set(requests.map(({ input, trigger }) => `${input} ${trigger?.messageId}`)),
+    new Set(["1 message"]),
+  );
 });
 
-test("a delivery the input no longer admits returns to the queue without the failure policy", async () => {
+test("a delivery that fails after its last retry is rejected to the dead-letter exchange", async () => {
+  const failures = () => Array.from({ length: 5 }, () => new Error("permanent"));
+  const retried = await delivered([1, 1], failures());
+  assert.deepEqual([retried.status, retried.requests.length], [2, 3]);
+  const once = await delivered([], failures());
+  assert.deepEqual([once.status, once.requests.length], [2, 1]);
+});
+
+test("committed work is acknowledged and never repeated", async () => {
+  const { status, requests } = await delivered([1, 1], [PostCommitError("publications", "nack")]);
+  assert.deepEqual([status, requests.length], [0, 1]);
+});
+
+test("a delivery the input no longer admits returns to the queue without a retry", async () => {
+  const { status, requests } = await delivered([1, 1], [InputUnavailableError()]);
+  assert.deepEqual([status, requests.length], [1, 1]);
+});
+
+test("a delivery that cannot be decoded is reported with its message and rejected without a retry", async () => {
   const connection = fakeConsumerConnection();
-  let policies = 0;
+  const expected = new Error("decode");
+  const reported: unknown[] = [];
+  let invocations = 0;
   const handle = await rabbitmqListener(
     {
       ...options(connection),
-      failurePolicy: () => {
-        policies++;
-        return "reject";
-      },
-    },
-    {
-      ...context(),
-      invoke: async () => {
-        throw InputUnavailableError();
-      },
-    },
-  );
-  assert.equal(await connection.consumer!.deliver(), 1);
-  assert.equal(policies, 0);
-  await handle.release();
-});
-
-test("failed failure policies reject through the native DLX path and report the error", async () => {
-  const connection = fakeConsumerConnection(),
-    reported: unknown[] = [];
-  const expected = new Error("policy");
-  const handle = await rabbitmqListener(
-    {
-      ...options(connection),
-      failurePolicy: () => {
+      retryDelaysMs: [1, 1],
+      decode: () => {
         throw expected;
       },
-      onError: (error) => {
-        reported.push(error);
+      onError: (error, delivery) => {
+        reported.push([error, delivery?.messageId]);
       },
     },
     {
       ...context(),
       invoke: async () => {
-        throw new Error("handler");
+        invocations++;
       },
     },
   );
-  assert.equal(await connection.consumer!.deliver(), 2);
-  assert.deepEqual(reported, [expected]);
-  connection.consumer!.emit("error", expected);
-  assert.deepEqual(reported, [expected, expected]);
-  await handle.release();
+  assert.equal(await connection.consumer!.deliver({ messageId: "malformed" }), 2);
+  assert.deepEqual(reported, [[expected, "malformed"]]);
+  assert.equal(invocations, 0);
+  await handle.release(unlimited);
+});
+
+for (const { name, end } of [
+  { name: "stopping", end: (_: FakeConsumer, release: () => unknown) => void release() },
+  { name: "losing the channel", end: (consumer: FakeConsumer) => void consumer.emit("error", new Error("lost")) },
+  { name: "losing the connection", end: (_: FakeConsumer, __: () => unknown, lose: () => void) => lose() },
+]) {
+  test(`${name} returns a delivery to the queue instead of waiting for its retry`, { timeout: 5_000 }, async () => {
+    const connection = fakeConsumerConnection();
+    const running = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    let invocations = 0;
+    let lose = () => {};
+    let watching = 0;
+    const watch: ConnectionWatch = {
+      watch({ lost }) {
+        lose = lost;
+        watching++;
+        return () => watching--;
+      },
+    };
+    const handle = await rabbitmqListener(
+      { ...options(connection), watch, retryDelaysMs: [60_000], onError: () => undefined },
+      {
+        ...context(),
+        invoke: async () => {
+          if (++invocations === 2) {
+            entered.resolve();
+            await running.promise;
+          }
+          throw new Error("failed");
+        },
+      },
+    );
+    const consumer = connection.consumer!;
+    // One waits for its retry when the deliveries end, the other fails only afterwards.
+    const deliveries = [consumer.deliver(), consumer.deliver()];
+    await entered.promise;
+    end(consumer, () => handle.release(unlimited), lose);
+    running.resolve();
+    assert.deepEqual(await Promise.all(deliveries), [1, 1]);
+    assert.equal(invocations, 2);
+    await handle.release(unlimited);
+    assert.equal(watching, 0);
+  });
+}
+
+test("the consumer retries again after it recovered from a lost channel", async () => {
+  const connection = fakeConsumerConnection();
+  let invocations = 0;
+  const handle = await rabbitmqListener(
+    { ...options(connection), retryDelaysMs: [1], onError: () => undefined },
+    {
+      ...context(),
+      invoke: async () => {
+        if (++invocations === 1) {
+          throw new Error("transient");
+        }
+      },
+    },
+  );
+  connection.consumer!.emit("error", new Error("lost"));
+  assert.equal(await connection.consumer!.deliver(), 0);
+  assert.equal(invocations, 2);
+  await handle.release(unlimited);
 });
 
 test("a native error immediately after ready is reported even before startup's promise continuation", async () => {
@@ -205,7 +269,7 @@ test("a native error immediately after ready is reported even before startup's p
     context(),
   );
   assert.deepEqual(reported, [expected]);
-  await handle.release();
+  await handle.release(unlimited);
 });
 
 test("source cancellation stops intake, drains admitted invocations and keeps their signals independent", async () => {
@@ -231,13 +295,13 @@ test("source cancellation stops intake, drains admitted invocations and keeps th
   assert.equal(connection.consumer!.stopping, true);
   assert.equal(request?.signal, undefined);
   let stopped = false;
-  const stopping = Promise.resolve(handle.release()).then(() => {
+  const stopping = Promise.resolve(handle.release(unlimited)).then(() => {
     stopped = true;
   });
   await Promise.resolve();
   assert.equal(stopped, false);
   finished.resolve();
-  await Promise.all([work, stopping, handle.release()]);
+  await Promise.all([work, stopping, handle.release(unlimited)]);
   assert.deepEqual(connection.consumer!.statuses, [0]);
   assert.equal(connection.consumer!.closed, 1);
 });
@@ -290,7 +354,7 @@ test("native consumer options pass through while the adapter owns acknowledgment
     assert.deepEqual(connection.options, { ...consumer, lazy: true, noAck: false, requeue: false });
     assert.equal(await connection.consumer!.deliver(), 0);
   } finally {
-    await handle.release();
+    await handle.release(unlimited);
   }
 });
 
@@ -302,6 +366,6 @@ test("omitted consumer tuning retains native defaults", async () => {
     assert.equal(connection.options?.concurrency, undefined);
     assert.equal(await connection.consumer!.deliver(), 0);
   } finally {
-    await handle.release();
+    await handle.release(unlimited);
   }
 });

@@ -1,12 +1,13 @@
 import { hasMarker } from "./internal/marker.ts";
 import type { NoRequirements, RequirementsOptions } from "./internal/requirements.ts";
 import { snapshotRequirements } from "./internal/requirements.ts";
-import type { Requirements } from "./providers.ts";
+import type { CancellationOptions, Requirements } from "./providers.ts";
 
 export const PlugMarker = Symbol.for("@openknot-ts/wire/plug");
 
 export interface PlugHandle {
-  release(): void | Promise<void>;
+  /** Releases what bind() acquired; once the signal aborts, the shutdown's limit has passed and it closes by force. */
+  release(options: CancellationOptions): void | Promise<void>;
 }
 
 export interface PlugDefinition {

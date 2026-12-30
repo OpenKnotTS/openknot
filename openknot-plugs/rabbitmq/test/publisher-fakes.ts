@@ -36,35 +36,38 @@ export interface FakePublisherConnection extends RabbitPublisherConnection {
   /** Every declaration settles with it: a rejection is a broker refusal, a pending one an unreachable broker. */
   declaration: Promise<void>;
   options: PublisherOptions | undefined;
+  ready: boolean;
+  emit(event: "connection" | "connection.blocked" | "connection.unblocked"): boolean;
 }
 export function fakePublisherConnection(): FakePublisherConnection {
-  const connection: FakePublisherConnection = {
+  const connection: FakePublisherConnection = Object.assign(new EventEmitter(), {
+    ready: true,
     publisher: fakePublisher(),
-    declared: [],
+    declared: [] as string[],
     declaration: Promise.resolve(),
-    options: undefined,
-    async queueDeclare(options = {}) {
+    options: undefined as PublisherOptions | undefined,
+    async queueDeclare(options: Parameters<RabbitPublisherConnection["queueDeclare"]>[0] = {}) {
       const queue = typeof options === "string" ? options : options.queue;
       connection.declared.push(`queue ${queue}`);
       await connection.declaration;
       return { queue: queue ?? "", messageCount: 0, consumerCount: 0 };
     },
-    async exchangeDeclare({ exchange }) {
+    async exchangeDeclare({ exchange }: Parameters<RabbitPublisherConnection["exchangeDeclare"]>[0]) {
       connection.declared.push(`exchange ${exchange}`);
       await connection.declaration;
     },
-    async queueBind({ exchange, queue }) {
+    async queueBind({ exchange, queue }: Parameters<RabbitPublisherConnection["queueBind"]>[0]) {
       connection.declared.push(`bind ${exchange} → ${queue}`);
       await connection.declaration;
     },
-    async exchangeBind({ source, destination }) {
+    async exchangeBind({ source, destination }: Parameters<RabbitPublisherConnection["exchangeBind"]>[0]) {
       connection.declared.push(`bind ${source} → ${destination}`);
       await connection.declaration;
     },
-    createPublisher(options) {
+    createPublisher(options: PublisherOptions) {
       connection.options = options;
       return connection.publisher;
     },
-  };
+  });
   return connection;
 }

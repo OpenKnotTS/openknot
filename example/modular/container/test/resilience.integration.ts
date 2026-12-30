@@ -29,7 +29,6 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { createServer } from "node:net";
-import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import pg from "pg";
@@ -105,7 +104,7 @@ test(
       // RabbitMQ: health turns down; a command that commits while the broker is down publishes once it is back.
       const brokerLost = Promise.withResolvers<void>();
       const unwatchBroker = app
-        .resolve(rabbitConnection)
+        .resolve(rabbitConnection.publishing)
         .watch({ lost: brokerLost.resolve, restored: () => undefined });
       await docker(["stop", containers.rabbitmq]);
       await until(brokerLost.promise, t.signal);
@@ -122,6 +121,27 @@ test(
       await awaitLogs(["o2"], t.signal);
       assert.equal((await probes.health({ signal: t.signal })).checks.rabbitmq, "up");
 
+      // RabbitMQ under a memory alarm: publications wait until the broker takes them again, and health turns down.
+      const blocked = Promise.withResolvers<void>();
+      const unwatchBlocked = app
+        .resolve(rabbitConnection.publishing)
+        .watch({ lost: blocked.resolve, restored: () => undefined });
+      const watermark = (fraction: string) =>
+        docker(["exec", containers.rabbitmq, "rabbitmqctl", "set_vm_memory_high_watermark", fraction]);
+      await watermark("0.000001");
+      try {
+        const waiting = api.createRole.mutate(role("o25", "Dispatcher"));
+        await until(blocked.promise, t.signal);
+        unwatchBlocked();
+        assert.equal((await probes.health({ signal: t.signal })).checks.rabbitmq, "down");
+        await watermark("0.6");
+        assert.deepEqual(await until(waiting, t.signal), { ...role("o25", "Dispatcher"), entity: "role" });
+      } finally {
+        await watermark("0.6");
+      }
+      await awaitLogs(["o25"], t.signal);
+      assert.equal((await probes.health({ signal: t.signal })).checks.rabbitmq, "up");
+
       // Postgres that does not answer: the health deadline and the driver's timeouts answer instead of hanging.
       await docker(["pause", containers.postgres]);
       paused = true;
@@ -134,7 +154,7 @@ test(
       assert.equal(await health(), 200);
       assert.deepEqual(
         (await api.getState.query()).roles.map((entry) => entry.id),
-        ["o1", "o2", "o4"],
+        ["o1", "o2", "o25", "o4"],
       );
     } finally {
       if (paused) {
@@ -152,18 +172,18 @@ test("deliveries a killed process left unfinished reach the next process", { ski
   const producer = spawn(
     process.execPath,
     [new URL("crash-producer.ts", import.meta.url).pathname, schema, String(ids.length)],
-    { env: { ...process.env, E2E_RUN: run }, stdio: ["pipe", "pipe", "inherit"] },
+    { env: { ...process.env, E2E_RUN: run }, stdio: ["ignore", "inherit", "inherit", "ipc"] },
   );
-  const lines = createInterface({ input: producer.stdout })[Symbol.asyncIterator]();
   const lock = new pg.Client({ connectionString: DATABASE_URL });
   try {
-    assert.equal((await until(lines.next(), t.signal)).value, "ready");
+    assert.deepEqual(await until(once(producer, "message"), t.signal), ["ready", undefined]);
     // Holding the log table keeps the producer's listener inside its deliveries, unacknowledged, until the kill.
     await lock.connect();
     await lock.query("BEGIN");
     await lock.query(`LOCK TABLE ${schema}.logs IN EXCLUSIVE MODE`);
-    producer.stdin.write("go\n");
-    assert.equal((await until(lines.next(), t.signal)).value, "produced");
+    const produced = once(producer, "message");
+    producer.send("go");
+    assert.deepEqual(await until(produced, t.signal), ["produced", undefined]);
   } finally {
     const exited = once(producer, "exit");
     producer.kill("SIGKILL");

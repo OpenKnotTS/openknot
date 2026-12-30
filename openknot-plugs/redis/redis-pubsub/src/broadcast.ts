@@ -22,6 +22,6 @@ export async function redisBroadcast<Message>(
       publish: (message: Message, execution?: DeliveryOptions) => managed.value.publish(undefined, message, execution),
       subscribe: (execution?: DeliveryOptions) => managed.value.subscribe(undefined, execution),
     }),
-    release: () => managed.release(),
+    release: (options) => managed.release(options),
   };
 }

@@ -14,7 +14,7 @@ const settings = config({ DATABASE_URL: z.string().url() });
 export const postgres = postgresClient({
   requirements: { settings },
   create: ({ settings }) =>
-    new pg.Pool({ connectionString: settings.DATABASE_URL, connectionTimeoutMillis: 5_000 }).on("error", report),
+    new pg.Pool({ connectionString: settings.DATABASE_URL, connectionTimeoutMillis: 5_000 }),
 });
 
 export const transaction = unit({
@@ -34,14 +34,15 @@ export const io = providePlugs([postgres, postgresHealthCheck({ postgres }), tra
 
 ## Lifecycle
 
-- `create` chooses the pool's settings. Attach an `error` listener there: an unhandled idle-client error ends the process.
-- Acquisition checks out one connection, so an unreachable server or bad credentials fail startup; a successful one logs `Connected to PostgreSQL`. The pool then opens connections on its own, so an outage shows in the health check.
+- `create` chooses the pool's settings.
+- Acquisition checks out one connection, so an unreachable server or bad credentials fail startup; a successful one logs `Connected to PostgreSQL`. The pool then opens connections on its own.
+- A lost connection, idle or in use, does not end the process. The first of an outage goes to [`unattendedFailures`](../../../openknot-capabilities/error-reporting/README.md#failures-no-caller-receives) as `openknot.postgres failed`; the next connection that the pool opens logs `PostgreSQL connection restored`. Work that was using the connection gets its own failure.
 - A failed or cancelled startup ends the pool. node-postgres cannot cancel a connection attempt, so set `connectionTimeoutMillis` to bound every attempt.
 - Release ends the pool once and completes only when every connection has closed its socket.
 
 ## Tests
 
-[test/client.test.ts](test/client.test.ts) covers refused and cancelled startups. [test/postgres.integration.ts](test/postgres.integration.ts) runs against a real server:
+[test/client.test.ts](test/client.test.ts) covers refused and cancelled startups, and outages. [test/postgres.integration.ts](test/postgres.integration.ts) runs against a real server:
 
 ```sh
 DATABASE_URL=postgres://user:password@localhost:5432/db pnpm --filter @openknot-ts/postgres-client test:postgres

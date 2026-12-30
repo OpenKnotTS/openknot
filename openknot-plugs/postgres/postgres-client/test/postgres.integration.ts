@@ -1,4 +1,6 @@
 import { postgresClient, postgresHealthCheck } from "../src/index.ts";
+import type { UnattendedFailure } from "@openknot-ts/error-reporting";
+import { unattendedFailures } from "@openknot-ts/error-reporting/wire";
 import { health, healthProbes } from "@openknot-ts/health";
 import type { LogRecord } from "@openknot-ts/logging";
 import { logging } from "@openknot-ts/logging/wire";
@@ -18,7 +20,7 @@ test("the pool serves queries and health while running and ends on stop", { skip
   });
   let pool: pg.Pool | undefined;
   const postgres = postgresClient({
-    create: () => (pool = new pg.Pool({ connectionString: url }).on("error", () => undefined)),
+    create: () => (pool = new pg.Pool({ connectionString: url })),
   });
   const app = await runApplication(
     defineApplication({ modules: [providePlugs([postgres, postgresHealthCheck({ postgres }), recorded]), health] }),
@@ -50,7 +52,7 @@ test("a pool the application already queried in create still closes every connec
   let pool: pg.Pool | undefined;
   const postgres = postgresClient({
     create: async () => {
-      pool = new pg.Pool({ connectionString: url }).on("error", () => undefined);
+      pool = new pg.Pool({ connectionString: url });
       await pool.query("SELECT 1");
       return pool;
     },
@@ -63,4 +65,34 @@ test("a pool the application already queried in create still closes every connec
     process.getActiveResourcesInfo().filter((name) => name === "TCPSocketWrap"),
     [],
   );
+});
+
+test("a transaction whose connection the server ends fails alone, and the pool goes on", { skip }, async () => {
+  const failures: UnattendedFailure[] = [];
+  const receiver = unit({
+    provides: unattendedFailures,
+    factory: () => (failure: UnattendedFailure) => void failures.push(failure),
+  });
+  const postgres = postgresClient({ create: () => new pg.Pool({ connectionString: url }) });
+  const app = await runApplication(defineApplication({ modules: [providePlugs([postgres, receiver])] }), {
+    stopOn: [],
+  });
+  try {
+    const pool = app.resolve(postgres);
+    const inUse = await pool.connect();
+    const ended = new Promise<void>((resolve) => inUse.once("end", resolve));
+    await inUse.query("BEGIN");
+    const { rows } = await inUse.query<{ readonly pid: number }>("SELECT pg_backend_pid() AS pid");
+    await pool.query("SELECT pg_terminate_backend($1)", [rows[0]!.pid]);
+    await ended;
+    await assert.rejects(inUse.query("COMMIT"));
+    inUse.release();
+    assert.deepEqual(
+      failures.map(({ source }) => source),
+      ["openknot.postgres"],
+    );
+    assert.equal((await pool.query("SELECT 1")).rowCount, 1);
+  } finally {
+    await app.stop();
+  }
 });

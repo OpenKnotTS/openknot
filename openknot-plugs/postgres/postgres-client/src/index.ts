@@ -1,3 +1,5 @@
+import type { UnattendedFailures } from "@openknot-ts/error-reporting";
+import { unattendedFailures } from "@openknot-ts/error-reporting/wire";
 import type { HealthCheckDefinition } from "@openknot-ts/health";
 import { healthCheck } from "@openknot-ts/health";
 import type { Logger } from "@openknot-ts/logging";
@@ -39,6 +41,29 @@ function closing(pool: Pool): () => Promise<void> {
 }
 
 /**
+ * Hands the pool's lost connections, which no caller receives, to `unattendedFailures`, once per outage: only the first
+ * is reported until the pool connects again, which is logged as the outage's end. An `error` event without a listener
+ * ends the process; the pool emits it for an idle connection, and only the connection itself for one in use.
+ */
+function reportOutages(pool: Pool, report: UnattendedFailures, logger: Logger): void {
+  let lost = false;
+  const onError = (error: unknown) => {
+    if (!lost) {
+      lost = true;
+      report({ error, source: "openknot.postgres" });
+    }
+  };
+  pool.on("error", onError);
+  pool.on("connect", (connection) => {
+    connection.on("error", onError);
+    if (lost) {
+      lost = false;
+      logger.info("PostgreSQL connection restored");
+    }
+  });
+}
+
+/**
  * Settles with the work, or rejects as soon as the signal aborts. The work goes on, and a failure it reports after the
  * abort is ignored.
  */
@@ -56,9 +81,9 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 /**
- * A native node-postgres pool as an application resource. The application creates the pool with its own settings and
- * error handling; acquisition checks out one connection, so an unreachable server fails startup, and a failed or
- * cancelled startup and the release end the pool once.
+ * A native node-postgres pool as an application resource. The application creates the pool with its own settings;
+ * acquisition checks out one connection, so an unreachable server fails startup, a connection lost afterwards is
+ * reported, and a failed or cancelled startup and the release end the pool once.
  */
 export function postgresClient<const R extends Requirements = {}, P extends Pool = Pool>(
   options: RequirementsOptions<R> & {
@@ -67,9 +92,14 @@ export function postgresClient<const R extends Requirements = {}, P extends Pool
 ) {
   return resource({
     ...options,
-    requirements: { ...options.requirements, __logger: logger } as R & { readonly __logger: typeof logger },
+    requirements: { ...options.requirements, __failures: unattendedFailures, __logger: logger } as R & {
+      readonly __failures: typeof unattendedFailures;
+      readonly __logger: typeof logger;
+    },
     async initialize(dependencies, acquisition) {
+      const log = dependencies.__logger as Logger;
       const pool = await options.create(dependencies, acquisition);
+      reportOutages(pool, dependencies.__failures as UnattendedFailures, log);
       const close = closing(pool);
       let ending: Promise<void> | undefined;
       const end = () => (ending ??= close());
@@ -87,7 +117,7 @@ export function postgresClient<const R extends Requirements = {}, P extends Pool
         throw error;
       }
 
-      (dependencies.__logger as Logger).info("Connected to PostgreSQL");
+      log.info("Connected to PostgreSQL");
       return { value: pool, release: end };
     },
   });

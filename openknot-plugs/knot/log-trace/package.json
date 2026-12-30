@@ -1,6 +1,6 @@
 {
   "name": "@openknot-ts/log-trace",
-  "version": "0.0.9-preview",
+  "version": "0.0.10-preview",
   "type": "module",
   "description": "Trace and span IDs in every OpenKnot log record, without a tracing SDK or exporter.",
   "license": "MIT",

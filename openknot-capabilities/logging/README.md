@@ -41,13 +41,7 @@ const createRole = command<CreateRole>()({
 
 ## Lifecycle logs
 
-List `lifecycleLogs` and the application writes its own start and stop through the same `logger`:
-
-```ts
-import { lifecycleLogs } from "@openknot-ts/logging/wire";
-
-defineApplication({ inputs: [createRoleExposure], modules: [io, transport, http, lifecycleLogs] });
-```
+Every application that reaches `logger`, as each one with a Flow input or an HTTP host does, writes its own start and stop through it. There is nothing to list:
 
 ```text
 2026-12-30 12:00:00.000 INFO  OpenKnot v0.0.6-preview
@@ -58,13 +52,13 @@ defineApplication({ inputs: [createRoleExposure], modules: [io, transport, http,
 2026-12-30 12:05:12.312 INFO  Application stopped in 0.012 seconds
 ```
 
-- The HTTP hosts write their address themselves, whether or not `lifecycleLogs` is listed.
+- The HTTP hosts write their address. `LOG_LEVEL=warn` leaves only failures.
 - A failed startup writes `Application failed to start` at `fatal` with the error, then `Application stopped` once it has unwound. A startup that a signal cancels is a stop with its reason, not a failure.
 - A stop whose steps failed writes `Application stopped with errors` at `error`, with all of them.
 - What the logger needs, such as a pino instance in a `resource`, opens before the other resources and closes after them, so the last record is still written.
 - An invalid graph or configuration, or a logger that cannot open, only rejects `runApplication()`: there is no logger yet.
 
-The events come from Wire's [`lifecycleObservers`](../../openknot-wire/README.md#application-status-and-connections).
+The events come from Wire's [`onLifecycle`](../../openknot-wire/README.md#application-status-and-connections).
 
 ## Implement and bind
 
@@ -93,4 +87,3 @@ A record carries `level`, `message` and frozen `attributes`; time, format and de
 | root | `consoleLogging`, `parseLogLevel(value)`, `isLogLevel(value)` | The console implementation and level parsing. |
 | root | `isLoggerReference(value)`, `LoggerMarker` | Recognizes the `/wire` logger without loading Wire, as Behavior does. |
 | `/wire` | `logger`, `logging`, `loggingConfig` | What consumers require, what implementations provide, and `LOG_LEVEL`. |
-| `/wire` | `lifecycleLogs` | Writes the application's start, readiness, failure and stop. |

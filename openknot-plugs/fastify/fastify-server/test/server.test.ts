@@ -273,9 +273,10 @@ test("the host logs the address it listens at", async () => {
   });
   const app = await runApplication(defineApplication({ modules: [fastifyHttp, recorded] }), { env: { PORT: "0" } });
   try {
-    assert.deepEqual(records, [
-      { level: "info", message: `HTTP server listening on ${app.resolve(fastifyServer).url}`, attributes: {} },
-    ]);
+    assert.deepEqual(
+      records.filter(({ message }) => message.startsWith("HTTP server")),
+      [{ level: "info", message: `HTTP server listening on ${app.resolve(fastifyServer).url}`, attributes: {} }],
+    );
   } finally {
     await app.stop();
   }

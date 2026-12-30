@@ -28,6 +28,7 @@ import { test } from "node:test";
 
 const RoleNotFound = error("RoleNotFound");
 
+/** `LOG_LEVEL=warn` leaves out the application's own start and stop; the kinds have levels of their own. */
 function application(env: Environment) {
   const records: LogRecord[] = [];
   const recorded = unit({
@@ -47,7 +48,7 @@ function application(env: Environment) {
   const definition = defineApplication({
     modules: [provideFlow([endpoint]), composeModule({ providers: { recorded } })],
   });
-  return { records, endpoint, start: () => runApplication(definition, { env }) };
+  return { records, endpoint, start: () => runApplication(definition, { env: { LOG_LEVEL: "warn", ...env } }) };
 }
 
 const summary = ({ level, message, attributes }: LogRecord) => {
@@ -162,7 +163,7 @@ test("by default a listener writes every failure, since no caller receives it", 
   });
   const app = await runApplication(
     defineApplication({ modules: [provideFlow([audit]), composeModule({ providers: { recorded } })] }),
-    { env: {} },
+    { env: { LOG_LEVEL: "warn" } },
   );
   try {
     await app.resolve(audit)({ input: "admin" });
@@ -194,7 +195,7 @@ test("an input logs every request it refuses before any execution, and an invoca
     defineApplication({
       modules: [provideFlow([audit]), providePlugs([source]), composeModule({ providers: { recorded } })],
     }),
-    { env: {} },
+    { env: { LOG_LEVEL: "warn" } },
   );
   const invoke = app.resolve(audit);
   await assert.rejects(invoke({ input: "admin", trigger: { messageId: 5 } } as never), InternalFlowError.is);
@@ -237,7 +238,7 @@ test("by default a defect after an exposure succeeded, as its scope failing to r
   const api = expose({ tag: "roles.change", handler: change });
   const app = await runApplication(
     defineApplication({ modules: [provideFlow([api]), composeModule({ providers: { recorded } })] }),
-    { env: {} },
+    { env: { LOG_LEVEL: "warn" } },
   );
   try {
     await assert.rejects(app.resolve(api)({ input: true }), PostCommitError.is);
@@ -267,7 +268,7 @@ test("a viewed exposure's handler and view run as one handler under the exposure
   const endpoint = expose({ tag: "roles.rename", handler: rename, view: show });
   const app = await runApplication(
     defineApplication({ modules: [provideFlow([endpoint]), composeModule({ providers: { recorded } })] }),
-    { env: { LOG_LEVEL_COMMAND: "info", LOG_LEVEL_QUERY: "info" } },
+    { env: { LOG_LEVEL: "warn", LOG_LEVEL_COMMAND: "info", LOG_LEVEL_QUERY: "info" } },
   );
   try {
     assert.deepEqual(await app.resolve(endpoint)({ input: "admin" }), { name: "admin" });

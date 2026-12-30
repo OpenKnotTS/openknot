@@ -36,7 +36,7 @@ test("a collection contract gathers the units that the selected modules list, in
     await app.stop();
   }
   const description = await describeApplication(definition);
-  const collection = description.definitions.find((entry) => entry.names.includes("checks"));
+  const collection = description.definitions.find((entry) => entry.kind === "collection");
   assert.equal(collection?.dependencies.length, 3);
   assert.deepEqual(description.problems, []);
   // In the compile-time graph each member gives the contract it joins.

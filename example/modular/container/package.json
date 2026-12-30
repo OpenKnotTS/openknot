@@ -26,7 +26,6 @@
     "@openknot-ts/flow": "workspace:*",
     "@openknot-ts/knot-health": "workspace:*",
     "@openknot-ts/knot-http-node": "workspace:*",
-    "@openknot-ts/logging": "workspace:*",
     "@openknot-ts/trpc-context": "workspace:*",
     "@openknot-ts/trpc-knot-server-handler": "workspace:*",
     "@openknot-ts/trpc-router": "workspace:*",

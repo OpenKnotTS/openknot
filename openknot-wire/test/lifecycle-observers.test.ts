@@ -1,9 +1,8 @@
-import type { LifecycleEvent, LifecycleObserver } from "@openknot-ts/wire";
+import type { LifecycleEvent } from "@openknot-ts/wire";
 import {
   defineApplication,
   describeApplication,
   hook,
-  lifecycleObservers,
   override,
   resource,
   runApplication,
@@ -25,10 +24,10 @@ function tracked(events: string[], name: string) {
 function recording(events: string[] = []) {
   const received: LifecycleEvent[] = [];
   const observer = unit({
-    provides: lifecycleObservers,
-    factory: (): LifecycleObserver => (event) => {
+    factory: () => received,
+    onLifecycle(value, event) {
       events.push(event.type);
-      received.push(event);
+      value.push(event);
     },
   });
   return { observer, received };
@@ -39,9 +38,9 @@ test("an observer sees the lifecycle around everything the application opens, an
   const sink = tracked(events, "sink");
   const database = tracked(events, "database");
   const observer = unit({
-    provides: lifecycleObservers,
     requirements: { sink },
-    factory: (): LifecycleObserver => (event) => void events.push(event.type),
+    factory: () => events,
+    onLifecycle: (value, event) => void value.push(event.type),
   });
   const startupTask = hook({ run: () => void events.push("startup task") });
   const shutdownTask = hook({ run: () => void events.push("shutdown task") });
@@ -73,9 +72,9 @@ test("resourceOrder still holds for what an observer needs", async () => {
   const sink = tracked(events, "sink");
   const database = tracked(events, "database");
   const observer = unit({
-    provides: lifecycleObservers,
     requirements: { sink },
-    factory: (): LifecycleObserver => (event) => void events.push(event.type),
+    factory: () => events,
+    onLifecycle: (value, event) => void value.push(event.type),
   });
   const application = defineApplication({ modules: [database, telemetry, observer], resourceOrder: [telemetry] });
   const app = await runApplication(application);
@@ -167,10 +166,10 @@ test("an observer that throws fails the startup, and joins the errors of a shutd
   const database = tracked(events, "database");
   const throwsOn = (type: LifecycleEvent["type"]) =>
     unit({
-      provides: lifecycleObservers,
-      factory: (): LifecycleObserver => (event) => {
-        if (event.type === type) {
-          throw new Error(`refused ${type}`);
+      factory: () => type,
+      onLifecycle(value, event) {
+        if (event.type === value) {
+          throw new Error(`refused ${value}`);
         }
       },
     });
@@ -185,13 +184,43 @@ test("an observer that throws fails the startup, and joins the errors of a shutd
   }
 });
 
-test("overridden observers open nothing for the ones they replace", async () => {
-  const events: string[] = [];
+test("a unit observes wherever the application reaches it, through the implementation bound to it", async () => {
   const received: string[] = [];
-  const application = defineApplication({ modules: [recording().observer, tracked(events, "database")] });
-  const app = await runApplication(application, {
-    overrides: [override(lifecycleObservers, [(event) => void received.push(event.type)])],
+  const reporter = unit({
+    factory: (): ((type: string) => void) => () => assert.fail("The default is replaced."),
+    onLifecycle: (report, event) => report(event.type),
+  });
+  const bound = unit({ provides: reporter, factory: () => (type: string) => void received.push(type) });
+  const consumer = unit({ requirements: { reporter }, factory: () => "consumer" });
+  const app = await runApplication(defineApplication({ modules: [consumer, bound] }));
+  await app.stop();
+  assert.deepEqual(received, ["starting", "ready", "stopping", "stopped"]);
+});
+
+test("an overridden observer opens nothing for the one it replaces", async () => {
+  const events: string[] = [];
+  const sink = tracked(events, "sink");
+  const observer = unit({
+    requirements: { sink },
+    factory: (): string[] => [],
+    onLifecycle: (value, event) => void value.push(event.type),
+  });
+  const received: string[] = [];
+  const app = await runApplication(defineApplication({ modules: [observer] }), {
+    overrides: [override(observer, received)],
   });
   await app.stop();
   assert.deepEqual(received, ["starting", "ready", "stopping", "stopped"]);
+  assert.deepEqual(events, []);
+});
+
+test("only a singleton unit's own declaration observes", () => {
+  const onLifecycle = () => {};
+  const contract = unit({ factory: () => "contract" });
+  assert.throws(() => unit({ lifetime: "scoped", factory: () => 1, onLifecycle }), /onLifecycle belongs/);
+  assert.throws(
+    // @ts-expect-error A binding only implements its contract.
+    () => unit({ provides: contract, factory: () => "bound", onLifecycle }),
+    /onLifecycle belongs/,
+  );
 });

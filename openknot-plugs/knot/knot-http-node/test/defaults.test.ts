@@ -55,9 +55,10 @@ test("the host logs the address it listens at", async () => {
     env: { PORT: "0" },
   });
   try {
-    assert.deepEqual(records, [
-      { level: "info", message: `HTTP server listening on ${app.resolve(httpServer).url}`, attributes: {} },
-    ]);
+    assert.deepEqual(
+      records.filter(({ message }) => message.startsWith("HTTP server")),
+      [{ level: "info", message: `HTTP server listening on ${app.resolve(httpServer).url}`, attributes: {} }],
+    );
   } finally {
     await app.stop();
   }

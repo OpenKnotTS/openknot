@@ -188,9 +188,6 @@ importers:
       '@openknot-ts/knot-http-node':
         specifier: workspace:*
         version: link:../../../openknot-plugs/knot/knot-http-node
-      '@openknot-ts/logging':
-        specifier: workspace:*
-        version: link:../../../openknot-capabilities/logging
       '@openknot-ts/trpc-context':
         specifier: workspace:*
         version: link:../../../openknot-plugs/trpc/trpc-context
@@ -399,9 +396,6 @@ importers:
       '@openknot-ts/knot-http-node':
         specifier: workspace:*
         version: link:../../openknot-plugs/knot/knot-http-node
-      '@openknot-ts/logging':
-        specifier: workspace:*
-        version: link:../../openknot-capabilities/logging
       '@openknot-ts/tracing':
         specifier: workspace:*
         version: link:../../openknot-capabilities/tracing

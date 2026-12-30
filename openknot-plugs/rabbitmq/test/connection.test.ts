@@ -76,7 +76,7 @@ test("by default a connection failure is written through the logger and reported
   });
   await assert.rejects(
     runApplication(defineApplication({ modules: [providePlugs([rabbitConnection, recorded, reporter])] }), {
-      env: { RABBITMQ_URL: `amqp://127.0.0.1:${port}` },
+      env: { RABBITMQ_URL: `amqp://127.0.0.1:${port}`, LOG_LEVEL: "warn" },
       signal: controller.signal,
       stopOn: [],
     }),

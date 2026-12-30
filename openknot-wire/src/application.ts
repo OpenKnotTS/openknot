@@ -18,8 +18,7 @@ import { createRootScope } from "./internal/container.ts";
 import type { AcquisitionStep } from "./internal/plans.ts";
 import { onProcessSignal } from "./internal/process-signals.ts";
 import { createRegistrations } from "./internal/registrations.ts";
-import type { LifecycleEvent, LifecycleObserver } from "./lifecycle.ts";
-import { lifecycleObservers } from "./lifecycle.ts";
+import type { LifecycleEvent } from "./lifecycle.ts";
 import type { AnyProvider, ApplicationHook, Definition, Provider, Requirement, Resolved } from "./providers.ts";
 
 /** Process signals that stopOn can bind. */
@@ -174,6 +173,7 @@ export async function runApplication<
     lifecycleList,
     scopeAcquisitionPlan,
     rootAcquisitionPlan,
+    observers: observing,
     observerResources,
     resources,
     scopeResources,
@@ -223,7 +223,7 @@ export async function runApplication<
   let tasksReady = false;
   const activeScopes = new Set<Promise<unknown>>();
   let scopesDrained = false;
-  let observers: readonly LifecycleObserver[] = [];
+  let observers: readonly ((event: LifecycleEvent) => void)[] = [];
 
   function notify(event: LifecycleEvent): void {
     Object.freeze(event);
@@ -466,7 +466,10 @@ export async function runApplication<
 
     await initializeResources(acquisitionsOf(observerResources), root, observerCleanup, startup.signal);
 
-    observers = root.resolve(keyFor(lifecycleObservers)) as readonly LifecycleObserver[];
+    observers = observing.map((unit) => {
+      const value = root.resolve(unit);
+      return (event) => unit.onLifecycle(value as never, event);
+    });
     notify({ type: "starting" });
 
     await initializeResources(acquisitionsOf(resources), root, resourceCleanup, startup.signal);

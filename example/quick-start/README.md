@@ -78,7 +78,7 @@ The example uses the ready host and protocol modules; custom hosts with their ow
 - **Identity.** The router uses `trpcAuthentication`, which resolves the bearer token through IO's `identity` (`actorResolver`). Invalid credentials answer 401 before Flow runs. The guard authorizes with `ctx.actor?.userId`.
 - **Health.** IO declares `databaseHealth` beside the database; the container selects [`@openknot-ts/knot-health`](../../openknot-plugs/knot/knot-health/README.md)'s `healthHttp`. Readiness is down while starting or stopping; only `/health` depends on SQLite.
 - **Tracing.** HTTP trace headers travel through the Role → Log chain beside the event, never inside it. Add [`provideOpenTelemetry()`](../../openknot-plugs/opentelemetry/opentelemetry-tracing/README.md) to the container to record spans; the application starts no SDK.
-- **Lifecycle.** The listener starts before HTTP intake; on stop, admitted requests finish, then the listener stops and SQLite closes. The container lists [`lifecycleLogs`](../../openknot-capabilities/logging/README.md#lifecycle-logs), which writes the start with the OpenKnot version, readiness and the stop; the HTTP host writes its address.
+- **Lifecycle.** The listener starts before HTTP intake; on stop, admitted requests finish, then the listener stops and SQLite closes. The application [logs](../../openknot-capabilities/logging/README.md#lifecycle-logs) its start with the OpenKnot version, its address, readiness and stop.
 
 ## Focused examples and tests
 

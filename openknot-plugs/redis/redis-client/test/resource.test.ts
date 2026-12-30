@@ -185,7 +185,7 @@ test("a ready client reports the first error of each outage and logs its end", a
     { error: again, source: "openknot.redis", attributes },
   ]);
   assert.deepEqual(
-    records.map(({ level, message }) => `${level} ${message}`),
+    records.filter(({ message }) => message.includes("Redis")).map(({ level, message }) => `${level} ${message}`),
     ["info Connected to Redis", "info Redis subscriber connection restored"],
   );
 });

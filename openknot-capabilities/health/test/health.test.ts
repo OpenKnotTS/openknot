@@ -238,6 +238,7 @@ test("a check is logged when it goes down and when it is up again, not at every 
   });
   const broker = healthCheck({ name: "broker", check: async () => (failure === undefined ? "up" : "down") });
   const records: LogRecord[] = [];
+  const checked = () => records.filter(({ message }) => message.startsWith("Health check"));
   const recorded = unit({
     provides: logging,
     factory: () => ({ write: (record: LogRecord) => void records.push(record) }),
@@ -250,7 +251,7 @@ test("a check is logged when it goes down and when it is up again, not at every 
     await probes.health({ signal });
     // The caller left before the answer, which says nothing about the database.
     await probes.health({ signal: AbortSignal.abort() });
-    assert.deepEqual(records, []);
+    assert.deepEqual(checked(), []);
     failure = refused;
     await probes.health({ signal });
     await probes.health({ signal });
@@ -260,10 +261,15 @@ test("a check is logged when it goes down and when it is up again, not at every 
   } finally {
     await app.stop();
   }
-  assert.deepEqual(records.map(({ level, message, attributes }) => [level, message, attributes]).sort(), [
-    ["info", "Health check 'broker' is up again", {}],
-    ["info", "Health check 'database' is up again", {}],
-    ["warn", "Health check 'broker' is down", {}],
-    ["warn", "Health check 'database' is down", { error: refused }],
-  ]);
+  assert.deepEqual(
+    checked()
+      .map(({ level, message, attributes }) => [level, message, attributes])
+      .sort(),
+    [
+      ["info", "Health check 'broker' is up again", {}],
+      ["info", "Health check 'database' is up again", {}],
+      ["warn", "Health check 'broker' is down", {}],
+      ["warn", "Health check 'database' is down", { error: refused }],
+    ],
+  );
 });

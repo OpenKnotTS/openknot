@@ -55,7 +55,7 @@ function observed(ports: readonly Definition[], providers: readonly Definition[]
             composeModule({ providers: [reporting, logs, ...providers].map((source) => ({ source })) }),
           ],
         }),
-        { env },
+        { env: { LOG_LEVEL: "warn", ...env } },
       ),
   };
 }

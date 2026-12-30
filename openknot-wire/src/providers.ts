@@ -3,6 +3,7 @@ import { isOptionalDependency } from "./dependencies.ts";
 import { hasMarker } from "./internal/marker.ts";
 import type { NoRequirements, RequirementsOptions } from "./internal/requirements.ts";
 import { snapshotRequirements } from "./internal/requirements.ts";
+import type { LifecycleEvent } from "./lifecycle.ts";
 import type { PlugDefinition } from "./plug.ts";
 
 /** A runtime marker shared by copies of this package; contains no registry. */
@@ -57,6 +58,7 @@ interface FactoryProvider<F extends Factory, K extends ProviderKind = ProviderKi
   /** A collection contract: it gathers the units that declare it through provides. */
   readonly gathers?: true;
   readonly whenAvailable?: readonly Definition[];
+  readonly onLifecycle?: (value: never, event: LifecycleEvent) => void;
 }
 
 /** R keeps the requirement references, so compile-time graph checks can follow them. */
@@ -118,10 +120,20 @@ type Declaration<R extends Requirements, T> = RequirementsOptions<R> & {
   readonly factory: (dependencies: ResolvedReferences<R>) => T;
 };
 
+interface LifecycleOptions<T> {
+  /**
+   * Observes, with the unit's value, the lifecycle of every application that reaches the unit, whichever implementation
+   * is bound to it. What the unit needs opens before the other resources and closes after them, so it cannot need what
+   * brings work in, such as a server. It is called synchronously: what it throws fails the startup or joins the
+   * shutdown's errors.
+   */
+  readonly onLifecycle?: (value: T, event: LifecycleEvent) => void;
+}
+
 /** One construction path for every provider; requirements are always explicit references. */
 function defineProvider<const R extends Requirements, T, K extends ProviderKind>(
   kind: K,
-  options: Declaration<R, T> & ProviderOptions & { readonly provides?: Definition },
+  options: Declaration<R, T> & ProviderOptions & LifecycleOptions<T> & { readonly provides?: Definition },
 ): Provider<T, ResolvedReferences<R>, K, NoInfer<R>> {
   if (typeof options !== "object" || options === null) {
     throw new TypeError("A provider requires { factory, requirements? }.");
@@ -165,6 +177,12 @@ function defineProvider<const R extends Requirements, T, K extends ProviderKind>
     throw new TypeError("A binding must preserve its target's lifetime.");
   }
 
+  const onLifecycle = options.onLifecycle;
+
+  if (onLifecycle !== undefined && (provides !== undefined || lifetime !== "singleton")) {
+    throw new TypeError("onLifecycle belongs to a singleton unit's own declaration, not to a binding.");
+  }
+
   const requirements = snapshotRequirements(options.requirements);
   const declaredConditions = options.whenAvailable;
 
@@ -196,6 +214,7 @@ function defineProvider<const R extends Requirements, T, K extends ProviderKind>
     requirements,
     ...(provides === undefined ? {} : { provides }),
     ...(whenAvailable.length === 0 ? {} : { whenAvailable }),
+    ...(onLifecycle === undefined ? {} : { onLifecycle }),
   });
 }
 
@@ -212,7 +231,7 @@ function createUnit<
 >(options: Declaration<R, T> & ProviderOptions & { readonly provides: P }): UnitBinding<T, NoInfer<R>, P>;
 
 function createUnit<const R extends Requirements = NoRequirements, T = unknown>(
-  options: Declaration<R, T> & ProviderOptions & { readonly provides?: never },
+  options: Declaration<R, T> & ProviderOptions & LifecycleOptions<T> & { readonly provides?: never },
 ): Provider<T, ResolvedReferences<R>, "unit", NoInfer<R>>;
 
 function createUnit(
@@ -327,6 +346,11 @@ export function hook<const R extends Requirements = NoRequirements>(
       run: (options) => run(dependencies, options),
     }),
   } as Declaration<R, ApplicationHook> & ProviderOptions & { readonly provides?: AnyProvider });
+}
+
+/** Whether a definition is a unit that observes the lifecycle of its application. */
+export function observesLifecycle(value: unknown): value is AnyProvider & Required<Pick<AnyProvider, "onLifecycle">> {
+  return isProvider(value) && value.onLifecycle !== undefined;
 }
 
 export function isCollectionContract(value: unknown): value is CollectionContract {

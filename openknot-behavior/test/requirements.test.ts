@@ -60,7 +60,7 @@ test("operations log through the logger requirement, resolved by Wire or supplie
   const info = t.mock.method(console, "info", () => {});
   await standalone(rename)("console");
   assert.deepEqual(
-    records.map(({ attributes }) => attributes),
+    records.filter(({ message }) => message === "renaming").map(({ attributes }) => attributes),
     [{ name: "wired" }, { name: "standalone" }],
   );
   assert.equal(info.mock.callCount(), 1);

@@ -4,7 +4,6 @@ import { isDecoration } from "../decorations.ts";
 import type { ApplicationDefinition, ValueOverride } from "../definition.ts";
 import { applicationStatus } from "../definition.ts";
 import { isOptionalDependency } from "../dependencies.ts";
-import { lifecycleObservers } from "../lifecycle.ts";
 import type { CollectionProvider, ModuleInput, ModuleSelection } from "../modules.ts";
 import { composeModule, isDeferredModule } from "../modules.ts";
 import type { AnyProvider, Definition, Lifetime, Requirements } from "../providers.ts";
@@ -102,10 +101,10 @@ export async function composeApplication(
 
   const selections = [
     ...selected,
-    // Lifecycle tasks and observers and the application's own status are always available, without being roots.
+    // Lifecycle tasks and the application's own status are always available, without being roots.
     composeModule({
       providers: [
-        { applicationStatus, lifecycleObservers },
+        { applicationStatus },
         ...options.startupTasks.map((task) => ({ task })),
         ...options.shutdownTasks.map((task) => ({ task })),
       ],

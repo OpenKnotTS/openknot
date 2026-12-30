@@ -43,7 +43,7 @@ test("a failing reporter never fails the work that reports, and its failure is l
   });
   const app = await runApplication(
     defineApplication({ modules: [composeModule({ providers: { reports: errorReports, recorded, reporter } })] }),
-    { env: {} },
+    { env: { LOG_LEVEL: "warn" } },
   );
   try {
     assert.doesNotThrow(() => app.resolve(errorReports)(report(crash, false)));
@@ -77,7 +77,7 @@ test("an unattended failure is always logged, and reported as unexpected once a 
           }),
         ],
       }),
-      { env: {} },
+      { env: { LOG_LEVEL: "warn" } },
     );
     try {
       app.resolve(unattendedFailures)({ error: failure, source: "openknot.cache", attributes });

@@ -25,6 +25,8 @@ const app = await runApplication(
       }),
     ],
   }),
+  // Its standard output is the spans alone.
+  { env: { LOG_LEVEL: "warn" } },
 );
 try {
   await app.resolve(incoming)({ input: undefined, propagation });

@@ -175,7 +175,7 @@ test("a subscription refused before its admission is logged and reported once", 
   const { reports, binding } = recording();
   const app = await runApplication(
     defineApplication({ modules: [composeModule({ providers: { feed, native, binding, recorded } })] }),
-    { env: { LOG_LEVEL_SUBSCRIBE: "warn" } },
+    { env: { LOG_LEVEL: "warn", LOG_LEVEL_SUBSCRIBE: "warn" } },
   );
   const subscriptions = app.resolve(feed);
   await app.stop();

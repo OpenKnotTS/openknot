@@ -47,7 +47,7 @@ test("the module replaces the console default with the instance its requirements
     await app.stop();
   }
   assert.deepEqual(
-    lines.map(({ level, msg, roleId }) => ({ level, msg, roleId })),
+    lines.filter(({ msg }) => msg === "renamed").map(({ level, msg, roleId }) => ({ level, msg, roleId })),
     [{ level: 20, msg: "renamed", roleId: "r1" }],
   );
 });

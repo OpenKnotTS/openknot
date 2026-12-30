@@ -1,6 +1,6 @@
 import { consoleLogging, createLogger, parseLogLevel } from "../src/index.ts";
 import type { LogRecord, Logging } from "../src/index.ts";
-import { lifecycleLogs, logger, logging } from "../src/wire.ts";
+import { logger, logging } from "../src/wire.ts";
 import type { Tracing } from "@openknot-ts/tracing";
 import { trace } from "@openknot-ts/tracing/wire";
 import { composeModule, defineApplication, resource, runApplication, unit } from "@openknot-ts/wire";
@@ -123,11 +123,12 @@ test("logger writes on the console by default, follows LOG_LEVEL and a provided 
   );
   try {
     consoleApp.resolve(logger).debug("from console");
+    const started = sink.records.length;
     providedApp.resolve(logger).debug("filtered at info");
     providedApp.resolve(logger).info("from plug");
     assert.equal(debug.mock.callCount(), 1);
     assert.deepEqual(
-      sink.records.map(({ message }) => message),
+      sink.records.slice(started).map(({ message }) => message),
       ["from plug"],
     );
   } finally {
@@ -149,14 +150,14 @@ test("with tracing bound, written records carry the active span's ids and filter
   const traced = unit({ provides: trace, factory: () => tracing });
   const app = await runApplication(
     defineApplication({ modules: [composeModule({ providers: { logger, provided, traced } })] }),
-    { env: {} },
+    { env: { LOG_LEVEL: "warn" } },
   );
   try {
     const log = app.resolve(logger);
-    log.info("outside a span");
+    log.warn("outside a span");
     active = { traceId: "4bf92f3577b34da6a3ce929d0e0e4736", spanId: "00f067aa0ba902b7" };
-    log.debug("filtered");
-    log.info("inside a span", { spanId: "forged" });
+    log.info("filtered");
+    log.warn("inside a span", { spanId: "forged" });
   } finally {
     await app.stop();
   }
@@ -182,11 +183,11 @@ test("an invalid LOG_LEVEL stops the application from starting", async () => {
   );
 });
 
-test("lifecycle logs write the start and stop through the application's implementation", async () => {
+test("an application that reaches the logger writes its start and stop through the application's implementation", async () => {
   const sink = recording();
   const provided = unit({ provides: logging, factory: () => sink });
   const controller = new AbortController();
-  const app = await runApplication(defineApplication({ modules: [provided, lifecycleLogs] }), {
+  const app = await runApplication(defineApplication({ modules: [provided, logger] }), {
     env: {},
     signal: controller.signal,
   });
@@ -205,13 +206,13 @@ test("lifecycle logs write the start and stop through the application's implemen
   assert.ok(sink.records.every(({ level, attributes }) => level === "info" && Object.keys(attributes).length === 0));
 });
 
-test("lifecycle logs write a failed startup and a failed stop with their errors", async () => {
+test("a failed startup and a failed stop are written with their errors", async () => {
   const sink = recording();
   const provided = unit({ provides: logging, factory: () => sink });
   const refused = new Error("connection refused");
   const unreachable = resource({ initialize: () => Promise.reject(refused) });
   await assert.rejects(
-    runApplication(defineApplication({ modules: [provided, lifecycleLogs, unreachable] }), { env: {} }),
+    runApplication(defineApplication({ modules: [provided, logger, unreachable] }), { env: {} }),
     refused,
   );
   const failed = sink.records.find(({ level }) => level === "fatal");
@@ -220,7 +221,7 @@ test("lifecycle logs write a failed startup and a failed stop with their errors"
 
   const unflushed = new Error("could not flush");
   const leaking = resource({ initialize: async () => ({ value: 1, release: () => Promise.reject(unflushed) }) });
-  const app = await runApplication(defineApplication({ modules: [provided, lifecycleLogs, leaking] }), { env: {} });
+  const app = await runApplication(defineApplication({ modules: [provided, logger, leaking] }), { env: {} });
   await assert.rejects(app.stop());
   const last = sink.records.at(-1);
   assert.ok(last?.attributes.error instanceof AggregateError);

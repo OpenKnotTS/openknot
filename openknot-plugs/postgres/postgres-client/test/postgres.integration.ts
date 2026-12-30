@@ -30,7 +30,7 @@ test("the pool serves queries and health while running and ends on stop", { skip
     const report = await app.resolve(healthProbes).health({ signal: new AbortController().signal });
     assert.deepEqual(report.checks, { postgres: "up" });
     assert.deepEqual(
-      records.map(({ message }) => message),
+      records.map(({ message }) => message).filter((message) => message.includes("PostgreSQL")),
       ["Connected to PostgreSQL"],
     );
   } finally {

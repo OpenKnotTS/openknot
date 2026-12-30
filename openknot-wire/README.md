@@ -38,7 +38,7 @@ try {
 
 | Provider | Action | Lifetimes |
 | --- | --- | --- |
-| `unit({ requirements?, factory, lifetime?, provides?, whenAvailable? })` | `factory(dependencies)` builds a value synchronously. | `singleton` (default), `scoped`, `transient` |
+| `unit({ requirements?, factory, lifetime?, provides?, whenAvailable?, onLifecycle? })` | `factory(dependencies)` builds a value synchronously. | `singleton` (default), `scoped`, `transient` |
 | `resource({ requirements?, initialize, lifetime? })` | `initialize(dependencies, { signal })` acquires a value and returns `{ value, release }`. | `singleton`, `scoped` |
 | `hook({ requirements?, run })` | `run(dependencies, { signal })` performs a lifecycle step. | selected as a startup or shutdown task |
 | `config({ VARIABLE: schemaOrParse })` | Validated environment variables. | singleton |
@@ -214,7 +214,7 @@ const application = defineApplication({
 ### Startup
 
 1. Validate the graph and the configuration.
-2. Acquire reachable resources in parallel, each after those it depends on (`resourceOrder` first, one by one). What the lifecycle observers need comes before the rest. The first failure aborts the others through their signal and releases what was acquired.
+2. Acquire reachable resources in parallel, each after those it depends on (`resourceOrder` first, one by one). What a unit with `onLifecycle` needs comes before the rest. The first failure aborts the others through their signal and releases what was acquired.
 3. Build reachable singletons.
 4. Open the intake: sources (such as Flow's listeners) then hosts (such as an HTTP server reaching Flow exposures), each in module order.
 5. Run startup tasks in order, then become `ready`.
@@ -289,7 +289,7 @@ Startup validation stays the complete check: same-signature contracts are one st
 ## Application status and connections
 
 - `applicationStatus` resolves to `() => ApplicationStatus`: `starting`, `ready`, `stopping` (synchronously inside `stop()`), `stopped`. Each application has its own; [`@openknot-ts/health`](../openknot-capabilities/health/README.md) builds on it.
-- `lifecycleObservers` collects `(event: LifecycleEvent) => void` units the modules list. They receive `starting`, `ready` or `failed`, `stopping` with the signal's reason, and `stopped`, with durations and the shutdown's errors. What they need opens before the other resources and closes after them. [`lifecycleLogs`](../openknot-capabilities/logging/README.md#lifecycle-logs) writes them to the application's log.
+- `unit({ factory, onLifecycle: (value, event) => void })` observes the lifecycle of every application that reaches the unit: `starting`, `ready` or `failed`, `stopping` with the signal's reason, and `stopped`, with durations and the shutdown's errors. What the unit needs opens before the other resources and closes after them. The [`logger`](../openknot-capabilities/logging/README.md#lifecycle-logs) writes its application's lifecycle this way.
 - `ConnectionWatch` reports a native connection's outages: `watch({ lost, restored })` returns an unsubscribe. Plugs build one with `connectionWatch(attach)`, which attaches to the client with the first watcher, detaches with the last and reports each outage once. Examples: `@openknot-ts/redis-client`'s `connection.commands` and `connection.subscriber`, and `@openknot-ts/rabbitmq`'s `rabbitConnection`; the cache, replication and outbox accept one.
 
 ## Introspection

@@ -292,7 +292,7 @@ test(
     await second.promise;
     assert.deepEqual(receivedValues, [1, 2]);
     assert.deepEqual(
-      records.filter(({ level }) => level === "info").map(({ message }) => message),
+      records.map(({ message }) => message).filter((message) => message.includes("RabbitMQ")),
       ["Connected to RabbitMQ", "RabbitMQ connection restored"],
     );
   },

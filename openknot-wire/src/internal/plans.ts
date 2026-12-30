@@ -1,5 +1,5 @@
-import { lifecycleObservers } from "../lifecycle.ts";
 import type { Definition, Lifetime } from "../providers.ts";
+import { observesLifecycle } from "../providers.ts";
 import type { ResolvedGraph } from "./composition.ts";
 
 /** A resource to acquire and the resources of the same acquisition it waits for. */
@@ -135,9 +135,9 @@ export function planAcquisitions(
     singletonResources.filter((key) => !intakeSet.has(key)),
     firstKeys,
   );
-  // What the lifecycle observers need, with everything it waits for, opens as a plan of its own before the rest.
-  const observersKey = keyFor(lifecycleObservers);
-  const observed = new Set<object>(overrides.has(observersKey) ? [] : nearestResources(observersKey));
+  // What the units that observe the lifecycle need, with everything it waits for, opens before the rest.
+  const observers = [...paths.keys()].filter(observesLifecycle);
+  const observed = new Set(observers.flatMap((key) => (overrides.has(key) ? [] : nearestResources(key))));
   const waits = new Map(ordinaryResources.map(({ key, after }) => [key, after]));
   for (const key of observed) {
     for (const dependency of waits.get(key) ?? []) {
@@ -243,6 +243,7 @@ export function planAcquisitions(
   }
 
   return {
+    observers,
     observerResources,
     resources,
     scopeResources,

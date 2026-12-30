@@ -87,9 +87,7 @@ export type {
   ValueOverride,
 } from "./definition.ts";
 
-export { lifecycleObservers } from "./lifecycle.ts";
-
-export type { LifecycleEvent, LifecycleObserver } from "./lifecycle.ts";
+export type { LifecycleEvent } from "./lifecycle.ts";
 
 export { describeApplication } from "./describe.ts";
 

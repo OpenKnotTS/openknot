@@ -1,4 +1,4 @@
 import { createLogFromRoleCommand } from "./commands.ts";
-import { listener } from "@openknot-ts/flow";
+import { inbox } from "@openknot-ts/inbox";
 
-export const roleChangedListener = listener({ handler: createLogFromRoleCommand });
+export const roleChangedListener = inbox({ name: "role-log", handler: createLogFromRoleCommand });

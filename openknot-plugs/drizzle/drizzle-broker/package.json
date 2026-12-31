@@ -1,0 +1,67 @@
+{
+  "name": "@openknot-ts/drizzle-broker",
+  "version": "0.0.10-preview",
+  "type": "module",
+  "description": "Drizzle storage for the OpenKnot broker: the instances of an application and the messages of unreachable ones.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OpenKnotTS/openknot.git",
+    "directory": "openknot-plugs/drizzle/drizzle-broker"
+  },
+  "packageManager": "pnpm@10.20.0",
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
+  "exports": {
+    "./sqlite": {
+      "types": "./dist/sqlite.d.ts",
+      "import": "./dist/sqlite.js"
+    },
+    "./pg": {
+      "types": "./dist/pg.d.ts",
+      "import": "./dist/pg.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc --noEmit",
+    "test": "node --test --test-isolation=none test/*.test.ts",
+    "prepack": "pnpm build",
+    "test:postgres": "node --test --test-isolation=none test/postgres.integration.ts"
+  },
+  "peerDependencies": {
+    "@openknot-ts/drizzle-uow": "workspace:^",
+    "@openknot-ts/flow": "workspace:^",
+    "@openknot-ts/knot-broker": "workspace:^",
+    "@openknot-ts/wire": "workspace:^"
+  },
+  "dependencies": {
+    "@openknot-ts/sql-broker": "workspace:*",
+    "@openknot-ts/sql-uow": "workspace:*",
+    "drizzle-orm": "catalog:"
+  },
+  "devDependencies": {
+    "@openknot-ts/behavior": "workspace:*",
+    "@openknot-ts/drizzle-inbox": "workspace:*",
+    "@openknot-ts/drizzle-outbox": "workspace:*",
+    "@openknot-ts/drizzle-uow": "workspace:*",
+    "@openknot-ts/flow": "workspace:*",
+    "@openknot-ts/inbox": "workspace:*",
+    "@openknot-ts/knot-broker": "workspace:*",
+    "@openknot-ts/logging": "workspace:*",
+    "@openknot-ts/outbox": "workspace:*",
+    "@openknot-ts/postgres-client": "workspace:*",
+    "@openknot-ts/wire": "workspace:*",
+    "@types/node": "catalog:",
+    "@types/pg": "catalog:",
+    "pg": "catalog:",
+    "typescript": "catalog:"
+  }
+}

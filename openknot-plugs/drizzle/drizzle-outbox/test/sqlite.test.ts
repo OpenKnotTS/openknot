@@ -1,24 +1,22 @@
-import { drizzleOutbox } from "../src/sqlite.ts";
-import { createClient } from "@libsql/client";
-import { error, failure, success } from "@openknot-ts/behavior";
-import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow";
+import { drizzleFile } from "../../drizzle-uow/test/drizzle-file.ts";
+import { drizzleOutbox, outboxTable } from "../src/sqlite.ts";
+import { error, failure, reader, success } from "@openknot-ts/behavior";
+import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow/sqlite";
 import type { BrokerSendOptions } from "@openknot-ts/flow";
-import { command, defaultUnitOfWork, InternalFlowError, publisher, writer } from "@openknot-ts/flow";
+import { command, defaultUnitOfWork, InternalFlowError, publisher, query, writer } from "@openknot-ts/flow";
 import type {} from "@openknot-ts/flow/wire";
 import { outbox, outboxStore } from "@openknot-ts/outbox";
 import type { Definition } from "@openknot-ts/wire";
 import { config, composeModule, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
-import { drizzle } from "drizzle-orm/libsql";
-import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { getTableConfig, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 
 test("outbox lease settings resolve from validated requirements instead of being fixed at declaration", async () => {
-  const { db, close } = await database();
-  const transaction = unit({ factory: () => drizzleUnitOfWork({ database: db }) });
+  const file = database();
+  const { close } = file;
+  const transaction = unit({ factory: () => drizzleUnitOfWork(file) });
   const settings = config({ OUTBOX_LEASE_MS: Number });
   const storage = drizzleOutbox({
     transaction,
@@ -35,38 +33,19 @@ test("outbox lease settings resolve from validated requirements instead of being
       await app.stop();
     }
   } finally {
-    await close();
+    close();
   }
 });
 
 const roles = sqliteTable("roles", { id: text("id").primaryKey(), name: text("name").notNull() });
 const Refused = error("Refused");
 
-async function database() {
-  const directory = await mkdtemp(join(tmpdir(), "openknot-outbox-"));
-  const client = createClient({ url: `file:${join(directory, "app.db")}` });
-  await client.execute("PRAGMA journal_mode = WAL");
-  await client.execute("CREATE TABLE roles (id TEXT PRIMARY KEY, name TEXT NOT NULL)");
-  await client.execute(
-    `CREATE TABLE openknot_outbox (sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
-      message TEXT NOT NULL, propagation TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, claimed_by TEXT, claimed_until INTEGER)`,
-  );
-  const rows = async (sql: string) => (await client.execute(sql)).rows.map((row) => ({ ...row }));
-  return {
-    db: drizzle({ client }),
-    client,
-    rows,
-    async close() {
-      client.close();
-      await rm(directory, { recursive: true, force: true });
-    },
-  };
-}
+const database = () => drizzleFile("create table roles (id text primary key, name text not null)");
 
-function application(db: ReturnType<typeof drizzle>, options: { readonly drizzleWork: boolean }) {
+function application(file: ReturnType<typeof database>, options: { readonly drizzleWork: boolean }) {
   const sent: { readonly message: unknown; readonly id: string | undefined }[] = [];
   const delivered = Promise.withResolvers<void>();
-  const transaction = unit({ factory: () => drizzleUnitOfWork({ database: db }) });
+  const transaction = unit({ factory: () => drizzleUnitOfWork(file) });
   const selected = plug({
     port: defaultUnitOfWork,
     requirements: { transaction },
@@ -80,6 +59,14 @@ function application(db: ReturnType<typeof drizzle>, options: { readonly drizzle
       await ctx.saveRole(role);
       await ctx.events.publish({ name: role.name });
       return role.name === "refused" ? failure(Refused()) : success();
+    },
+  });
+  const countRoles = reader<() => Promise<number>>();
+  const seen = query({
+    requirements: { countRoles, events },
+    run: async (_, ctx) => {
+      await ctx.events.publish({ name: `${await ctx.countRoles()} roles` });
+      return success();
     },
   });
   const native = plug({
@@ -101,8 +88,18 @@ function application(db: ReturnType<typeof drizzle>, options: { readonly drizzle
         await (await transaction.current()).insert(roles).values(role);
       },
   });
+  const roleReader = plug({
+    port: countRoles,
+    requirements: { transaction },
+    bind:
+      ({ transaction }) =>
+      async () =>
+        (await transaction.current()).$count(roles),
+  });
   const definitions: Definition[] = [
     change,
+    seen,
+    roleReader,
     transaction,
     roleWriter,
     outbox({ name: "roles", plug: native }),
@@ -113,6 +110,8 @@ function application(db: ReturnType<typeof drizzle>, options: { readonly drizzle
     sent,
     delivered: delivered.promise,
     change,
+    seen,
+    transaction,
     start: () =>
       runApplication(
         defineApplication({ modules: [composeModule({ providers: definitions.map((source) => ({ source })) })] }),
@@ -122,8 +121,9 @@ function application(db: ReturnType<typeof drizzle>, options: { readonly drizzle
 }
 
 test("a committed change and its publication are stored together and delivered after commit", async () => {
-  const { db, rows, close } = await database();
-  const { start, change, sent, delivered } = application(db, { drizzleWork: true });
+  const file = database();
+  const { rows, close } = file;
+  const { start, change, sent, delivered } = application(file, { drizzleWork: true });
   const app = await start();
   try {
     assert.ok(!(await app.withScope((scope) => scope.resolve(change)({ id: "r1", name: "admin" }))).isError);
@@ -131,18 +131,51 @@ test("a committed change and its publication are stored together and delivered a
   } finally {
     await app.stop();
   }
-  assert.deepEqual(await rows("SELECT id, name FROM roles"), [{ id: "r1", name: "admin" }]);
+  assert.deepEqual(rows("SELECT id, name FROM roles"), [{ id: "r1", name: "admin" }]);
   assert.deepEqual(
     sent.map((each) => each.message),
     [{ name: "admin" }],
   );
-  assert.deepEqual(await rows("SELECT * FROM openknot_outbox"), []);
-  await close();
+  assert.deepEqual(rows("SELECT * FROM openknot_outbox"), []);
+  close();
+});
+
+test("a query publishes while a command is writing, and its event is delivered", async () => {
+  const file = database();
+  const { start, seen, delivered, sent, transaction } = application(file, { drizzleWork: true });
+  const app = await start();
+  const written = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    const command = app.resolve(transaction).transaction(
+      async () => {
+        await (await app.resolve(transaction).current()).insert(roles).values({ id: "r1", name: "admin" });
+        written.resolve();
+        await release.promise;
+      },
+      { mode: "read-write", signal: new AbortController().signal, actor: undefined },
+    );
+    await written.promise;
+    const query = app.withScope((scope) => scope.resolve(seen)());
+    await setImmediate();
+    release.resolve();
+    await command;
+    assert.ok(!(await query).isError);
+    await delivered;
+  } finally {
+    await app.stop();
+    file.close();
+  }
+  assert.deepEqual(
+    sent.map((each) => each.message),
+    [{ name: "0 roles" }],
+  );
 });
 
 test("a rollback stores neither the change nor its publication", async () => {
-  const { db, rows, close } = await database();
-  const { start, change, sent } = application(db, { drizzleWork: true });
+  const file = database();
+  const { rows, close } = file;
+  const { start, change, sent } = application(file, { drizzleWork: true });
   const app = await start();
   try {
     const result = await app.withScope((scope) => scope.resolve(change)({ id: "r2", name: "refused" }));
@@ -150,43 +183,42 @@ test("a rollback stores neither the change nor its publication", async () => {
   } finally {
     await app.stop();
   }
-  assert.deepEqual(await rows("SELECT * FROM roles"), []);
-  assert.deepEqual(await rows("SELECT * FROM openknot_outbox"), []);
+  assert.deepEqual(rows("SELECT * FROM roles"), []);
+  assert.deepEqual(rows("SELECT * FROM openknot_outbox"), []);
   assert.equal(sent.length, 0);
-  await close();
+  close();
 });
 
 test("a publication outside the Drizzle transaction fails and rolls back", async () => {
-  const { db, rows, close } = await database();
-  const { start, change, sent } = application(db, { drizzleWork: false });
+  const file = database();
+  const { rows, close } = file;
+  const { start, change, sent } = application(file, { drizzleWork: false });
   const app = await start();
   try {
     const result = await app.withScope((scope) => scope.resolve(change)({ id: "r3", name: "admin" }));
     assert.ok(result.isError && InternalFlowError.is(result.error));
-    assert.match(String((result.error.cause as Error).message), /Drizzle Unit of Work's transaction/);
+    assert.match(String((result.error.cause as Error).message), /saved in the Unit of Work's transaction/);
   } finally {
     await app.stop();
   }
-  assert.deepEqual(await rows("SELECT * FROM openknot_outbox"), []);
+  assert.deepEqual(rows("SELECT * FROM openknot_outbox"), []);
   assert.equal(sent.length, 0);
-  await close();
+  close();
 });
 
 test("heldFor answers undefined without pending records, 0 when nobody holds them and the time left otherwise", async () => {
-  const { db, client, close } = await database();
-  const { start } = application(db, { drizzleWork: true });
+  const file = database();
+  const { close } = file;
+  const { start } = application(file, { drizzleWork: true });
   const app = await start();
   try {
     const store = app.resolve(outboxStore);
     const insert = (id: string, name: string) =>
-      client.execute({
-        sql: "INSERT INTO openknot_outbox (id, name, message) VALUES (?, ?, '{}')",
-        args: [id, name],
-      });
+      file.client.prepare("INSERT INTO openknot_outbox (id, name, message) VALUES (?, ?, '{}')").run(id, name);
     assert.equal(await store.heldFor("direct", "one"), undefined, "nothing pending");
 
-    await insert("a", "direct");
-    await insert("b", "other");
+    insert("a", "direct");
+    insert("b", "other");
     assert.equal(await store.heldFor("direct", "one"), 0, "pending and unclaimed");
 
     await store.claim("direct", "one", 1);
@@ -196,16 +228,16 @@ test("heldFor answers undefined without pending records, 0 when nobody holds the
     assert.equal(await store.heldFor("other", "two"), 0, "another name is not held");
 
     // A lease lasts through the millisecond it ends in, then the name is free again.
-    await client.execute("UPDATE openknot_outbox SET claimed_until = 0 WHERE id = 'a'");
+    file.client.exec("UPDATE openknot_outbox SET claimed_until = 0 WHERE id = 'a'");
     assert.equal(await store.heldFor("direct", "two"), 0, "expired");
-    await client.execute(
+    file.client.exec(
       "UPDATE openknot_outbox SET claimed_until = cast(unixepoch('subsec') * 1000 as integer) + 5000 WHERE id = 'a'",
     );
     const longer = await store.heldFor("direct", "two");
     assert.ok(longer !== undefined && longer > 4000 && longer <= 5001, `a lease of five seconds: ${longer}`);
 
-    await insert("c", "direct");
-    await client.execute(
+    insert("c", "direct");
+    file.client.exec(
       "UPDATE openknot_outbox SET claimed_by = 'one', claimed_until = cast(unixepoch('subsec') * 1000 as integer) + 9000 WHERE id = 'c'",
     );
     const last = await store.heldFor("direct", "two");
@@ -215,22 +247,23 @@ test("heldFor answers undefined without pending records, 0 when nobody holds the
     assert.equal(await store.heldFor("direct", "two"), undefined, "delivered records are not pending");
   } finally {
     await app.stop();
-    await close();
+    close();
   }
 });
 
 test("a claim without an owner is claimable whatever its lease says, and heldFor agrees", async () => {
-  const { db, client, close } = await database();
-  const { start } = application(db, { drizzleWork: true });
+  const file = database();
+  const { close } = file;
+  const { start } = application(file, { drizzleWork: true });
   const app = await start();
   try {
     const store = app.resolve(outboxStore);
     const future = "cast(unixepoch('subsec') * 1000 as integer) + 60000";
     // An owner cleared by hand leaves a lease behind, and an owner without a lease holds nothing.
-    await client.execute(
+    file.client.exec(
       `INSERT INTO openknot_outbox (id, name, message, claimed_by, claimed_until) VALUES ('a', 'direct', '{}', NULL, ${future})`,
     );
-    await client.execute(
+    file.client.exec(
       `INSERT INTO openknot_outbox (id, name, message, claimed_by, claimed_until) VALUES ('b', 'leased', '{}', 'gone', NULL)`,
     );
     assert.equal(await store.heldFor("direct", "one"), 0);
@@ -246,21 +279,21 @@ test("a claim without an owner is claimable whatever its lease says, and heldFor
     assert.ok(((await store.heldFor("direct", "two")) ?? 0) > 0);
   } finally {
     await app.stop();
-    await close();
+    close();
   }
 });
 
 test("claims hold a name for one owner until their lease ends, in insertion order", async () => {
-  const { db, client, rows, close } = await database();
-  const { start } = application(db, { drizzleWork: true });
+  const file = database();
+  const { rows, close } = file;
+  const { start } = application(file, { drizzleWork: true });
   const app = await start();
   try {
     const store = app.resolve(outboxStore);
     for (const id of ["a", "b", "c"]) {
-      await client.execute({
-        sql: "INSERT INTO openknot_outbox (id, name, message) VALUES (?, 'direct', ?)",
-        args: [id, JSON.stringify({ id })],
-      });
+      file.client
+        .prepare("INSERT INTO openknot_outbox (id, name, message) VALUES (?, 'direct', ?)")
+        .run(id, JSON.stringify({ id }));
     }
     const first = await store.claim("direct", "one", 2);
     assert.deepEqual(
@@ -280,11 +313,11 @@ test("claims hold a name for one owner until their lease ends, in insertion orde
     assert.deepEqual(await store.stuck(1, "direct"), [], "a record another owner holds is left untouched");
     await store.attempted("a", "one", "Error: broker unavailable");
     assert.deepEqual(await store.stuck(1, "direct"), [
-      { id: "a", name: "direct", attempts: 1, error: "Error: broker unavailable" },
+      { id: "a", name: "direct", attempts: 1, error: "Error: broker unavailable", setAside: false },
     ]);
     assert.deepEqual(await store.claim("direct", "two", 10), [], "b is still held by one");
 
-    await client.execute("UPDATE openknot_outbox SET claimed_until = 0 WHERE claimed_by = 'one'");
+    file.client.exec("UPDATE openknot_outbox SET claimed_until = 0 WHERE claimed_by = 'one'");
     assert.deepEqual(
       (await store.claim("direct", "two", 10)).map((record) => record.id),
       ["a", "b", "c"],
@@ -293,11 +326,28 @@ test("claims hold a name for one owner until their lease ends, in insertion orde
     await store.complete(["a"]);
     await store.discard("b");
     await store.release(["c"], "one");
-    assert.deepEqual(await rows("SELECT claimed_by FROM openknot_outbox WHERE id = 'c'"), [{ claimed_by: "two" }]);
+    assert.deepEqual(rows("SELECT claimed_by FROM openknot_outbox WHERE id = 'c'"), [{ claimed_by: "two" }]);
     await store.release(["c"], "two");
-    assert.deepEqual(await rows("SELECT id, claimed_by FROM openknot_outbox"), [{ id: "c", claimed_by: null }]);
+    assert.deepEqual(rows("SELECT id, claimed_by FROM openknot_outbox"), [{ id: "c", claimed_by: null }]);
   } finally {
     await app.stop();
-    await close();
+    close();
   }
+});
+
+test("the schema's table is the one the store creates", async () => {
+  const file = database();
+  const { rows, close } = file;
+  const { start } = application(file, { drizzleWork: true });
+  await (await start()).stop();
+  const { name, columns, indexes } = getTableConfig(outboxTable);
+  assert.deepEqual(
+    rows(`SELECT name, lower(type) AS type, "notnull" AS required FROM pragma_table_info('${name}')`),
+    columns.map((column) => ({ name: column.name, type: column.getSQLType(), required: Number(column.notNull) })),
+  );
+  assert.deepEqual(
+    rows(`SELECT name FROM pragma_index_list('${name}') WHERE origin = 'c'`),
+    indexes.map((index) => ({ name: index.config.name })),
+  );
+  close();
 });

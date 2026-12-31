@@ -1,5 +1,5 @@
-import { drizzleUnitOfWork } from "../src/index.ts";
-import { createClient } from "@libsql/client";
+import { drizzleUnitOfWork } from "../src/sqlite.ts";
+import { drizzleFile } from "./drizzle-file.ts";
 import { failure, reader } from "@openknot-ts/behavior";
 import type {} from "@openknot-ts/behavior/wire";
 import type { CacheChange } from "@openknot-ts/cache";
@@ -12,12 +12,8 @@ import type { ReplicaChange, ReplicaMarker, ReplicaStore, ReplicationHandlers } 
 import { replicaStore, replication, replicationChannel } from "@openknot-ts/replication";
 import { composeModule, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
 import { eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/libsql";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
@@ -47,23 +43,13 @@ function connected(definitions: readonly object[]) {
 }
 
 async function fixture(t: TestContext) {
-  const folder = await mkdtemp(join(tmpdir(), "openknot-drizzle-read-layers-"));
-  const url = `file:${join(folder, "roles.db")}`;
-  const writerClient = createClient({ url });
-  const readerClient = createClient({ url });
-  t.after(async () => {
-    writerClient.close();
-    readerClient.close();
-    await rm(folder, { recursive: true, force: true });
-  });
-  await writerClient.execute("PRAGMA journal_mode = WAL");
-  await writerClient.execute(
-    "CREATE TABLE roles (entity TEXT NOT NULL, id TEXT PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL)",
+  const file = drizzleFile(
+    "create table roles (entity text not null, id text primary key, name text not null, version integer not null)",
   );
-  const primary = drizzle({ client: writerClient });
-  const database = drizzle({ client: readerClient });
-  await primary.insert(roles).values(role("r1", "admin"));
-  const uow = drizzleUnitOfWork({ database: primary });
+  t.after(() => file.close());
+  const { database } = file;
+  await database.insert(roles).values(role("r1", "admin"));
+  const uow = drizzleUnitOfWork(file);
   const current = () => uow.session ?? database;
   const saves = plug({
     port: saveRole,

@@ -1,11 +1,10 @@
-import { drizzleInboxOf } from "./store.ts";
-import type { SQL } from "drizzle-orm";
-import { sql } from "drizzle-orm";
+import { sqliteRows } from "@openknot-ts/drizzle-uow/sqlite";
+import { sqlite, sqlInboxOver } from "@openknot-ts/sql-inbox";
 import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-export type { DrizzleInboxOptions } from "./store.ts";
+export type { SqlInboxOptions as DrizzleInboxOptions } from "@openknot-ts/sql-inbox";
 
-/** The inbox table; add it to the application's schema so its migrations create it. */
+/** The inbox table. The store creates it; list it in a schema that Drizzle migrates. */
 export const inboxTable = sqliteTable(
   "openknot_inbox",
   {
@@ -19,12 +18,5 @@ export const inboxTable = sqliteTable(
   ],
 );
 
-interface SQLiteDatabase {
-  all(query: SQL): Promise<readonly unknown[]>;
-}
-
 /** The inbox writers over SQLite, recording receipts in the Drizzle Unit of Work's transaction. */
-export const drizzleInbox = drizzleInboxOf<SQLiteDatabase>({
-  now: sql`cast(unixepoch('subsec') * 1000 as integer)`,
-  rows: (database, query) => database.all(query),
-});
+export const drizzleInbox = sqlInboxOver(sqlite, sqliteRows);

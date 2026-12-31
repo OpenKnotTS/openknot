@@ -1,4 +1,4 @@
-import type { LogEvent, RoleEvent } from "./events.ts";
+import type { RoleEvent } from "./events.ts";
 import { Log } from "./models/log.ts";
 import type { LogState } from "./models/log.ts";
 import type { RoleState } from "./models/role.ts";
@@ -20,7 +20,7 @@ export const createRoleOp = operation<RoleState, RoleState, RoleEvent>()({
   },
 });
 
-export const createLogFromRoleOp = operation<RoleEvent, LogState, LogEvent>()({
+export const createLogFromRoleOp = operation<RoleEvent, LogState>()({
   run: (event) => {
     const log = Log.createFromRole(event.role);
 
@@ -28,9 +28,6 @@ export const createLogFromRoleOp = operation<RoleEvent, LogState, LogEvent>()({
       return log;
     }
 
-    return success({
-      output: created(log.value),
-      events: [{ type: "LogCreated", log: log.value }],
-    });
+    return success({ output: created(log.value) });
   },
 });

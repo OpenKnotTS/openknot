@@ -54,6 +54,20 @@ export function executionLifetime(...sources: readonly (AbortSignal | undefined)
   };
 }
 
+const collected = new FinalizationRegistry<ExecutionLifetime>((lifetime) => lifetime.end());
+
+/**
+ * A stream's signal, which follows its caller and the application. Nobody reports a stream's end, so the application is
+ * followed until the signal is collected, which a listener on it prevents. AbortSignal.any() over the application's own
+ * signal would leave a record with it for every stream there ever was, since Node.js drops those with the source.
+ */
+export function streamSignal(caller: AbortSignal, stopping: AbortSignal): AbortSignal {
+  const application = executionLifetime(stopping);
+  const signal = AbortSignal.any([caller, application.signal]);
+  collected.register(signal, application);
+  return signal;
+}
+
 /** The signals a guard or hook runs under. */
 export interface CheckSignals {
   /** A lifetime of its own, when neither signal alone covers the check; the check ends it. */

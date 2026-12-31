@@ -86,7 +86,13 @@ function memory() {
         row.owner = owner;
         row.until = Date.now() + lease;
       }
-      return claimed.map(({ id, name, message, propagation }) => ({ id, name, message, propagation }));
+      return claimed.map(({ id, name, message, propagation, attempts }) => ({
+        id,
+        name,
+        message,
+        propagation,
+        attempts,
+      }));
     },
     async renew(ids, owner) {
       const owned = rows.filter((row) => ids.includes(row.id) && row.owner === owner);
@@ -106,6 +112,9 @@ function memory() {
     async complete(ids) {
       remove(ids);
     },
+    async lanes(name) {
+      return rows.some((row) => row.name === name) ? [0] : [];
+    },
     async attempted(id, owner, message) {
       const row = rows.find((each) => each.id === id && each.owner === owner);
       if (row === undefined) {
@@ -115,6 +124,9 @@ function memory() {
       row.error = message;
       row.owner = undefined;
       notify();
+    },
+    async setAside() {
+      throw new Error("outbox() sets nothing aside");
     },
     async release(ids, owner) {
       for (const row of rows) {
@@ -126,7 +138,15 @@ function memory() {
     async stuck(attempts, name): Promise<readonly StuckRecord[]> {
       return rows
         .filter((row) => row.attempts >= attempts && (name === undefined || row.name === name))
-        .map(({ id, name, attempts, error }) => ({ id, name, attempts, error }));
+        .map(({ id, name, attempts, error }) => ({ id, name, attempts, error, setAside: false }));
+    },
+    async retry(id) {
+      const row = rows.find((each) => each.id === id);
+      if (row !== undefined) {
+        row.attempts = 0;
+        row.error = undefined;
+      }
+      return row?.name;
     },
     async discard(id) {
       remove([id]);
@@ -1188,9 +1208,16 @@ test("stuck records are reported, discarded or delivered again on request", asyn
     down = false;
     control.deliver("events");
     await until(() => rows.length === 0);
+
+    down = true;
+    await app.withScope((scope) => scope.resolve(change)({ name: "retried" }));
+    await until(() => rows[0]?.attempts === 1);
+    down = false;
+    await control.retry(rows[0]!.id);
+    await until(() => rows.length === 0);
     assert.deepEqual(
       sent.map((each) => each.message.name),
-      ["later"],
+      ["later", "retried"],
     );
   } finally {
     await app.stop();

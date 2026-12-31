@@ -1,97 +1,71 @@
-import { drizzleInbox } from "../src/pg.ts";
-import { application, Refused } from "./application.ts";
+import { storeContract } from "../../../sql/sql-inbox/test/contract.ts";
+import { drizzleInbox, inboxTable } from "../src/pg.ts";
 import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow";
 import { postgresClient } from "@openknot-ts/postgres-client";
 import { unit } from "@openknot-ts/wire";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { pgTable, text } from "drizzle-orm/pg-core";
+import { getTableConfig, pgTable, text } from "drizzle-orm/pg-core";
 import assert from "node:assert/strict";
-import type { TestContext } from "node:test";
 import { test } from "node:test";
-import { setTimeout as wait } from "node:timers/promises";
 import pg from "pg";
 
 const url = process.env.DATABASE_URL ?? "";
-const skip = url === "" ? "set DATABASE_URL to run against Postgres" : false;
-const roles = pgTable("inbox_roles", { id: text("id").notNull() });
+const options = { skip: url === "" ? "set DATABASE_URL to run against PostgreSQL" : false, timeout: 20_000 };
+const roles = pgTable("drizzle_inbox_roles", { id: text("id").notNull() });
 
-async function started(t: TestContext) {
+test("on PostgreSQL a message is handled once, in the table that the schema describes", options, async () => {
   const client = new pg.Client({ connectionString: url });
   await client.connect();
-  await client.query(`
-    DROP TABLE IF EXISTS openknot_inbox, inbox_roles;
-    CREATE TABLE inbox_roles (id text NOT NULL);
-    CREATE TABLE openknot_inbox (consumer text NOT NULL, message_id text NOT NULL, received_at bigint NOT NULL,
-      PRIMARY KEY (consumer, message_id));`);
-  const postgres = postgresClient({
-    create: () => new pg.Pool({ connectionString: url }).on("error", () => undefined),
-  });
+  const database = drizzle({ client });
+  const pool = postgresClient({ create: () => new pg.Pool({ connectionString: url }) });
   const transaction = unit({
-    requirements: { postgres },
-    factory: ({ postgres }) => drizzleUnitOfWork({ database: drizzle({ client: postgres }) }),
+    requirements: { pool },
+    factory: ({ pool }) => drizzleUnitOfWork({ database: drizzle({ client: pool }) }),
   });
-  const app = await application({
-    transaction,
-    store: drizzleInbox({ transaction }),
-    save: async (transaction, id) => (await transaction.current()).insert(roles).values({ id }),
-  });
-  t.after(async () => {
-    await app.stop();
+  const { name, columns, indexes, primaryKeys } = getTableConfig(inboxTable);
+  try {
+    await client.query(`drop table if exists ${name}, drizzle_inbox_roles`);
+    await client.query("create table drizzle_inbox_roles (id text not null)");
+    await storeContract(
+      {
+        transaction,
+        store: drizzleInbox({ transaction }),
+        save: async (transaction, id) => (await transaction.current()).insert(roles).values({ id }),
+      },
+      async () => ({
+        roles: (await database.select().from(roles)).map(({ id }) => id),
+        receipts: await database.select().from(inboxTable),
+      }),
+    );
+
+    const created = await client.query<Record<string, unknown>>(
+      `select column_name, data_type, is_nullable = 'NO' as required from information_schema.columns
+      where table_name = $1 order by ordinal_position`,
+      [name],
+    );
+    assert.deepEqual(
+      created.rows.map((row) => [row.column_name, row.data_type, row.required]),
+      columns.map((column) => [column.name, column.getSQLType(), column.notNull]),
+    );
+    const keys = await client.query<{ name: string }>(
+      `select a.attname as name from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+      where i.indrelid = $1::regclass and i.indisprimary order by array_position(i.indkey::int[], a.attnum::int)`,
+      [name],
+    );
+    assert.deepEqual(
+      keys.rows.map((row) => row.name),
+      primaryKeys[0]!.columns.map((column) => column.name),
+    );
+    const others = await client.query<{ name: string }>(
+      `select c.relname as name from pg_index i join pg_class c on c.oid = i.indexrelid
+      where i.indrelid = $1::regclass and not i.indisprimary`,
+      [name],
+    );
+    assert.deepEqual(
+      others.rows.map((row) => row.name),
+      indexes.map((index) => index.config.name),
+    );
+  } finally {
     await client.end();
-  });
-  const count = async (query: string) => Number((await client.query(query)).rows[0].count);
-  return {
-    ...app,
-    kept: async () => ({
-      roles: await count("SELECT count(*) FROM inbox_roles"),
-      receipts: await count("SELECT count(*) FROM openknot_inbox"),
-    }),
-    /** Resolves once a delivery waits for the transaction that is recording the same receipt. */
-    async waited() {
-      while (!(await count("SELECT count(*) FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted"))) {
-        await wait(5);
-      }
-    },
-  };
-}
-
-test("on PostgreSQL a message is handled once, and its receipt can be forgotten", { skip }, async (t) => {
-  const { deliver, forget, kept } = await started(t);
-  await assert.rejects(
-    deliver("m1", "r1", async () => false),
-    Refused.is,
-  );
-  assert.deepEqual(await kept(), { roles: 0, receipts: 0 });
-  await deliver("m1", "r1");
-  await deliver("m1", "r1");
-  assert.deepEqual(await kept(), { roles: 1, receipts: 1 });
-  await forget(Date.now() + 60_000);
-  assert.deepEqual(await kept(), { roles: 1, receipts: 0 });
+  }
 });
-
-for (const [outcome, succeeds] of [
-  ["is skipped once the first one commits", true],
-  ["is handled once the first one rolls back", false],
-] as const) {
-  test(`on PostgreSQL a delivery at the same time as another ${outcome}`, { skip, timeout: 10_000 }, async (t) => {
-    const { deliver, kept, waited } = await started(t);
-    const settled = Promise.withResolvers<boolean>();
-    const written = Promise.withResolvers<void>();
-    const first = deliver("m1", "first", () => {
-      written.resolve();
-      return settled.promise;
-    });
-    first.catch(() => undefined);
-    await written.promise;
-    const second = deliver("m1", "second");
-    await waited();
-    settled.resolve(succeeds);
-    if (succeeds) {
-      await first;
-    } else {
-      await assert.rejects(first, Refused.is);
-    }
-    await second;
-    assert.deepEqual(await kept(), { roles: 1, receipts: 1 });
-  });
-}

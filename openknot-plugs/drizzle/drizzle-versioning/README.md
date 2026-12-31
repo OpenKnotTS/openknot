@@ -20,7 +20,7 @@ There is no `deleteById`: the writer requires stored state, including its versio
 
 ## Known limitations
 
-- SQLite/libSQL and PostgreSQL only; the dialect is not checked at startup, a mismatch surfaces at the first write.
+- SQLite, through `node:sqlite`, and PostgreSQL only; the dialect is not checked at startup, a mismatch surfaces at the first write.
 - A raw `db.update` or a `writer<F>()` bulk update bypasses the capabilities.
 - A stored generated expression as primary key is not supported, and where the key has generated columns a duplicate insert that does not carry the key is the driver's raw unique violation rather than `VersionConflict` (see [drizzle-writer](../drizzle-writer/README.md#known-limitations)).
 - An insert without a key takes the key from a sequence or default, so a collision there (for example a `serial` that fell behind the stored ids) surfaces as the driver's raw unique violation, not as `VersionConflict`.

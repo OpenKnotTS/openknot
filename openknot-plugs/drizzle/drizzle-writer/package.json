@@ -43,7 +43,6 @@
   "devDependencies": {
     "@openknot-ts/wire": "workspace:*",
     "@openknot-ts/behavior": "workspace:*",
-    "@libsql/client": "catalog:",
     "@types/node": "catalog:",
     "typescript": "catalog:",
     "pg": "catalog:",

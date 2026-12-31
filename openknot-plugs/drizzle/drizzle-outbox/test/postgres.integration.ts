@@ -1,4 +1,4 @@
-import { drizzleOutbox } from "../src/pg.ts";
+import { drizzleOutbox, outboxTable } from "../src/pg.ts";
 import { reader, success } from "@openknot-ts/behavior";
 import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow";
 import { command, defaultUnitOfWork, publisher, UnitOfWorkError, writer } from "@openknot-ts/flow";
@@ -8,7 +8,7 @@ import { postgresClient } from "@openknot-ts/postgres-client";
 import { composeModule, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { pgTable, text } from "drizzle-orm/pg-core";
+import { getTableConfig, pgTable, text } from "drizzle-orm/pg-core";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import pg from "pg";
@@ -23,10 +23,7 @@ async function prepare(): Promise<void> {
   try {
     await client.query(`
       DROP TABLE IF EXISTS openknot_outbox, outbox_roles;
-      CREATE TABLE outbox_roles (id text PRIMARY KEY, name text NOT NULL);
-      CREATE TABLE openknot_outbox (sequence bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, id text NOT NULL UNIQUE,
-        name text NOT NULL, message text NOT NULL, propagation text, attempts integer NOT NULL DEFAULT 0, error text,
-        claimed_by text, claimed_until bigint);`);
+      CREATE TABLE outbox_roles (id text PRIMARY KEY, name text NOT NULL);`);
   } finally {
     await client.end();
   }
@@ -187,7 +184,7 @@ test("on PostgreSQL concurrent claims never hand one name to two owners", { skip
       );
       await store.attempted("1", "five", "Error: broker unavailable");
       assert.deepEqual(await store.stuck(1), [
-        { id: "1", name: "direct", attempts: 1, error: "Error: broker unavailable" },
+        { id: "1", name: "direct", attempts: 1, error: "Error: broker unavailable", setAside: false },
       ]);
     } finally {
       await client.end();
@@ -268,3 +265,33 @@ test(
     }
   },
 );
+
+test("on PostgreSQL the schema's table is the one the store creates", { skip }, async () => {
+  await prepare();
+  await (await application().start()).stop();
+  const { name, columns, indexes } = getTableConfig(outboxTable);
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
+  try {
+    const created = await client.query(
+      `SELECT column_name AS name, data_type AS type, is_nullable = 'NO' AS required
+      FROM information_schema.columns WHERE table_name = $1 ORDER BY ordinal_position`,
+      [name],
+    );
+    assert.deepEqual(
+      created.rows,
+      columns.map((column) => ({ name: column.name, type: column.getSQLType(), required: column.notNull })),
+    );
+    const { rows } = await client.query<{ name: string }>(
+      `SELECT c.relname AS name FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+      WHERE i.indrelid = $1::regclass AND NOT i.indisunique`,
+      [name],
+    );
+    assert.deepEqual(
+      rows.map((row) => row.name),
+      indexes.map((index) => index.config.name),
+    );
+  } finally {
+    await client.end();
+  }
+});

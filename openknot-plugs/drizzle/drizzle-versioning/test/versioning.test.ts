@@ -36,14 +36,14 @@ const removeAll = command<readonly { id: string; name: string; version: number }
 });
 
 async function start() {
-  const { client, database, transaction } = await sqlite(itemsDdl);
+  const { close, database, transaction } = sqlite(itemsDdl);
   const app = await versionedApplication(transaction, { storage, save, remove, saveAll, removeAll });
   return {
     app,
     database,
     async stop() {
       await app.stop();
-      client.close();
+      close();
     },
   };
 }
@@ -232,7 +232,7 @@ const removeMember = command<{ tenant: string; id: string; name: string; version
 });
 
 test("composite keys identify the row, name the conflict by their properties and never mix tenants", async () => {
-  const { client, database, transaction } = await sqlite(
+  const { close, database, transaction } = sqlite(
     "CREATE TABLE members (tenant TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY (tenant, id))",
   );
   const app = await versionedApplication(transaction, { memberStorage, saveMember, removeMember });
@@ -260,14 +260,12 @@ test("composite keys identify the row, name the conflict by their properties and
     assert.deepEqual(await database.select().from(members), [{ tenant: "b", id: "1", name: "b", version: 1 }]);
   } finally {
     await app.stop();
-    client.close();
+    close();
   }
 });
 
 test("a table without a version column is rejected at the first write", async () => {
-  const { client, database, transaction } = await sqlite(
-    "CREATE TABLE plain (id TEXT PRIMARY KEY, name TEXT NOT NULL)",
-  );
+  const { close, database, transaction } = sqlite("CREATE TABLE plain (id TEXT PRIMARY KEY, name TEXT NOT NULL)");
   const plain = sqliteTable("plain", { id: text().primaryKey(), name: text().notNull() });
   const plainStorage = plug({
     port: itemWriter,
@@ -284,6 +282,6 @@ test("a table without a version column is rejected at the first write", async ()
     assert.deepEqual(await database.select().from(plain), []);
   } finally {
     await app.stop();
-    client.close();
+    close();
   }
 });

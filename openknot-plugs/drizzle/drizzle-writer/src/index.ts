@@ -10,7 +10,7 @@ import { getTableConfig as pgConfig, PgAsyncDatabase, PgTable } from "drizzle-or
 import type { PgColumn, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { getTableConfig as sqliteConfig, SQLiteAsyncDatabase, SQLiteTable } from "drizzle-orm/sqlite-core";
 
-type SQLiteSession = SQLiteAsyncDatabase<"async", unknown>;
+type SQLiteSession = SQLiteAsyncDatabase<"sync", unknown>;
 type PgSession = PgAsyncDatabase<PgQueryResultHKT>;
 export type RowTable = SQLiteTable | PgTable;
 export type Row<T extends RowTable> = InferSelectModel<T>;

@@ -150,11 +150,37 @@ test("a delivery without a messageId fails and handles nothing", async () => {
   const notifier = inbox({ name: "notifier", handler });
   const { app, deliver } = await started([notifier], plugs);
   try {
-    await assert.rejects(
-      deliver(notifier, "r1", {}),
-      (failed) => InternalFlowError.is(failed) && /'notifier' requires the messageId/.test(String(failed.cause)),
-    );
+    // An empty id would make every message that carries it the same one.
+    for (const trigger of [{}, { messageId: "" }]) {
+      await assert.rejects(
+        deliver(notifier, "r1", trigger),
+        (failed) => InternalFlowError.is(failed) && /'notifier' requires the messageId/.test(String(failed.cause)),
+      );
+    }
     assert.deepEqual(notified, []);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("the command's input is made of the message and its delivery", async () => {
+  const { plugs } = memory();
+  const charged: unknown[] = [];
+  const charge = command<{ readonly roleId: string; readonly idempotencyKey: string }>()({
+    run: (input) => {
+      charged.push(input);
+      return success();
+    },
+  });
+  const billing = inbox({
+    name: "billing",
+    handler: charge,
+    input: ({ roleId }: RoleChanged, { messageId }) => ({ roleId, idempotencyKey: messageId }),
+  });
+  const { app, deliver } = await started([billing], plugs);
+  try {
+    await deliver(billing, "r1", { messageId: "m1" });
+    assert.deepEqual(charged, [{ roleId: "r1", idempotencyKey: "m1" }]);
   } finally {
     await app.stop();
   }

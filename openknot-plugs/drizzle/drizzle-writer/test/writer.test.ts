@@ -1,29 +1,26 @@
+import { drizzleFile } from "../../drizzle-uow/test/drizzle-file.ts";
 import {
   createDrizzleWriter,
   writerCapability,
   drizzleWriter as writerUnit,
   transaction as transactionContract,
 } from "../src/index.ts";
-import { createClient } from "@libsql/client";
 import { capability, model } from "@openknot-ts/behavior";
-import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow";
+import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow/sqlite";
 import "@openknot-ts/flow/wire";
 import { command, defaultUnitOfWork, writer } from "@openknot-ts/flow";
 import { composeModule, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
-import { drizzle } from "drizzle-orm/libsql";
 import { sqliteTable, text, integer, primaryKey } from "drizzle-orm/sqlite-core";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 const table = sqliteTable("items", { id: text().primaryKey(), value: text().notNull(), revision: integer().notNull() });
-async function setup() {
-  const client = createClient({ url: ":memory:" });
-  await client.execute("create table items (id text primary key, value text not null, revision integer not null)");
-  const database = drizzle({ client });
-  const transaction = drizzleUnitOfWork({ database });
-  return { client, database, transaction, drizzleWriter: createDrizzleWriter({ transaction }) };
+function setup() {
+  const file = drizzleFile("create table items (id text primary key, value text not null, revision integer not null)");
+  const transaction = drizzleUnitOfWork(file);
+  return { ...file, transaction, drizzleWriter: createDrizzleWriter({ transaction }) };
 }
 test("upserts and deletes one or many rows with receipts", async () => {
-  const { client, drizzleWriter } = await setup();
+  const { drizzleWriter, close } = setup();
   try {
     const w = drizzleWriter(table, []);
     assert.deepEqual((await w.upsert({ id: "a", value: "one", revision: 1 })).next.value, "one");
@@ -40,11 +37,11 @@ test("upserts and deletes one or many rows with receipts", async () => {
     assert.equal((await w.delete({ id: "a" })).previous.id, "a");
     assert.equal((await w.deleteAll([{ id: "b" }, { id: "c" }])).length, 2);
   } finally {
-    client.close();
+    close();
   }
 });
 test("a capability contributes conditional writes and conflicts", async () => {
-  const { client, drizzleWriter } = await setup();
+  const { drizzleWriter, close } = setup();
   try {
     const cap = capability<{ revision: number }>()({ name: "revision", fields: ["revision"] });
     const conflict = new Error("conflict");
@@ -75,13 +72,13 @@ test("a capability contributes conditional writes and conflicts", async () => {
       /revision/,
     );
   } finally {
-    client.close();
+    close();
   }
 });
 test("two writer capabilities combine their fields, contributions, decisions and conflicts", async () => {
-  const { client, drizzleWriter } = await setup();
+  const { drizzleWriter, client, close } = setup();
   try {
-    await client.execute(
+    client.exec(
       "create table combined (id text primary key, value text not null, alpha integer not null default 10, beta integer not null default 20)",
     );
     const combined = sqliteTable("combined", {
@@ -160,11 +157,11 @@ test("two writer capabilities combine their fields, contributions, decisions and
       (error) => error instanceof TypeError && error.message === "Conflicting writer capability write decisions",
     );
   } finally {
-    client.close();
+    close();
   }
 });
 test("model writer uses the same Flow transaction and rolls back", async () => {
-  const { client, database, transaction } = await setup();
+  const { database, transaction, close } = setup();
   try {
     const Item = model<{ id: string; value: string; revision: number }>()({});
     const items = writer(Item);
@@ -203,12 +200,12 @@ test("model writer uses the same Flow transaction and rolls back", async () => {
       await app.stop();
     }
   } finally {
-    client.close();
+    close();
   }
 });
 
 test("conditional upsert applies capability conditions to the conflict update", async () => {
-  const { client, drizzleWriter } = await setup();
+  const { drizzleWriter, close } = setup();
   try {
     const cap = capability<{ revision: number }>()({ name: "revision", fields: ["revision"] });
     const conflict = new Error("conflict");
@@ -229,14 +226,14 @@ test("conditional upsert applies capability conditions to the conflict update", 
     assert.equal((await w.upsert({ id: "a", value: "second" })).next.revision, 2);
     await assert.rejects(w.upsert({ id: "a", value: "stale" }), (error) => error === conflict);
   } finally {
-    client.close();
+    close();
   }
 });
 
 test("an autoincrement key: a state without its key is a plain insert, a state with it a conflict update", async () => {
-  const { client, database, transaction } = await setup();
+  const { database, transaction, client, close } = setup();
   try {
-    await client.execute("create table counters (id integer primary key autoincrement, label text not null)");
+    client.exec("create table counters (id integer primary key autoincrement, label text not null)");
     const counters = sqliteTable("counters", {
       id: integer().primaryKey({ autoIncrement: true }),
       label: text().notNull(),
@@ -248,16 +245,14 @@ test("an autoincrement key: a state without its key is a plain insert, a state w
     assert.equal(renamed.next.id, 1);
     assert.deepEqual(await database.select().from(counters), [{ id: 1, label: "renamed" }]);
   } finally {
-    client.close();
+    close();
   }
 });
 
 test("the conflict update of a state with its key is limited by the capability's conditions, which a plain insert ignores", async () => {
-  const { client, database, transaction } = await setup();
+  const { database, transaction, client, close } = setup();
   try {
-    await client.execute(
-      "create table gated (id integer primary key autoincrement, label text not null, rev integer not null)",
-    );
+    client.exec("create table gated (id integer primary key autoincrement, label text not null, rev integer not null)");
     const gated = sqliteTable("gated", {
       id: integer().primaryKey({ autoIncrement: true }),
       label: text().notNull(),
@@ -280,12 +275,12 @@ test("the conflict update of a state with its key is limited by the capability's
     await assert.rejects(w.upsert({ id: 1, label: "d" }), (error) => error === conflict);
     assert.deepEqual(await database.select().from(gated), [{ id: 1, label: "c", rev: 1 }]);
   } finally {
-    client.close();
+    close();
   }
 });
 
 test("a stored write with nothing to update reads the row the key and conditions select", async () => {
-  const { client, drizzleWriter } = await setup();
+  const { drizzleWriter, close } = setup();
   try {
     await drizzleWriter(table, []).upsert({ id: "a", value: "x", revision: 1 });
     const cap = capability<object>()({ name: "touch", fields: [] });
@@ -312,15 +307,15 @@ test("a stored write with nothing to update reads the row the key and conditions
     );
     await assert.rejects(reading(1, false).upsert({ id: "missing" }), TypeError);
   } finally {
-    client.close();
+    close();
   }
 });
 
 test("a state without its key inserts, whatever it updates, and a partial key is refused", async () => {
-  const { client, database, transaction } = await setup();
+  const { database, transaction, client, close } = setup();
   try {
-    await client.execute("create table notes (id integer primary key autoincrement, note text)");
-    await client.execute("create table pairs (a text not null, b text not null, note text, primary key (a, b))");
+    client.exec("create table notes (id integer primary key autoincrement, note text)");
+    client.exec("create table pairs (a text not null, b text not null, note text, primary key (a, b))");
     const notes = sqliteTable("notes", { id: integer().primaryKey({ autoIncrement: true }), note: text() });
     const pairs = sqliteTable("pairs", { a: text().notNull(), b: text().notNull(), note: text() }, (table) => [
       primaryKey({ columns: [table.a, table.b] }),
@@ -343,14 +338,14 @@ test("a state without its key inserts, whatever it updates, and a partial key is
     assert.equal((await p.upsert({ a: "x", b: "y" })).next.b, "y");
     assert.equal((await database.select().from(pairs)).length, 1);
   } finally {
-    client.close();
+    close();
   }
 });
 
 test("stored: false without a key is a plain insert, and with its key a conflict-free insert or the capability's conflict", async () => {
-  const { client, database, transaction } = await setup();
+  const { database, transaction, client, close } = setup();
   try {
-    await client.execute("create table logs (id integer primary key autoincrement, entry text not null)");
+    client.exec("create table logs (id integer primary key autoincrement, entry text not null)");
     const logs = sqliteTable("logs", { id: integer().primaryKey({ autoIncrement: true }), entry: text().notNull() });
     const cap = capability<object>()({ name: "append", fields: [] });
     const conflict = new Error("exists");
@@ -373,12 +368,12 @@ test("stored: false without a key is a plain insert, and with its key a conflict
       ],
     );
   } finally {
-    client.close();
+    close();
   }
 });
 
 test("a state value without a column is refused before anything is written", async () => {
-  const { client, database, drizzleWriter } = await setup();
+  const { database, drizzleWriter, close } = setup();
   try {
     const w = drizzleWriter(table, []);
     const valid = { id: "a", value: "one", revision: 1 };
@@ -394,14 +389,14 @@ test("a state value without a column is refused before anything is written", asy
     // The entity name of a managed state is the model's constant, which a table need not repeat.
     assert.deepEqual((await w.upsert({ entity: "item", ...valid })).next, { entity: "item", ...valid });
   } finally {
-    client.close();
+    close();
   }
 });
 
 test("an undefined field clears its column and an omitted one keeps it", async () => {
-  const { client, database, drizzleWriter } = await setup();
+  const { database, drizzleWriter, client, close } = setup();
   try {
-    await client.execute(
+    client.exec(
       "create table notes (id text primary key, title text not null default 'untitled', note text, origin text default 'web')",
     );
     const notes = sqliteTable("notes", {
@@ -422,6 +417,6 @@ test("an undefined field clears its column and an omitted one keeps it", async (
     // A column that cannot be empty has no absent value to store.
     assert.equal((await save({ id: "a", title: undefined as never })).next.title, "two");
   } finally {
-    client.close();
+    close();
   }
 });

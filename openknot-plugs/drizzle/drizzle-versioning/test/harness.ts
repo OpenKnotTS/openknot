@@ -1,20 +1,17 @@
+import { drizzleFile } from "../../drizzle-uow/test/drizzle-file.ts";
 import { drizzleVersioning } from "../src/index.ts";
-import { createClient } from "@libsql/client";
-import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow";
+import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow/sqlite";
 import { transaction as transactionContract } from "@openknot-ts/drizzle-writer";
 import type { WriterTransaction } from "@openknot-ts/drizzle-writer";
 import { defaultUnitOfWork } from "@openknot-ts/flow";
 import "@openknot-ts/flow/wire";
 import { composeModule, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
 import type { Application } from "@openknot-ts/wire";
-import { drizzle } from "drizzle-orm/libsql";
 
-/** An in-memory libSQL database with one table, and the Unit of Work over it. */
-export async function sqlite(ddl: string) {
-  const client = createClient({ url: ":memory:" });
-  await client.execute(ddl);
-  const database = drizzle({ client });
-  return { client, database, transaction: drizzleUnitOfWork({ database }) };
+/** A SQLite file with one table, and the Unit of Work over it. */
+export function sqlite(ddl: string) {
+  const file = drizzleFile(ddl);
+  return { ...file, transaction: drizzleUnitOfWork(file) };
 }
 
 /**

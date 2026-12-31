@@ -45,7 +45,7 @@ curl http://127.0.0.1:3000/trpc/getState \
   -H 'Authorization: Bearer example-token'
 ```
 
-`createRole` returns the role once committed; the listener then creates `{ id: "r1", action: 'Created role "Dispatcher"' }`, which `getState` shows. SQLite runs in memory, so data resets on restart. Ctrl+C stops cleanly at any point.
+`createRole` returns the role once committed; the listener then creates `{ id: "r1", action: 'Created role "Dispatcher"' }`, which `getState` shows. SQLite keeps the data in a temporary file that is removed at shutdown, so data resets on restart. Ctrl+C stops cleanly at any point.
 
 ## Configuration
 

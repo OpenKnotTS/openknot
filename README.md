@@ -293,7 +293,7 @@ The [quick-start](example/quick-start/README.md) shows the model writer in an ap
 
 #### Known limitations
 
-- The Drizzle writer supports SQLite/libSQL and PostgreSQL only. The dialect is not checked at startup; a mismatch surfaces at the first write.
+- The Drizzle writer supports SQLite, through `node:sqlite`, and PostgreSQL only. The dialect is not checked at startup; a mismatch surfaces at the first write.
 - A raw `db.update`, or a bulk update through `writer<F>()`, bypasses the capabilities: no version check.
 - Database triggers that enforce capabilities independently of the writer may come later.
 
@@ -305,8 +305,8 @@ Each plug keeps its SDK's options and types, and adds dependency injection, mana
 | --- | --- |
 | HTTP hosts | [`fastify-server`](openknot-plugs/fastify/fastify-server/README.md), [`knot-http-node`](openknot-plugs/knot/knot-http-node/README.md), [`knot-http-bun`](openknot-plugs/knot/knot-http-bun/README.md), [`knot-cors`](openknot-plugs/knot/knot-cors/README.md) |
 | Protocols | [`trpc-router`](openknot-plugs/trpc/trpc-router/README.md), [`trpc-context`](openknot-plugs/trpc/trpc-context/README.md), [`trpc-fastify`](openknot-plugs/trpc/trpc-fastify/README.md), [`trpc-knot-server-handler`](openknot-plugs/trpc/trpc-knot-server-handler/README.md), [`knot-rest`](openknot-plugs/knot/knot-rest/README.md), [`knot-rest-fastify`](openknot-plugs/knot/knot-rest-fastify/README.md), [`knot-rest-http-node`](openknot-plugs/knot/knot-rest-http-node/README.md), [`knot-rest-http-bun`](openknot-plugs/knot/knot-rest-http-bun/README.md) |
-| Data | [`drizzle-uow`](openknot-plugs/drizzle/drizzle-uow/README.md), [`drizzle-writer`](openknot-plugs/drizzle/drizzle-writer/README.md), [`drizzle-versioning`](openknot-plugs/drizzle/drizzle-versioning/README.md), [`drizzle-outbox`](openknot-plugs/drizzle/drizzle-outbox/README.md), [`drizzle-inbox`](openknot-plugs/drizzle/drizzle-inbox/README.md), [`postgres-client`](openknot-plugs/postgres/postgres-client/README.md) |
-| Messaging | [`rabbitmq`](openknot-plugs/rabbitmq/README.md), [`knot-pubsub`](openknot-plugs/knot/knot-pubsub/README.md) |
+| Data | [`sql-uow`](openknot-plugs/sql/sql-uow/README.md), [`sql-outbox`](openknot-plugs/sql/sql-outbox/README.md), [`sql-inbox`](openknot-plugs/sql/sql-inbox/README.md), [`sql-broker`](openknot-plugs/sql/sql-broker/README.md), [`sql-lock`](openknot-plugs/sql/sql-lock/README.md), [`drizzle-uow`](openknot-plugs/drizzle/drizzle-uow/README.md), [`drizzle-writer`](openknot-plugs/drizzle/drizzle-writer/README.md), [`drizzle-versioning`](openknot-plugs/drizzle/drizzle-versioning/README.md), [`drizzle-outbox`](openknot-plugs/drizzle/drizzle-outbox/README.md), [`drizzle-broker`](openknot-plugs/drizzle/drizzle-broker/README.md), [`drizzle-lock`](openknot-plugs/drizzle/drizzle-lock/README.md), [`drizzle-inbox`](openknot-plugs/drizzle/drizzle-inbox/README.md), [`postgres-client`](openknot-plugs/postgres/postgres-client/README.md) |
+| Messaging | [`knot-broker`](openknot-plugs/knot/knot-broker/README.md), [`rabbitmq`](openknot-plugs/rabbitmq/README.md), [`knot-pubsub`](openknot-plugs/knot/knot-pubsub/README.md) |
 | Redis | [`redis-client`](openknot-plugs/redis/redis-client/README.md), [`redis-lock`](openknot-plugs/redis/redis-lock/README.md), [`redis-pubsub`](openknot-plugs/redis/redis-pubsub/README.md), [`redis-replication`](openknot-plugs/redis/redis-replication/README.md) |
 | Health | [`knot-health`](openknot-plugs/knot/knot-health/README.md), [`knot-health-bun`](openknot-plugs/knot/knot-health-bun/README.md) |
 | Identity | [`auth0-actor`](openknot-plugs/auth0/auth0-actor/README.md), [`auth0-authentication`](openknot-plugs/trpc/middleware/auth0-authentication/README.md) |

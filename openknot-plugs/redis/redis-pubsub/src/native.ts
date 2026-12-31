@@ -37,12 +37,20 @@ export interface RedisPubSub<Key, Message> {
   subscribe(key: Key, options?: DeliveryOptions): Promise<AsyncIterableIterator<Message, void>>;
 }
 
-async function until<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  signal.throwIfAborted();
+async function until<T>(work: Promise<T>, ...signals: readonly AbortSignal[]): Promise<T> {
   const aborted = Promise.withResolvers<never>();
-  const abort = () => aborted.reject(signal.reason);
-  signal.addEventListener("abort", abort, { once: true });
-  return Promise.race([work, aborted.promise]).finally(() => signal.removeEventListener("abort", abort));
+  const abort = (event: Event) => aborted.reject((event.target as AbortSignal).reason);
+  for (const signal of signals) {
+    signal.throwIfAborted();
+  }
+  for (const signal of signals) {
+    signal.addEventListener("abort", abort, { once: true });
+  }
+  return Promise.race([work, aborted.promise]).finally(() => {
+    for (const signal of signals) {
+      signal.removeEventListener("abort", abort);
+    }
+  });
 }
 
 /**
@@ -164,8 +172,10 @@ export async function redisPubSub<Key, Message>(
       async subscribe(key: Key, execution: DeliveryOptions = {}): Promise<AsyncIterableIterator<Message, void>> {
         available();
         const { signal } = execution;
-        const stop = signal === undefined ? outage.signal : AbortSignal.any([outage.signal, signal]);
-        stop.throwIfAborted();
+        const stops = signal === undefined ? [outage.signal] : [outage.signal, signal];
+        for (const stop of stops) {
+          stop.throwIfAborted();
+        }
         const name = channel(key);
         const joining = join(name);
         let messages: AsyncIterableIterator<Message, void>;
@@ -176,7 +186,7 @@ export async function redisPubSub<Key, Message>(
           throw error;
         }
         try {
-          await until(joining, stop);
+          await until(joining, ...stops);
         } catch (error) {
           await messages.return?.();
           throw error;

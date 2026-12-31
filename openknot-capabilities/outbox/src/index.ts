@@ -17,16 +17,26 @@ import { randomUUID } from "node:crypto";
 export interface OutboxRecord {
   readonly id: string;
   readonly name: string;
+  /** Records of one name and lane are delivered in order, one owner at a time; lanes do not wait for each other. */
+  readonly lane?: number;
   readonly message: unknown;
   readonly propagation?: PropagationCarrier | undefined;
 }
 
-/** A record whose sends keep failing; it holds back the later records of its name until delivered or discarded. */
+/** A record as its owner receives it. */
+export interface ClaimedRecord extends OutboxRecord {
+  /** How many deliveries have failed so far. */
+  readonly attempts: number;
+}
+
+/** A record whose deliveries keep failing; unless it is set aside, it holds back the later records of its lane. */
 export interface StuckRecord {
   readonly id: string;
   readonly name: string;
   readonly attempts: number;
   readonly error: string | undefined;
+  /** Whether it is no longer delivered, and holds back nothing, until it is retried or discarded. */
+  readonly setAside: boolean;
 }
 
 /** Durable storage for outbox records, implemented by a store plug over the application's database. */
@@ -34,55 +44,70 @@ export interface OutboxStore {
   /** Stores records in the current Unit of Work's native transaction, and rejects outside one. */
   save(records: readonly OutboxRecord[]): Promise<void>;
   /**
-   * Claims up to `limit` of the oldest records of a name for an owner, in insertion order, unless another owner holds
-   * an unexpired claim on that name. Claims expire by the database's clock.
+   * Claims up to `limit` of the oldest records of a name's lane, by default `0`, for an owner, in insertion order,
+   * unless another owner holds an unexpired claim on that lane. Claims expire by the database's clock.
    */
-  claim(name: string, owner: string, limit: number): Promise<readonly OutboxRecord[]>;
+  claim(name: string, owner: string, limit: number, lane?: number): Promise<readonly ClaimedRecord[]>;
   /**
    * Extends the owner's claim on these records by a full lease, by the database's clock. False when any of them is no
-   * longer claimed by that owner, as when its lease ended and another owner took the name over.
+   * longer claimed by that owner, as when its lease ended and another owner took the lane over.
    */
   renew(ids: readonly string[], owner: string): Promise<boolean>;
   /**
-   * Who holds the name, answered by one atomic read of the database's clock: `undefined` when the name has no pending
-   * record, `0` when it has some that no other owner holds, so a claim can take them now, and otherwise the milliseconds
-   * until the last claim of another owner ends and the name can be claimed. Never a value a claim could contradict
-   * without another owner or a new record having intervened.
+   * Who holds a name's lane, answered by one atomic read of the database's clock: `undefined` when the lane has no
+   * pending record, `0` when it has some that no other owner holds, so a claim can take them now, and otherwise the
+   * milliseconds until the last claim of another owner, or the wait after a failure, ends and the lane can be claimed.
+   * Never a value a claim could contradict without another owner or a new record having intervened.
    */
-  heldFor(name: string, owner: string): Promise<number | undefined>;
+  heldFor(name: string, owner: string, lane?: number): Promise<number | undefined>;
+  /** The lanes of a name that have pending records, held or not. */
+  lanes(name: string): Promise<readonly number[]>;
   /** Removes delivered records. */
   complete(ids: readonly string[]): Promise<void>;
-  /** Records a failed send and releases the owner's claim; a record another owner took over is left untouched. */
-  attempted(id: string, owner: string, error: string): Promise<void>;
+  /**
+   * Records a failed delivery and releases the owner's claim; a record another owner took over is left untouched. With
+   * `waitMs`, no owner can claim the record's lane for that long.
+   */
+  attempted(id: string, owner: string, error: string, waitMs?: number): Promise<void>;
+  /** Records a failed delivery and sets the owner's record aside: no claim takes it until it is retried. */
+  setAside(id: string, owner: string, error: string): Promise<void>;
   /** Releases the owner's claims without counting an attempt; claims of other owners are left untouched. */
   release(ids: readonly string[], owner: string): Promise<void>;
-  /** Records with at least `attempts` failed sends, of one name or all. */
+  /** Records with at least `attempts` failed deliveries, of one name or all, also those set aside. */
   stuck(attempts: number, name?: string): Promise<readonly StuckRecord[]>;
+  /**
+   * Makes a failed record pending in its old place, without its failures and the wait after them; answers its name, if
+   * it still exists.
+   */
+  retry(id: string): Promise<string | undefined>;
   /** Removes a record without delivering it. */
   discard(id: string): Promise<void>;
 }
 
 export const outboxStore = unit.contract<OutboxStore>();
 
-/** Operations on undelivered records: what is stuck, discarding one, and delivering a name again now. */
+/** Operations on undelivered records: what is stuck, retrying or discarding one, and delivering a name again now. */
 export interface OutboxControl {
   stuck(attempts: number, name?: string): Promise<readonly StuckRecord[]>;
+  retry(id: string): Promise<void>;
   discard(id: string): Promise<void>;
   deliver(name: string): void;
 }
 
-interface Dispatchers {
+export interface OutboxDispatchers {
+  /** Fails when the application already delivers the name. */
   register(name: string, deliver: () => void): void;
   deliver(name: string): void;
 }
 
-const dispatchers = unit({
-  factory: (): Dispatchers => {
+/** What delivers each name of the store in this application: `outbox()`, or a plug that reads the store itself. */
+export const outboxDispatchers = unit({
+  factory: (): OutboxDispatchers => {
     const names = new Map<string, () => void>();
     return Object.freeze({
       register(name: string, deliver: () => void) {
         if (names.has(name)) {
-          throw new TypeError(`outbox() name '${name}' is declared more than once.`);
+          throw new TypeError(`Outbox name '${name}' is declared more than once.`);
         }
         names.set(name, deliver);
       },
@@ -94,10 +119,16 @@ const dispatchers = unit({
 });
 
 export const outboxControl = unit({
-  requirements: { store: outboxStore, dispatchers },
+  requirements: { store: outboxStore, dispatchers: outboxDispatchers },
   factory: ({ store, dispatchers }): OutboxControl =>
     Object.freeze({
       stuck: (attempts: number, name?: string) => store.stuck(attempts, name),
+      async retry(id: string) {
+        const name = await store.retry(id);
+        if (name !== undefined) {
+          dispatchers.deliver(name);
+        }
+      },
       discard: (id: string) => store.discard(id),
       deliver: (name: string) => dispatchers.deliver(name),
     }),
@@ -167,7 +198,7 @@ export function outbox<M, R extends Requirements>(options: OutboxOptions<M, R>) 
       outboxTracing: optional(trace),
       outboxLogger: logger,
       outboxFailures: unattendedFailures,
-      outboxDispatchers: dispatchers,
+      outboxDispatchers,
     } as Requirements,
     async initialize(dependencies) {
       const {
@@ -182,7 +213,7 @@ export function outbox<M, R extends Requirements>(options: OutboxOptions<M, R>) 
         readonly outboxTracing: Tracing | undefined;
         readonly outboxLogger: Logger;
         readonly outboxFailures: UnattendedFailures;
-        readonly outboxDispatchers: Dispatchers;
+        readonly outboxDispatchers: OutboxDispatchers;
       };
       const implementation = (native.bind as (context: object) => unknown)(Object.freeze(requirements));
       if (!isBroker(implementation)) {

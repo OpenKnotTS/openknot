@@ -1,4 +1,4 @@
-import type { RoleEvent, LogEvent } from "../behavior/events.ts";
+import type { RoleEvent } from "../behavior/events.ts";
 import type { LogState } from "../behavior/models/log.ts";
 import { Role } from "../behavior/models/role.ts";
 import { error, reader } from "@openknot-ts/behavior";
@@ -14,7 +14,6 @@ export const saveLogWriter = writer<(log: LogState) => Promise<Upserted<LogState
 
 // Messaging
 export const rolePublisher = publisher<RoleEvent>();
-export const logPublisher = publisher<LogEvent>();
 
 // Access
 export const userHasAccessToRole = reader<(userId: string | undefined) => Promise<boolean>>();

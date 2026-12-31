@@ -1,43 +1,56 @@
-import { createClient } from "@libsql/client";
-import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow";
+import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow/sqlite";
 import { healthCheck } from "@openknot-ts/health";
-import { resource, unit } from "@openknot-ts/wire";
-import { drizzle } from "drizzle-orm/libsql";
+import { config, resource, unit } from "@openknot-ts/wire";
+import { drizzle } from "drizzle-orm/node-sqlite";
+import { readFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
 
-// A local in-memory SQLite database, created with its tables at startup.
+export const databaseConfig = config({ DATABASE_URL: z.string().min(1).default("file:quick-start.db") });
+
+const schema = new URL("../../../schema.sql", import.meta.url);
+
+// A local SQLite file, which other instances of the application share. A connection waits half a second for their locks.
+const connect = unit({
+  requirements: { databaseConfig },
+  factory:
+    ({ databaseConfig }) =>
+    () =>
+      drizzle({ client: new DatabaseSync(databaseConfig.DATABASE_URL, { timeout: 500 }) }),
+});
+
 export const database = resource({
-  async initialize() {
-    const client = createClient({ url: ":memory:" });
+  requirements: { connect },
+  async initialize({ connect }) {
+    const tables = await readFile(schema, "utf8");
+    const database = connect();
 
     try {
-      await client.executeMultiple(`
-        CREATE TABLE roles (id TEXT PRIMARY KEY, name TEXT NOT NULL, active INTEGER NOT NULL, version INTEGER NOT NULL);
-        CREATE TABLE logs (id TEXT PRIMARY KEY, action TEXT NOT NULL);
-      `);
-
-      return {
-        value: drizzle({ client }),
-        release() {
-          client.close();
-        },
-      };
+      database.$client.exec(tables);
     } catch (error) {
-      client.close();
+      database.$client.close();
       throw error;
     }
+
+    return {
+      value: database,
+      release() {
+        database.$client.close();
+      },
+    };
   },
 });
 
 export const transaction = unit({
-  requirements: { database },
-  factory: ({ database }) => drizzleUnitOfWork({ database }),
+  requirements: { database, connect },
+  factory: ({ database, connect }) => drizzleUnitOfWork({ database, connect }),
 });
 
 export const databaseHealth = healthCheck({
   name: "database",
   requirements: { database },
   check: async ({ database }) => {
-    await database.$client.execute("SELECT 1");
+    database.$client.exec("SELECT 1");
     return "up";
   },
 });

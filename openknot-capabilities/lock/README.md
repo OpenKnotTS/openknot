@@ -1,6 +1,6 @@
 # Lock
 
-`@openknot-ts/lock` defines `lock.tryRun(name, { leaseMs }, work)`: exclusive, non-blocking execution across instances. A second caller gets `{ acquired: false }` instead of waiting. The lease uses the store's native expiry, without renewal or application timers, so a crashed holder cannot block others forever; the work receives a fencing token, a number greater than every earlier holder's. Implementations: `@openknot-ts/redis-lock` and `@openknot-ts/knot-lock` (in process).
+`@openknot-ts/lock` defines `lock.tryRun(name, { leaseMs }, work)`: exclusive, non-blocking execution across instances. A second caller gets `{ acquired: false }` instead of waiting. The lease uses the store's native expiry, without renewal or application timers, so a crashed holder cannot block others forever; the work receives a fencing token, a number greater than every earlier holder's. Implementations: `@openknot-ts/sql-lock` and `@openknot-ts/drizzle-lock` over the application's own database, `@openknot-ts/redis-lock`, and `@openknot-ts/knot-lock` (in process).
 
 `@openknot-ts/replication` uses the lock only to serialize hydration. Each successful hydration generates its own holder with `randomUUID()` and uses that holder to fence store writes, clear and complete markers, and to gate a delayed completion against its originating hydration. The lock owns lease exclusion, expiry, and release. Because the lease is not renewed, a replication's `leaseMs` must exceed its longest load.
 

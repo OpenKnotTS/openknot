@@ -14,7 +14,6 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@libsql/client": "catalog:",
     "@modular/behavior": "workspace:*",
     "@modular/flow": "workspace:*",
     "@openknot-ts/behavior": "workspace:*",

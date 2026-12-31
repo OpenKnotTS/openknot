@@ -21,8 +21,11 @@ import {
   unit,
 } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { EventEmitter, on } from "node:events";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 async function* empty(): AsyncIterable<never> {}
 
@@ -665,4 +668,57 @@ test("open subscriptions end once the application begins stopping, before its sh
   await app.stop();
   assert.equal(endedBeforeShutdown, true);
   assert.deepEqual(await reading, { done: true, value: undefined });
+});
+
+/** Collects garbage and lets what waited for it run. */
+async function collect(): Promise<void> {
+  const gc = (globalThis as { gc?: (options: object) => void }).gc ?? assert.fail("run with node --expose-gc");
+  for (let turn = 0; turn < 3; turn++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    gc({ type: "major", execution: "sync", flavor: "last-resort" });
+  }
+}
+
+/** A topic whose streams are held by nothing but their signal, and tell when it aborts. */
+async function signalled() {
+  const changes = topic<"roles", number>()({});
+  const reasons: unknown[] = [];
+  const output = plug({
+    port: changes,
+    bind: () => ({
+      publish: () => undefined,
+      subscribe: (_key, { signal }) => {
+        signal.addEventListener("abort", (event) => reasons.push((event.target as AbortSignal).reason), { once: true });
+        return empty();
+      },
+    }),
+  });
+  const app = await runApplication(
+    defineApplication({ modules: [provideFlow([changes]), composeModule({ providers: { output } })] }),
+    { stopOn: [] },
+  );
+  return {
+    app,
+    reasons,
+    subscribe: (signal: AbortSignal) => app.resolve(changes).subscribe({ input: "roles", signal }),
+  };
+}
+
+test("an open stream's signal survives garbage collection and follows its caller and the application", async () => {
+  const { app, reasons, subscribe } = await signalled();
+  const [first, second] = [new AbortController(), new AbortController()];
+  await subscribe(first.signal);
+  await subscribe(second.signal);
+  await collect();
+  first.abort("left");
+  assert.deepEqual(reasons, ["left"]);
+  await app.stop();
+  assert.equal(reasons.length, 2);
+});
+
+test("ended streams leave nothing with the application", async () => {
+  const fixture = fileURLToPath(new URL("./fixtures/stream-memory.ts", import.meta.url));
+  const { stdout } = await promisify(execFile)(process.execPath, ["--expose-gc", fixture]);
+  // A record in Node.js for each stream takes about 180 bytes.
+  assert.ok(stdout !== "" && Number(stdout) < 90, `${stdout} bytes each`);
 });

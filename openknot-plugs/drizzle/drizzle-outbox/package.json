@@ -39,14 +39,16 @@
   },
   "peerDependencies": {
     "@openknot-ts/drizzle-uow": "workspace:^",
+    "@openknot-ts/flow": "workspace:^",
     "@openknot-ts/outbox": "workspace:^",
     "@openknot-ts/wire": "workspace:^"
   },
   "dependencies": {
+    "@openknot-ts/sql-outbox": "workspace:*",
+    "@openknot-ts/sql-uow": "workspace:*",
     "drizzle-orm": "catalog:"
   },
   "devDependencies": {
-    "@libsql/client": "catalog:",
     "@openknot-ts/behavior": "workspace:*",
     "@openknot-ts/drizzle-uow": "workspace:*",
     "@openknot-ts/flow": "workspace:*",

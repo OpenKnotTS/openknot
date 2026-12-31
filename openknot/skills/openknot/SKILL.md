@@ -147,8 +147,9 @@ Each line of the sheet has one place. Nothing is decided again here; if a line f
 | one at a time across instances; sent once saved; handled once although delivered twice; two edits at once | `@openknot-ts/lock`, `@openknot-ts/outbox`, `@openknot-ts/inbox`, `@openknot-ts/versioning` |
 | read faster; a copy in every instance | `@openknot-ts/cache`, `@openknot-ts/replication` |
 | logs, failures nobody receives, traces, health | `@openknot-ts/logging`, `@openknot-ts/error-reporting`, `@openknot-ts/tracing`, `@openknot-ts/health` |
-| RabbitMQ, Redis, PostgreSQL | `@openknot-ts/rabbitmq`, `@openknot-ts/redis-client`, `@openknot-ts/postgres-client`, `@openknot-ts/drizzle-uow` |
-| delivery of a `topic` or `broadcast` | `@openknot-ts/knot-pubsub` in one instance, `@openknot-ts/redis-pubsub` across them |
+| RabbitMQ, Redis, PostgreSQL | `@openknot-ts/rabbitmq`, `@openknot-ts/redis-client`, `@openknot-ts/postgres-client`, `@openknot-ts/drizzle-uow`, or `@openknot-ts/sql-uow` for plain SQL |
+| delivery of a `topic` or `broadcast` | `@openknot-ts/knot-pubsub` in one instance, `@openknot-ts/knot-broker` or `@openknot-ts/redis-pubsub` across them |
+| events to queues without a broker server | `@openknot-ts/knot-broker`, stored by `@openknot-ts/drizzle-broker` and `@openknot-ts/drizzle-outbox`, or `@openknot-ts/sql-broker` and `@openknot-ts/sql-outbox`; `@openknot-ts/drizzle-inbox` or `@openknot-ts/sql-inbox` for listeners that must not repeat |
 | tRPC, REST, who calls | `@openknot-ts/trpc-router`, `@openknot-ts/knot-rest`, `@openknot-ts/auth0-actor` |
 
 **Is a part needed?** Judge a part that exists, and a question about one, as if you made it today. Read the README and the `src` of the OpenKnot package for its need, and put two paths side by side: the one in the code, and the shortest one from what OpenKnot already gives. What the second path does without is not needed, and that is the answer, with the path that replaces it. What stays names the current requirement that OpenKnot does not cover. That the application does not start without a part says that it is wired, not that it is needed.

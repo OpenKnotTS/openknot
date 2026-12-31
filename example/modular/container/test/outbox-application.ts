@@ -98,10 +98,7 @@ export async function createSchema(schema: string): Promise<void> {
   await withClient((client) =>
     client.query(`
       CREATE SCHEMA ${schema};
-      CREATE TABLE ${schema}.orders (id text PRIMARY KEY, name text NOT NULL);
-      CREATE TABLE ${schema}.openknot_outbox (sequence bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        id text NOT NULL UNIQUE, name text NOT NULL, message text NOT NULL, propagation text,
-        attempts integer NOT NULL DEFAULT 0, error text, claimed_by text, claimed_until bigint);`),
+      CREATE TABLE ${schema}.orders (id text PRIMARY KEY, name text NOT NULL);`),
   );
 }
 

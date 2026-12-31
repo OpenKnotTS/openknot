@@ -31,7 +31,7 @@ const execute = promisify(execFile);
 const docker = (args: readonly string[]) => execute("docker", args);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** A fresh schema with the order and outbox tables, dropped after the test. */
+/** A fresh schema with the order table, dropped after the test. */
 async function setup(t: TestContext) {
   const schema = `openknot_outbox_${randomUUID().slice(0, 8)}`;
   await createSchema(schema);

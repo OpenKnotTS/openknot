@@ -1,39 +1,34 @@
-import { drizzleOutbox } from "../src/sqlite.ts";
-import { createClient } from "@libsql/client";
+import { drizzleOutbox, outboxTable } from "../src/sqlite.ts";
 import { success } from "@openknot-ts/behavior";
-import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow";
+import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow/sqlite";
 import { command, defaultUnitOfWork, publisher, writer } from "@openknot-ts/flow";
 import type {} from "@openknot-ts/flow/wire";
 import { outbox } from "@openknot-ts/outbox";
 import { composeModule, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
-import { drizzle } from "drizzle-orm/libsql";
+import { drizzle } from "drizzle-orm/node-sqlite";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 interface RoleCreated {
   readonly type: "role-created";
   readonly name: string;
 }
 
-// A file database with the application's table and the outbox table
+// A file database with the application's table; the store creates its own
 const roles = sqliteTable("roles", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
 });
 
 const directory = await mkdtemp(join(tmpdir(), "openknot-outbox-example-"));
-const client = createClient({ url: `file:${join(directory, "app.db")}` });
+const connect = () => drizzle({ client: new DatabaseSync(join(directory, "app.db"), { timeout: 500 }) });
+const database = connect();
 
-await client.executeMultiple(`
-  CREATE TABLE roles (id TEXT PRIMARY KEY, name TEXT NOT NULL);
-  CREATE TABLE openknot_outbox (sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
-    message TEXT NOT NULL, propagation TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, claimed_by TEXT, claimed_until INTEGER);
-`);
-
-const database = drizzle({ client });
+database.$client.exec("CREATE TABLE roles (id TEXT PRIMARY KEY, name TEXT NOT NULL)");
 
 // The command saves a role and publishes an event in the same transaction.
 const roleEvents = publisher<RoleCreated>();
@@ -52,7 +47,7 @@ const createRole = command<{ readonly id: string; readonly name: string }>()({
 const bus = new EventEmitter<{ roleCreated: [RoleCreated, string | undefined] }>();
 bus.on("roleCreated", (event, messageId) => console.log(`delivered ${event.name} as ${messageId}`));
 
-const transaction = unit({ factory: () => drizzleUnitOfWork({ database }) });
+const transaction = unit({ factory: () => drizzleUnitOfWork({ database, connect }) });
 
 const roleEventsBus = plug({
   port: roleEvents,
@@ -95,8 +90,7 @@ await delivered;
 
 await app.stop();
 
-const remaining = await client.execute("SELECT count(*) AS count FROM openknot_outbox");
-console.log("undelivered:", remaining.rows[0]!.count);
+console.log("undelivered:", await database.$count(outboxTable));
 
-client.close();
+database.$client.close();
 await rm(directory, { recursive: true, force: true });

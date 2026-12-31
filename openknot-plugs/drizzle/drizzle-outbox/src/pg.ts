@@ -1,43 +1,35 @@
-import { drizzleOutboxOf } from "./store.ts";
-import type { SQL } from "drizzle-orm";
-import { sql } from "drizzle-orm";
+import type { PostgresDatabase, PostgresSession } from "@openknot-ts/drizzle-uow";
+import { postgresRows } from "@openknot-ts/drizzle-uow";
+import { postgres, postgresClaimLock, sqlOutboxOver } from "@openknot-ts/sql-outbox";
 import { bigint, index, integer, pgTable, text } from "drizzle-orm/pg-core";
 
-export type { DrizzleOutboxOptions } from "./store.ts";
+export type { SqlOutboxOptions as DrizzleOutboxOptions } from "@openknot-ts/sql-outbox";
 
-/** The outbox table; add it to the application's schema so its migrations create it. */
+/** The outbox table. The store creates it; list it in a schema that Drizzle migrates. */
 export const outboxTable = pgTable(
   "openknot_outbox",
   {
     sequence: bigint("sequence", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
     id: text("id").notNull().unique(),
     name: text("name").notNull(),
+    lane: integer("lane").notNull().default(0),
     message: text("message").notNull(),
     propagation: text("propagation"),
     attempts: integer("attempts").notNull().default(0),
     error: text("error"),
     claimedBy: text("claimed_by"),
     claimedUntil: bigint("claimed_until", { mode: "number" }),
+    setAsideAt: bigint("set_aside_at", { mode: "number" }),
   },
-  (table) => [index("openknot_outbox_name_sequence").on(table.name, table.sequence)],
+  (table) => [index("openknot_outbox_name_lane_sequence").on(table.name, table.lane, table.sequence)],
 );
 
-interface PostgresDatabase {
-  execute(query: SQL, mode: "objects"): PromiseLike<readonly Readonly<Record<string, unknown>>[]>;
-  transaction<T>(work: (session: PostgresDatabase) => Promise<T>): Promise<T>;
-}
-
 /** The outbox store over PostgreSQL, saving records in the Drizzle Unit of Work's transaction. */
-export const drizzleOutbox = drizzleOutboxOf<PostgresDatabase>({
-  now: sql`(extract(epoch from statement_timestamp()) * 1000)::bigint`,
-  rows: async (database, query) => database.execute(query, "objects"),
-  // The lock is a statement of its own: the claim after it then reads what the claim that held the lock committed.
-  claim: (database, name, query) =>
+export const drizzleOutbox = sqlOutboxOver<PostgresSession, PostgresDatabase>(postgres, {
+  rows: postgresRows,
+  claim: (database, lane, text, values) =>
     database.transaction(async (session) => {
-      await session.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`openknot_outbox:${name}`}, 0))`,
-        "objects",
-      );
-      return session.execute(query, "objects");
+      await postgresRows(session, postgresClaimLock, [lane]);
+      return postgresRows(session, text, values);
     }),
 });

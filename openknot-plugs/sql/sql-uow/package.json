@@ -1,0 +1,65 @@
+{
+  "name": "@openknot-ts/sql-uow",
+  "version": "0.0.10-preview",
+  "type": "module",
+  "description": "PostgreSQL and SQLite transactions for OpenKnot Unit of Work, in plain SQL.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OpenKnotTS/openknot.git",
+    "directory": "openknot-plugs/sql/sql-uow"
+  },
+  "packageManager": "pnpm@10.20.0",
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./sqlite": {
+      "types": "./dist/sqlite.d.ts",
+      "import": "./dist/sqlite.js"
+    },
+    "./pg": {
+      "types": "./dist/pg.d.ts",
+      "import": "./dist/pg.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc --noEmit",
+    "test": "node --test --test-isolation=none test/*.test.ts",
+    "test:postgres": "node --test --test-isolation=none test/postgres.integration.ts",
+    "prepack": "pnpm build"
+  },
+  "peerDependencies": {
+    "@openknot-ts/flow": "workspace:^",
+    "@openknot-ts/wire": "workspace:^",
+    "@types/pg": "catalog:",
+    "pg": "catalog:"
+  },
+  "peerDependenciesMeta": {
+    "@types/pg": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@openknot-ts/flow": "workspace:*",
+    "@openknot-ts/wire": "workspace:*",
+    "@types/node": "catalog:",
+    "@types/pg": "catalog:",
+    "pg": "catalog:",
+    "typescript": "catalog:"
+  }
+}

@@ -391,9 +391,9 @@ for (const file of ["example/modular/container/src/serve.ts", "example/quick-sta
           data.N[id]!.children.forEach(inKnot);
         }
       };
-      const inLayer = (ref: { id: string; children: (typeof ref)[] }): void => {
+      const inLayer = (ref: { id: string; children: (typeof ref)[]; members?: (typeof ref)[] }): void => {
         drawn.add(ref.id);
-        ref.children.forEach(inLayer);
+        [...ref.children, ...(ref.members ?? [])].forEach(inLayer);
       };
       [...data.rootLayout.columns.flat(), ...Object.keys(data.infrastructure)].forEach(inKnot);
       assert.ok(drawn.has(`n${router.id}`));

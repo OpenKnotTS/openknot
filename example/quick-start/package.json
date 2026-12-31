@@ -10,28 +10,32 @@
     "start": "node --env-file-if-exists=.env src/index.ts"
   },
   "dependencies": {
-    "@libsql/client": "catalog:",
     "@openknot-ts/behavior": "workspace:*",
+    "@openknot-ts/drizzle-broker": "workspace:*",
+    "@openknot-ts/drizzle-inbox": "workspace:*",
+    "@openknot-ts/drizzle-outbox": "workspace:*",
     "@openknot-ts/drizzle-uow": "workspace:*",
+    "@openknot-ts/drizzle-versioning": "workspace:*",
+    "@openknot-ts/drizzle-writer": "workspace:*",
     "@openknot-ts/flow": "workspace:*",
     "@openknot-ts/health": "workspace:*",
+    "@openknot-ts/inbox": "workspace:*",
+    "@openknot-ts/knot-broker": "workspace:*",
     "@openknot-ts/knot-health": "workspace:*",
     "@openknot-ts/knot-http-node": "workspace:*",
-    "@openknot-ts/tracing": "workspace:*",
     "@openknot-ts/trpc-context": "workspace:*",
     "@openknot-ts/trpc-knot-server-handler": "workspace:*",
     "@openknot-ts/trpc-router": "workspace:*",
+    "@openknot-ts/versioning": "workspace:*",
     "@openknot-ts/wire": "workspace:*",
     "@trpc/server": "catalog:",
     "drizzle-orm": "catalog:",
-    "zod": "catalog:",
-    "@openknot-ts/versioning": "workspace:*",
-    "@openknot-ts/drizzle-writer": "workspace:*",
-    "@openknot-ts/drizzle-versioning": "workspace:*"
+    "zod": "catalog:"
   },
   "devDependencies": {
+    "@openknot-ts/tracing": "workspace:*",
+    "@trpc/client": "catalog:",
     "@types/node": "catalog:",
-    "typescript": "catalog:",
-    "@trpc/client": "catalog:"
+    "typescript": "catalog:"
   }
 }

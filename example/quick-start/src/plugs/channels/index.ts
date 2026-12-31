@@ -1,7 +1,12 @@
+import { roleChangedListener } from "../../app/flow/listeners.ts";
+import { rolePublisher } from "../../app/flow/ports.ts";
 import "@openknot-ts/flow/wire";
-import { rolePublishing, logPublishing, roleEvents } from "./node-events.ts";
+import { brokerQueues } from "@openknot-ts/knot-broker";
 import { providePlugs } from "@openknot-ts/wire";
 
-export { eventBus, rolePublishing, logPublishing, roleEvents } from "./node-events.ts";
+const { queuePublisher, queueListener } = brokerQueues({ roles: ["roles.log"] });
 
-export const channels = providePlugs([rolePublishing, logPublishing, roleEvents]);
+export const rolePublishing = queuePublisher({ topic: "roles" }, rolePublisher);
+export const roleEvents = queueListener({ queue: "roles.log" }, roleChangedListener);
+
+export const channels = providePlugs([rolePublishing, roleEvents]);

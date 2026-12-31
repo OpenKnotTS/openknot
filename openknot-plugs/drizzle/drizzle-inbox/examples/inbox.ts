@@ -1,35 +1,30 @@
 import { drizzleInbox } from "../src/sqlite.ts";
-import { createClient } from "@libsql/client";
 import { success } from "@openknot-ts/behavior";
-import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow";
+import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow/sqlite";
 import { command, defaultUnitOfWork, writer } from "@openknot-ts/flow";
 import type {} from "@openknot-ts/flow/wire";
 import { inbox } from "@openknot-ts/inbox";
 import { composeModule, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
-import { drizzle } from "drizzle-orm/libsql";
+import { drizzle } from "drizzle-orm/node-sqlite";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 interface RoleCreated {
   readonly type: "role-created";
   readonly name: string;
 }
 
-// A file database with the application's table and the inbox table
+// A file database with the application's table; the inbox creates its own
 const notices = sqliteTable("notices", { text: text("text").notNull() });
 
 const directory = await mkdtemp(join(tmpdir(), "openknot-inbox-example-"));
-const client = createClient({ url: `file:${join(directory, "app.db")}` });
+const connect = () => drizzle({ client: new DatabaseSync(join(directory, "app.db"), { timeout: 500 }) });
+const database = connect();
 
-await client.executeMultiple(`
-  CREATE TABLE notices (text TEXT NOT NULL);
-  CREATE TABLE openknot_inbox (consumer TEXT NOT NULL, message_id TEXT NOT NULL, received_at INTEGER NOT NULL,
-    PRIMARY KEY (consumer, message_id));
-`);
-
-const database = drizzle({ client });
+database.$client.exec("CREATE TABLE notices (text TEXT NOT NULL)");
 
 // The command saves a notice; the inbox records the message in the same transaction.
 const saveNotice = writer<(text: string) => Promise<void>>();
@@ -44,7 +39,7 @@ const notifyRoleCreated = command<RoleCreated>()({
 
 const onRoleCreated = inbox({ name: "role-notifier", handler: notifyRoleCreated });
 
-const transaction = unit({ factory: () => drizzleUnitOfWork({ database }) });
+const transaction = unit({ factory: () => drizzleUnitOfWork({ database, connect }) });
 
 const application = defineApplication({
   inputs: [onRoleCreated],
@@ -85,5 +80,5 @@ await app.stop();
 
 console.log("notices:", await database.select().from(notices));
 
-client.close();
+database.$client.close();
 await rm(directory, { recursive: true, force: true });

@@ -181,7 +181,7 @@ test("tRPC create role saves and publishes, then the listener creates the log", 
     await app.stop();
   }
   assert.equal(server.listening, false);
-  assert.equal(data.$client.closed, true);
+  assert.equal(data.$client.isOpen, false);
   assert.equal(bus.listenerCount("roleChanged"), 1, "Only the test observer remains after plug cleanup.");
   bus.removeAllListeners();
 });
@@ -543,7 +543,7 @@ test(
     const stopping = app.stop();
     try {
       assert.equal(app.status, "stopping");
-      assert.equal(data.$client.closed, false);
+      assert.equal(data.$client.isOpen, true);
       finish.resolve();
       const response = await pending;
       assert.equal(
@@ -555,7 +555,7 @@ test(
       await stopping;
       assert.deepEqual(delivered, ["role", "log"]);
       assert.equal(server.listening, false);
-      assert.equal(data.$client.closed, true);
+      assert.equal(data.$client.isOpen, false);
     } finally {
       finish.resolve();
       await pending.catch(() => {});

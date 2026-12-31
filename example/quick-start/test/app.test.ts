@@ -1,4 +1,3 @@
-import type { RoleEvent, LogEvent } from "../src/app/behavior/events.ts";
 import { Log } from "../src/app/behavior/models/log.ts";
 import { Role } from "../src/app/behavior/models/role.ts";
 import { createRoleOp, createLogFromRoleOp } from "../src/app/behavior/operations.ts";
@@ -6,7 +5,7 @@ import { createRoleExposure } from "../src/app/flow/exposures.ts";
 import { roleChangedListener } from "../src/app/flow/listeners.ts";
 import { saveLogWriter, saveRoleWriter, userHasAccessToRole } from "../src/app/flow/ports.ts";
 import { application } from "../src/container/application.ts";
-import { eventBus, logPublishing } from "../src/plugs/channels/index.ts";
+import { channels, roleEvents } from "../src/plugs/channels/index.ts";
 import {
   accessConfig,
   database,
@@ -31,7 +30,7 @@ import {
 } from "@openknot-ts/flow";
 import { executionActorResolver as actorResolver } from "@openknot-ts/flow/wire";
 import { httpServer } from "@openknot-ts/knot-http-node";
-import type { PropagationCarrier, TraceSpan, Tracing } from "@openknot-ts/tracing";
+import type { TraceSpan, Tracing } from "@openknot-ts/tracing";
 import { trace } from "@openknot-ts/tracing/wire";
 import { createTrpcContext } from "@openknot-ts/trpc-context";
 import { trpcContextFactory } from "@openknot-ts/trpc-context/wire";
@@ -48,8 +47,12 @@ import {
 } from "@openknot-ts/wire";
 import { TRPCClientError, createTRPCClient, httpLink } from "@trpc/client";
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { test } from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { after, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { format, stripVTControlCharacters } from "node:util";
 
 const input = { id: "r1", name: "Dispatcher", active: true };
@@ -79,8 +82,44 @@ function code(expected: string) {
   return (error: unknown) => error instanceof TRPCClientError && error.data?.code === expected;
 }
 
-// Tests run with their own environment: an ephemeral port and the example defaults otherwise.
-const testEnv = { PORT: "0" };
+const directory = mkdtempSync(join(tmpdir(), "openknot-quick-start-"));
+after(() => {
+  rmSync(directory, { recursive: true, force: true });
+});
+let databases = 0;
+
+/** An environment of its own for each test: ephemeral ports, a database file, and the example defaults otherwise. */
+const testEnv = () => ({
+  PORT: "0",
+  BROKER_HOST: "127.0.0.1",
+  DATABASE_URL: `file:${join(directory, `${++databases}.db`)}`,
+});
+
+/** What the database holds, seen from outside the application, also after it stopped. */
+async function stored(env: { readonly DATABASE_URL: string }, sql: string) {
+  const client = new DatabaseSync(env.DATABASE_URL);
+  try {
+    return client
+      .prepare(sql)
+      .all()
+      .map((row) => ({ ...row }));
+  } finally {
+    client.close();
+  }
+}
+
+/** Waits for what a listener does on its own, after the command that published the event has answered. */
+async function until<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
+  for (;;) {
+    const value = await read();
+    if (done(value)) {
+      return value;
+    }
+    await sleep(10);
+  }
+}
+
+const createdLog = { id: "r1", action: 'Created role "Dispatcher"' };
 
 test("models validate and normalize state, and expose mutations directly", () => {
   const created = Role.create({ ...input, name: "  Dispatcher  " });
@@ -104,14 +143,13 @@ test("pure operations return created state and their declared events", async () 
   assert.deepEqual(role.value.events, [{ type: "RoleChanged", role: input }]);
   const log = await standalone(createLogFromRoleOp)(role.value.events[0]!);
   assert.ok(!log.isError);
-  assert.deepEqual(log.value.output.next, { id: "r1", action: 'Created role "Dispatcher"' });
-  assert.deepEqual(log.value.events, [{ type: "LogCreated", log: log.value.output.next }]);
+  assert.deepEqual(log.value.output, { changeType: "created", next: createdLog });
   const invalid = await standalone(createRoleOp)({ ...input, name: " " });
   assert.ok(invalid.isError && invalid.error.name === "ModelValidationError");
 });
 
 test("native persistence writers return upsert results for inserts and updates", async () => {
-  const app = await runApplication(application, { env: testEnv });
+  const app = await runApplication(application, { env: testEnv() });
   try {
     await app.withScope(async (scope) => {
       const saveRole = scope.resolve(saveRoleWriter);
@@ -134,41 +172,30 @@ test("native persistence writers return upsert results for inserts and updates",
   }
 });
 
-test("the log listener saves and publishes LogCreated in a partial composition", async () => {
-  const app = await runApplication(
-    defineApplication({
-      inputs: [roleChangedListener],
-      modules: [composeModule({ modules: [io], providers: { logPublishing } })],
-    }),
-    { env: testEnv },
-  );
-  const published: LogEvent[] = [];
-  app.resolve(eventBus).on("logCreated", (event) => {
-    published.push(event);
+test("the log listener saves its log once, however often the event is delivered", async () => {
+  const app = await runApplication(defineApplication({ inputs: [roleChangedListener], modules: [io] }), {
+    env: testEnv(),
   });
   try {
-    const log = await app.resolve(roleChangedListener)({ input: { type: "RoleChanged", role: input } });
-    assert.deepEqual(await app.resolve(database).select().from(logs), [log]);
-    assert.deepEqual(published, [{ type: "LogCreated", log }]);
+    const deliver = (name: string) =>
+      app.resolve(roleChangedListener)({
+        input: { type: "RoleChanged", role: { ...input, name } },
+        trigger: { messageId: "m1" },
+      });
+    await deliver(input.name);
+    await deliver("Renamed");
+    assert.deepEqual(await app.resolve(database).select().from(logs), [createdLog]);
   } finally {
     await app.stop();
   }
 });
 
 test("tRPC create role saves and publishes, then the listener creates the log", { timeout: 5_000 }, async () => {
-  const app = await runApplication(application, { env: testEnv });
+  const env = testEnv();
+  const app = await runApplication(application, { env });
   const data = app.resolve(database),
-    bus = app.resolve(eventBus),
     server = app.resolve(httpServer);
-  const received: (RoleEvent | LogEvent)[] = [];
-  bus.on("roleChanged", (event) => {
-    assert.equal(app.resolve(transaction).session, undefined, "The native transaction closes before publication.");
-    received.push(event);
-  });
-  bus.on("logCreated", (event) => {
-    assert.equal(app.resolve(transaction).session, undefined);
-    received.push(event);
-  });
+  const waiting = () => stored(env, "select id from openknot_outbox");
   try {
     const api = client(server.url, app.resolve(accessConfig).ACCESS_TOKEN);
     assert.equal(await status(server.url, "/health"), 200);
@@ -190,26 +217,24 @@ test("tRPC create role saves and publishes, then the listener creates the log", 
     // @ts-expect-error The network boundary must reject a wrong primitive type.
     await assert.rejects(api.createRole.mutate({ ...input, active: "yes" }), code("BAD_REQUEST"));
     assert.deepEqual(await data.select().from(roles), []);
-    assert.equal(received.length, 0);
-    const logged = once(bus, "logCreated");
+    assert.deepEqual(await waiting(), []);
     assert.deepEqual(await api.createRole.mutate({ ...input, name: "  Dispatcher  " }), input);
-    await logged;
-    const log = { id: "r1", action: 'Created role "Dispatcher"' };
-    assert.deepEqual(await api.getState.query(), { roles: [input], logs: [log] });
-    assert.deepEqual(received, [
-      { type: "RoleChanged", role: input },
-      { type: "LogCreated", log },
-    ]);
+    const state = { roles: [input], logs: [createdLog] };
+    assert.deepEqual(
+      await until(
+        () => api.getState.query(),
+        ({ logs }) => logs.length > 0,
+      ),
+      state,
+    );
     await assert.rejects(api.createRole.mutate({ ...input, name: "Duplicate" }), code("CONFLICT"));
-    assert.deepEqual(await api.getState.query(), { roles: [input], logs: [log] });
-    assert.equal(received.length, 2, "The refused write publishes nothing.");
+    assert.deepEqual(await api.getState.query(), state);
+    assert.deepEqual(await until(waiting, ({ length }) => length === 0), [], "The refused write publishes nothing.");
   } finally {
     await app.stop();
   }
   assert.equal(server.listening, false);
-  assert.equal(data.$client.closed, true);
-  assert.equal(bus.listenerCount("roleChanged"), 1, "Only the test observer remains after plug cleanup.");
-  bus.removeAllListeners();
+  assert.equal(data.$client.isOpen, false);
 });
 
 test("HTTP probes follow the lifecycle, and a failing database turns only health down", async () => {
@@ -231,7 +256,7 @@ test("HTTP probes follow the lifecycle, and a failing database turns only health
       shutdownTasks: [observe("stopping"), ...shutdownTasks],
     }),
     {
-      env: testEnv,
+      env: testEnv(),
       overrides: [override(databaseHealth, { name: "database", check: async () => (databaseUp ? "up" : "down") })],
     },
   );
@@ -248,13 +273,14 @@ test("HTTP probes follow the lifecycle, and a failing database turns only health
   assert.deepEqual(readiness, ["starting: 503", "stopping: 503"]);
 });
 
-test("a listener failure stays with the listener: the role is created and the log rolls back", async (t) => {
+test("a listener failure stays with the listener: the role is created and its event waits for another try", async (t) => {
   const reported = Promise.withResolvers<unknown[]>();
   t.mock.method(console, "error", (...args: unknown[]) => {
     reported.resolve(args);
   });
+  const env = testEnv();
   const app: Application = await runApplication(application, {
-    env: testEnv,
+    env,
     overrides: [
       override(saveLogWriter, async (log) => {
         const session = await app.resolve(transaction).current();
@@ -264,39 +290,41 @@ test("a listener failure stays with the listener: the role is created and the lo
       }),
     ],
   });
-  const published: LogEvent[] = [];
-  app.resolve(eventBus).on("logCreated", (event) => {
-    published.push(event);
-  });
   try {
     assert.deepEqual(await client(app.resolve(httpServer).url).createRole.mutate(input), input);
     const written = await reported.promise;
     assert.match(
       stripVTControlCharacters(format(...written)),
-      / ERROR listener failed /,
+      / ERROR listener role-log failed /,
       "Flow logs the listener's defect by default.",
     );
     assert.ok(written.some((value) => InternalFlowError.is(value)));
-    const savedRoles = await app.resolve(database).select().from(roles);
-    assert.equal(savedRoles.length, 1, "The role UoW committed independently of its log consumer.");
-    assert.deepEqual({ id: savedRoles[0]!.id, name: savedRoles[0]!.name, active: savedRoles[0]!.active }, input);
-    assert.equal(savedRoles[0]!.version, 1);
-    assert.deepEqual(
-      await app.resolve(database).select().from(logs),
-      [],
-      "The failed log transaction rolls back its real INSERT.",
-    );
-    assert.deepEqual(published, []);
+    assert.deepEqual(await app.resolve(database).select().from(roles), [versionedRole(input)]);
+    const failed = () => stored(env, "select name, attempts from openknot_outbox where attempts > 0");
+    assert.deepEqual(await until(failed, ({ length }) => length > 0), [{ name: "roles.log", attempts: 1 }]);
+    assert.deepEqual(await stored(env, "select * from logs"), [], "The failed log rolls back its real INSERT.");
   } finally {
     await app.stop();
   }
+  // The next start runs it.
+  const next = await runApplication(application, { env });
+  try {
+    const saved = await until(
+      () => next.resolve(database).select().from(logs),
+      ({ length }) => length > 0,
+    );
+    assert.deepEqual(saved, [createdLog]);
+  } finally {
+    await next.stop();
+  }
 });
 
-test("shutdown drains an admitted listener and unregisters the Node event consumer", async () => {
+test("shutdown waits for the listener that is running", async () => {
   const entered = Promise.withResolvers<void>(),
     finish = Promise.withResolvers<void>();
+  const env = testEnv();
   const app = await runApplication(application, {
-    env: testEnv,
+    env,
     overrides: [
       override(saveLogWriter, async (log) => {
         entered.resolve();
@@ -305,36 +333,33 @@ test("shutdown drains an admitted listener and unregisters the Node event consum
       }),
     ],
   });
-  const bus = app.resolve(eventBus),
-    server = app.resolve(httpServer);
-  const logged = once(bus, "logCreated");
-  const pending = app.resolve(createRoleExposure)({
+  const server = app.resolve(httpServer);
+  const created = await app.resolve(createRoleExposure)({
     input,
     userHasAccessToRoleGuard: undefined,
     actor: { userId: "example-user" },
   });
+  assert.deepEqual(created, input, "The command answers without waiting for the listener.");
   await entered.promise;
   const stopping = app.stop();
   try {
     assert.equal(app.status, "stopping");
     finish.resolve();
-    assert.deepEqual(await pending, input);
-    await logged;
     await stopping;
     assert.equal(server.listening, false);
-    assert.equal(bus.listenerCount("roleChanged"), 0);
+    assert.deepEqual(await stored(env, "select id from openknot_outbox"), [], "The event was handled.");
   } finally {
     finish.resolve();
-    await pending;
     await app.stop();
   }
 });
 
-test("a request still running when shutdown begins reaches its listener", async (t) => {
+test("a request still running when shutdown begins keeps its event for the listener", async (t) => {
   const entered = Promise.withResolvers<void>(),
     finish = Promise.withResolvers<void>();
+  const env = testEnv();
   const app = await runApplication(application, {
-    env: testEnv,
+    env,
     overrides: [
       override(
         saveRoleWriter,
@@ -346,8 +371,7 @@ test("a request still running when shutdown begins reaches its listener", async 
       ),
     ],
   });
-  const bus = app.resolve(eventBus),
-    server = app.resolve(httpServer);
+  const server = app.resolve(httpServer);
   const close = server.native.close;
   t.mock.method(server.native, "close", function (this: typeof server.native, callback?: (error?: Error) => void) {
     const result = close.call(this, callback);
@@ -355,17 +379,25 @@ test("a request still running when shutdown begins reaches its listener", async 
     finish.resolve();
     return result;
   });
-  const logged = once(bus, "logCreated", { signal: AbortSignal.timeout(5_000) });
   const request = client(server.url).createRole.mutate(input);
   try {
     await entered.promise;
     await app.stop();
     assert.deepEqual(await request, input);
-    await logged;
-    assert.equal(bus.listenerCount("roleChanged"), 0);
   } finally {
     finish.resolve();
     await app.stop();
+  }
+  // Handled while the application stopped, or by the next start.
+  const next = await runApplication(application, { env });
+  try {
+    const saved = await until(
+      () => next.resolve(database).select().from(logs),
+      ({ length }) => length > 0,
+    );
+    assert.deepEqual(saved, [createdLog]);
+  } finally {
+    await next.stop();
   }
 });
 
@@ -373,7 +405,7 @@ test("a request admitted before shutdown begins is still answered while the host
   const resolving = Promise.withResolvers<void>(),
     resume = Promise.withResolvers<void>();
   const app = await runApplication(application, {
-    env: testEnv,
+    env: testEnv(),
     overrides: [
       override(actorResolver, async () => {
         resolving.resolve();
@@ -398,7 +430,7 @@ test("DI overrides reach tRPC and each application has its own instances and sta
   let contexts = 0;
   const context = createTrpcContext();
   const first = await runApplication(application, {
-    env: testEnv,
+    env: testEnv(),
     overrides: [
       override(trpcContextFactory, (...args) => {
         contexts++;
@@ -408,7 +440,7 @@ test("DI overrides reach tRPC and each application has its own instances and sta
   });
   let second: Awaited<ReturnType<typeof runApplication>> | undefined;
   try {
-    second = await runApplication(application, { env: testEnv });
+    second = await runApplication(application, { env: testEnv() });
     assert.notEqual(first.resolve(trpc), second.resolve(trpc));
     assert.notEqual(first.resolve(trpcRouter), second.resolve(trpcRouter));
     assert.notEqual(first.resolve(database), second.resolve(database));
@@ -425,7 +457,7 @@ test("DI overrides reach tRPC and each application has its own instances and sta
 });
 
 test("cancellation before admission performs no persistence or publication", async () => {
-  const app = await runApplication(application, { env: testEnv });
+  const app = await runApplication(application, { env: testEnv() });
   try {
     const cancelled = app.resolve(createRoleExposure)({
       input,
@@ -435,20 +467,21 @@ test("cancellation before admission performs no persistence or publication", asy
     });
     await assert.rejects(cancelled, InputCancelledError.is);
     assert.deepEqual(await app.resolve(database).select().from(roles), []);
-    assert.deepEqual(await app.resolve(database).select().from(logs), []);
+    assert.deepEqual(await app.resolve(database).all("select id from openknot_outbox"), []);
   } finally {
     await app.stop();
   }
 });
 
-test("the application log command publishes after native commit and after-commit hooks", async () => {
-  const order: string[] = [];
+test("a role and its event commit together, before the after-commit hooks", async () => {
+  const waiting = "select name from openknot_outbox";
+  const seen: unknown[] = [];
+  const env = testEnv();
   const beforeCommit = hook<UowActive>()({
     requirements: { transaction },
     run: async (_, ctx) => {
       assert.ok(ctx.transaction.session);
-      assert.equal((await ctx.transaction.session.select().from(logs)).length, 1);
-      order.push("beforeCommit");
+      seen.push((await ctx.transaction.session.select().from(roles)).length, await stored(env, waiting));
       return success();
     },
   });
@@ -456,8 +489,7 @@ test("the application log command publishes after native commit and after-commit
     requirements: { database, transaction },
     run: async (_, ctx) => {
       assert.equal(ctx.transaction.session, undefined);
-      assert.equal((await ctx.database.select().from(logs)).length, 1);
-      order.push("effect");
+      seen.push((await ctx.database.select().from(roles)).length, await stored(env, waiting));
       return success();
     },
   });
@@ -469,12 +501,11 @@ test("the application log command publishes after native commit and after-commit
   });
   const app = await runApplication(
     defineApplication({
-      inputs: [roleChangedListener],
+      inputs: [createRoleExposure],
       modules: [
         composeModule({
-          modules: [io.exclude([storage.unitOfWork])],
+          modules: [io.exclude([storage.unitOfWork]), channels.exclude([roleEvents])],
           providers: {
-            logPublishing,
             binding,
             selection: unit({
               provides: defaultUnitOfWork,
@@ -486,37 +517,30 @@ test("the application log command publishes after native commit and after-commit
         }),
       ],
     }),
-    { env: testEnv },
+    { env },
   );
-  app.resolve(eventBus).on("logCreated", (_event) => {
-    order.push("publish");
-  });
   try {
-    await app.resolve(roleChangedListener)({
-      input: { type: "RoleChanged", role: input },
+    await app.resolve(createRoleExposure)({
+      input,
+      userHasAccessToRoleGuard: undefined,
       actor: { userId: "example-user" },
     });
-    assert.deepEqual(order, ["beforeCommit", "effect", "publish"]);
+    assert.deepEqual(seen, [1, [], 1, [{ name: "roles.log" }]]);
   } finally {
     await app.stop();
   }
 });
 
-test("Role to Log publications carry only W3C context across independent input scopes", async () => {
-  const seen: { propagation: PropagationCarrier | undefined }[] = [];
+test("an event carries only W3C context", async () => {
   const propagation = {
     traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
     tracestate: "vendor=value",
   };
-  const app = await runApplication(application, { env: testEnv });
-  const bus = app.resolve(eventBus);
-  bus.on("roleChanged", (_event, propagation) => {
-    seen.push({ propagation });
-  });
-  bus.on("logCreated", (_event, propagation) => {
-    seen.push({ propagation });
-  });
-  const logged = once(bus, "logCreated");
+  const env = testEnv();
+  const app = await runApplication(
+    defineApplication({ inputs: [createRoleExposure], modules: [io, channels.exclude([roleEvents])] }),
+    { env },
+  );
   try {
     await app.resolve(createRoleExposure)({
       input,
@@ -524,23 +548,25 @@ test("Role to Log publications carry only W3C context across independent input s
       actor: { userId: "example-user" },
       propagation,
     });
-    await logged;
-    assert.deepEqual(seen, [{ propagation }, { propagation }]);
+    const [event] = await stored(env, "select message, propagation from openknot_outbox");
+    assert.deepEqual(JSON.parse(String(event!.message)), { type: "RoleChanged", role: input });
+    assert.deepEqual(JSON.parse(String(event!.propagation)), propagation);
   } finally {
     await app.stop();
   }
 });
 
 test(
-  "shutdown drains an HTTP command before unregistering its downstream event consumers",
+  "shutdown answers a running HTTP command and commits its role with its event",
   {
     timeout: 5_000,
   },
   async () => {
     const entered = Promise.withResolvers<void>(),
       finish = Promise.withResolvers<void>();
+    const env = testEnv();
     const app: Application = await runApplication(application, {
-      env: testEnv,
+      env,
       overrides: [
         override(
           saveRoleWriter,
@@ -557,15 +583,7 @@ test(
       ],
     });
     const server = app.resolve(httpServer),
-      data = app.resolve(database),
-      bus = app.resolve(eventBus);
-    const delivered: string[] = [];
-    bus.on("roleChanged", () => {
-      delivered.push("role");
-    });
-    bus.on("logCreated", () => {
-      delivered.push("log");
-    });
+      data = app.resolve(database);
     const pending = fetch(`${server.url}/trpc/createRole`, {
       method: "POST",
       headers: { authorization: "Bearer example-token", "content-type": "application/json" },
@@ -575,7 +593,7 @@ test(
     const stopping = app.stop();
     try {
       assert.equal(app.status, "stopping");
-      assert.equal(data.$client.closed, false);
+      assert.equal(data.$client.isOpen, true);
       finish.resolve();
       const response = await pending;
       assert.equal(
@@ -585,19 +603,21 @@ test(
       );
       assert.deepEqual(await response.json(), { result: { data: input } });
       await stopping;
-      assert.deepEqual(delivered, ["role", "log"]);
+      assert.deepEqual(await stored(env, "select id from roles"), [{ id: "r1" }]);
+      // The event was handled while the application stopped, or waits for the next start.
+      const kept = await stored(env, "select id from logs union all select name from openknot_outbox");
+      assert.equal(kept.length, 1);
       assert.equal(server.listening, false);
-      assert.equal(data.$client.closed, true);
+      assert.equal(data.$client.isOpen, false);
     } finally {
       finish.resolve();
       await pending.catch(() => {});
       await app.stop();
-      bus.removeAllListeners();
     }
   },
 );
 
-test("HTTP resolves a trusted actor and carries trace context through independent Role-to-Log deliveries", async () => {
+test("HTTP resolves a trusted actor and carries trace context to the listener", async () => {
   const spans: TraceSpan[] = [];
   const tracing: Tracing = {
     propagationFields: ["traceparent", "tracestate"],
@@ -608,7 +628,6 @@ test("HTTP resolves a trusted actor and carries trace context through independen
     capture: () => undefined,
     bind: (work) => work,
   };
-  const seen: { propagation: PropagationCarrier | undefined }[] = [];
   const observability = composeModule({
     providers: {
       tracing: unit({ provides: trace, factory: () => tracing }),
@@ -619,7 +638,7 @@ test("HTTP resolves a trusted actor and carries trace context through independen
     modules: observability.requiredBy(...application.options.modules.selections),
   });
   const app = await runApplication(configured, {
-    env: testEnv,
+    env: testEnv(),
     overrides: [
       override(actorResolver, async (_token, { signal } = {}) => {
         signal?.throwIfAborted();
@@ -631,27 +650,20 @@ test("HTTP resolves a trusted actor and carries trace context through independen
       }),
     ],
   });
-  const bus = app.resolve(eventBus);
   assert.equal(app.resolve(roleChangedListener).tracing, tracing);
-  bus.on("roleChanged", (_event, propagation) => {
-    seen.push({ propagation });
-  });
-  bus.on("logCreated", (_event, propagation) => {
-    seen.push({ propagation });
-  });
   const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
   try {
-    const logged = once(bus, "logCreated");
     await client(app.resolve(httpServer).url, "example-token", {
       traceparent,
       tracestate: "vendor=value",
       "x-openknot-actor-id": "untrusted",
     }).createRole.mutate(input);
-    await logged;
-    assert.equal(seen.length, 2);
+    await until(
+      () => app.resolve(database).select().from(logs),
+      ({ length }) => length > 0,
+    );
     assert.ok(spans.every((span) => !Object.hasOwn(span, "execution")));
-    assert.ok(seen.every((message) => message.propagation?.traceparent === traceparent));
-    assert.ok(seen.every((message) => message.propagation?.authorization === undefined));
+    assert.ok(spans.every((span) => span.propagation?.authorization === undefined));
     assert.ok(spans.some((span) => span.name === "openknot.listener" && span.propagation?.traceparent === traceparent));
     assert.ok(spans.some((span) => span.name === "openknot.guard"));
   } finally {
@@ -662,7 +674,7 @@ test("HTTP resolves a trusted actor and carries trace context through independen
 test("HTTP tuning and the application's tRPC body limit are independently configurable", async () => {
   const app = await runApplication(application, {
     env: {
-      ...testEnv,
+      ...testEnv(),
       HTTP_KEEP_ALIVE_TIMEOUT_MS: "15000",
       HTTP_REQUEST_TIMEOUT_MS: "45000",
       TRPC_MAX_BODY_SIZE: "64",
@@ -696,7 +708,7 @@ test("repeated start, requests and stop leave no connection, timer or process li
   const signals = () => ["SIGINT", "SIGTERM"].map((name) => process.listenerCount(name));
   const before = { resources: await resources(), signals: signals() };
   for (let index = 0; index < 5; index++) {
-    const app = await runApplication(application, { env: testEnv });
+    const app = await runApplication(application, { env: testEnv() });
     try {
       const api = client(app.resolve(httpServer).url);
       await api.createRole.mutate({ ...input, id: `cycle${index}` });

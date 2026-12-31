@@ -1,19 +1,24 @@
 import { drizzleVersioning } from "../src/index.ts";
-import { createClient } from "@libsql/client";
 import { model, success } from "@openknot-ts/behavior";
-import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow";
+import { drizzleUnitOfWork } from "@openknot-ts/drizzle-uow/sqlite";
 import { drizzleWriter, transaction as transactionContract } from "@openknot-ts/drizzle-writer";
 import { command, defaultUnitOfWork, writer } from "@openknot-ts/flow";
 import "@openknot-ts/flow/wire";
 import { VersionConflict, versioned } from "@openknot-ts/versioning";
 import { composeModule, defineApplication, plug, runApplication, unit } from "@openknot-ts/wire";
-import { drizzle } from "drizzle-orm/libsql";
+import { drizzle } from "drizzle-orm/node-sqlite";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 const table = sqliteTable("roles", { id: text().primaryKey(), name: text().notNull(), version: integer().notNull() });
-const client = createClient({ url: ":memory:" });
-await client.execute("CREATE TABLE roles (id TEXT PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL)");
-const transaction = drizzleUnitOfWork({ database: drizzle({ client }) });
+const directory = await mkdtemp(join(tmpdir(), "openknot-versioning-example-"));
+const connect = () => drizzle({ client: new DatabaseSync(join(directory, "app.db"), { timeout: 500 }) });
+const database = connect();
+database.$client.exec("CREATE TABLE roles (id TEXT PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL)");
+const transaction = drizzleUnitOfWork({ database, connect });
 const Role = model<{ id: string; name: string }>()({ capabilities: [versioned()] });
 const roles = writer(Role);
 const save = command<{ id: string; name: string; version?: number }>()({
@@ -68,5 +73,6 @@ try {
   });
 } finally {
   await app.stop();
-  client.close();
+  database.$client.close();
+  await rm(directory, { recursive: true, force: true });
 }

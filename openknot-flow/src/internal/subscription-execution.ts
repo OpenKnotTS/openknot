@@ -3,7 +3,7 @@ import type { ExecutionOptions } from "../execution.ts";
 import type { GuardRequest } from "../guard.ts";
 import type { SubscriptionDefinition, NativeSubscription, DeliveryOptions } from "../subscription.ts";
 import type { ExecutionLifetime } from "./cancellation.ts";
-import { executionLifetime } from "./cancellation.ts";
+import { executionLifetime, streamSignal } from "./cancellation.ts";
 import type { RuntimeGuard } from "./guard-execution.ts";
 import { guardAdmission } from "./guard-execution.ts";
 import { observeInput, refuseInput } from "./input-observation.ts";
@@ -90,8 +90,7 @@ export function createSubscriptionPort(
                   // application begins stopping, so no open stream holds shutdown.
                   const lifetime = Object.freeze({
                     ...options,
-                    signal:
-                      options.signal === undefined ? host.stopping : AbortSignal.any([options.signal, host.stopping]),
+                    signal: options.signal === undefined ? host.stopping : streamSignal(options.signal, host.stopping),
                   });
                   try {
                     return success(

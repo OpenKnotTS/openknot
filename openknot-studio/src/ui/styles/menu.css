@@ -9,9 +9,6 @@
   border-radius: 7px;
   box-shadow: 0 8px 28px var(--menu-shadow);
 }
-.node-menu[hidden] {
-  display: none;
-}
 .node-menu [role="menuitem"] {
   width: 100%;
   display: flex;
@@ -23,9 +20,6 @@
   background: none;
   border: 0;
   border-radius: 4px;
-}
-.node-menu [role="menuitem"][hidden] {
-  display: none;
 }
 .node-menu [role="menuitem"]:hover,
 .node-menu [role="menuitem"]:focus-visible {
@@ -54,9 +48,6 @@
   gap: 8px;
   padding: 6px;
   font-size: 12px;
-}
-.ask[hidden] {
-  display: none;
 }
 .ask label {
   font-weight: 650;

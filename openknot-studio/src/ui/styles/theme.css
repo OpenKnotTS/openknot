@@ -51,21 +51,21 @@ html[data-theme="light"] {
   --menu-shadow: rgba(16, 28, 48, 0.2);
 }
 
-/* Review marks use the graph palette. Patch lines use the same colours for the source preview's own theme. */
+/* Review marks use the graph palette. The lines that a plan changed in code use the same colours for the theme of the code. */
 html[data-theme="dark"],
-html[data-code="default-dark"] .source-preview {
+html[data-code="default-dark"] :is(.source-preview, .file-view) {
   --review-ok-line: #79be94;
   --review-new-line: #9dbed2;
-  --review-change-line: #dd9a3c;
+  --review-modify-line: #dd9a3c;
   --review-rename-line: #c39bf5;
   --review-remove-line: #e48b87;
 }
 
 html[data-theme="light"],
-html[data-code="default-light"] .source-preview {
+html[data-code="default-light"] :is(.source-preview, .file-view) {
   --review-ok-line: #17703c;
   --review-new-line: #0b5aa8;
-  --review-change-line: #8a4b00;
+  --review-modify-line: #8a4b00;
   --review-rename-line: #7a35c9;
   --review-remove-line: #b3261e;
 }

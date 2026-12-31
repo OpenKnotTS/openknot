@@ -1,4 +1,4 @@
-import { refreshedDeclaration } from "../src/graph.ts";
+import { sameNode } from "./fixtures/graph.ts";
 import { connectStudioIn, temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -109,7 +109,7 @@ test("graph locates identities through reexports and refreshes moved declaration
   });
   const old = first.find((node) => node.location?.file === one);
   assert.ok(old);
-  const selected = refreshedDeclaration(old, { definitions: updated, problems: [] });
+  const selected = sameNode(old, {}, { definitions: updated, problems: [] });
   assert.equal(selected?.location?.uri, `${pathToFileURL(one)}#L4`);
 });
 
@@ -126,7 +126,7 @@ function replacement() { return { value: unit({ factory: () => 2 }) }; }
 const hidden = { value: unit({ factory: () => 3 }), ...replacement() };
 const hiddenAlias = hidden.value;
 const visible = { ...replacement(), value: unit({ factory: () => 4 }) };
-function key(): string { return "value"; }
+function key(): string { return process.env.KEY ?? "value"; }
 const dynamic = { value: unit({ factory: () => 7 }), [key()]: unit({ factory: () => 8 }) };
 const storage = { ["a.b"]: unit({ factory: () => 5 }), a: { b: unit({ factory: () => 6 }) }, ...{ 123: unit({ factory: () => 9 }) } };
 const dynamicAlias = dynamic[key()];

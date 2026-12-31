@@ -1,3 +1,5 @@
+import { inputKinds } from "../graph.ts";
+
 /** The categories that the graph is looked at by, in the order that the Blueprint lists them. */
 export const categories = ["container", "application", "flow", "behavior", "infrastructure"] as const;
 export type Category = (typeof categories)[number];
@@ -17,20 +19,7 @@ export const defaultCategory: Category = "application";
  */
 const kindsOf: Record<Exclude<Category, "application">, readonly string[]> = {
   container: ["app"],
-  flow: [
-    "expose",
-    "topic",
-    "broadcast",
-    "listener",
-    "scheduler",
-    "command",
-    "query",
-    "guard",
-    "publisher",
-    "writer",
-    "unit-of-work",
-    "flow-hook",
-  ],
+  flow: [...inputKinds, "command", "query", "guard", "publisher", "writer", "unit-of-work", "flow-hook"],
   behavior: ["model", "operation", "event", "error", "reader", "capability"],
   infrastructure: ["plug", "decoration", "resource", "config", "unit", "hook"],
 };
@@ -47,18 +36,23 @@ export const categoryKinds = (category: Category): readonly string[] =>
   category === "application" ? [] : kindsOf[category];
 
 /** The category of a kind of node: the one that lists it, or none when only the Application shows it. */
-export const categoryOf = (kind: string): Exclude<Category, "application"> | undefined =>
+const categoryOf = (kind: string): Exclude<Category, "application"> | undefined =>
   (Object.keys(kindsOf) as Exclude<Category, "application">[]).find((category) => kindsOf[category].includes(kind));
 
+/** What a node is by its kind; a composition says the API that it groups too, as `operation`. What is no node has no kind. */
+export type Kinded = { kind?: string; composition?: string };
+
 /**
- * The category of a node, which is the one rule for it: the category that lists its kind, and, for a composition, which no category
- * lists, the category of the API that it groups (`operation` and `reader` are Behavior, `expose` and `writer` are Flow).
+ * The kind that a node is listed by, which is the one rule for it: its own, and, for a composition, which no category lists, that of
+ * the API that it groups (`operation` and `reader` are Behavior, `expose` and `writer` are Flow).
  */
-const categoryOfNode = ({ kind, composition }: { kind: string; composition?: string }) =>
-  categoryOf(kind === "composition" && composition !== undefined ? composition : kind);
+export const listedKind = ({ kind, composition }: Kinded) => composition ?? kind;
+
+/** The category of a node: the one that lists its kind. */
+export const categoryOfNode = (node: Kinded) => categoryOf(listedKind(node) ?? "");
 
 /** The Plan layer of a node, including the layer of a composition's API. */
-export const planLayerOf = (node: { kind: string; composition?: string }) => {
+export const planLayerOf = (node: Kinded) => {
   const category = categoryOfNode(node);
   return category === "infrastructure" ? "plugs" : category;
 };

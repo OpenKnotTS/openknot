@@ -2,8 +2,8 @@
 .review-ok {
   --review-status: var(--review-ok-line);
 }
-.review-change {
-  --review-status: var(--review-change-line);
+.review-modify {
+  --review-status: var(--review-modify-line);
 }
 .review-rename {
   --review-status: var(--review-rename-line);
@@ -14,24 +14,24 @@
 .review-remove {
   --review-status: var(--review-remove-line);
 }
-:is(.review-ok, .review-change, .review-rename, .review-new, .review-remove) {
+:is(.review-ok, .review-modify, .review-rename, .review-new, .review-remove) {
   color: var(--review-status);
 }
 .node.review-remove .node-name {
   text-decoration: line-through;
 }
 /* The status of a knot colours its marker and its name, and is said in the row of its kind, on the right. These come after knots.css, so they win over its hover colour. */
-.node:is(.review-ok, .review-change, .review-rename, .review-new, .review-remove) {
+.node.reviewed {
   --marker: var(--review-status);
 }
-.node:is(.review-ok, .review-change, .review-rename, .review-new, .review-remove) .node-name {
+.node.reviewed .node-name {
   color: var(--review-status);
 }
 /* The new name has the colour of a rename whatever else changes in the knot, so that it is told from the name in the code. */
 .node .node-name.node-renamed {
   color: var(--review-rename-line);
 }
-.node:is(.review-ok, .review-change, .review-rename, .review-new, .review-remove) .node-type {
+.node.reviewed .node-type {
   color: var(--muted);
 }
 /*
@@ -88,9 +88,8 @@
   flex-direction: column;
   align-items: flex-end;
   gap: 7px;
-  /* The column is as wide as what is in it, and no wider than half of the HUD, so that it never reaches over the left of it. */
-  flex: 0 1 auto;
-  min-width: 0;
+  /* The column is as wide as what is in it, and no wider than half of the HUD, so that it never reaches over the left of it, which gives way to it. */
+  flex: none;
   max-width: 50%;
 }
 #containers-control {
@@ -102,9 +101,6 @@
   gap: 7px;
   color: var(--muted);
   font-size: 11px;
-}
-#containers-control[hidden] {
-  display: none;
 }
 #containers,
 #review-visibility {
@@ -131,7 +127,7 @@
   justify-content: center;
   background: var(--bar);
 }
-#review-options:not([hidden]):not([popover]),
+#review-options:not([popover]),
 #review-options:popover-open {
   display: grid;
   gap: 7px;

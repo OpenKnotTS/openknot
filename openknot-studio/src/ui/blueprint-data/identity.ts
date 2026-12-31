@@ -1,3 +1,4 @@
+import { graphNodes } from "../../graph.ts";
 import type { Graph, GraphNode } from "../../graph.ts";
 import { nodeIdentity, placedIdentity, undeclaredIdentity, workspaceFile } from "../../identity.ts";
 
@@ -24,9 +25,6 @@ export const memberIdentity = (model: string, section: string, name: string) => 
 /** The identity of a binding knot, which is of a plug and of the port that it binds, and is not the plug's. */
 export const bindingIdentity = (plug: string, port: string) => `binding:${plug}->${port}`;
 
-/** The identity of a group knot, by the key of what it groups. */
-export const groupIdentity = (key: string) => (key.startsWith("group:") ? key : `group:${key}`);
-
 /**
  * A short, fixed text that a text gives: what a member says of itself in the identity of the composition that has it, so that an
  * identity does not grow with the depth of the compositions that it is in. Two texts that give the same one are taken as the same.
@@ -46,7 +44,7 @@ const digest = (text: string) => {
 
 /** The identity that each node of a graph has, by its ID, and the identity of one of them. A file is named as `nodeIdentity` names it. */
 export function nodeIdentities(graph: Graph) {
-  const nodes = [...graph.definitions, ...(graph.app ? [graph.app] : [])];
+  const nodes = graphNodes(graph);
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const declarations = new Map(nodes.map((node) => [node.id, nodeIdentity(node, graph.root)]));
   /** What a node that has no declaration is, before it is told apart from another: memoized, and safe where members cycle. */

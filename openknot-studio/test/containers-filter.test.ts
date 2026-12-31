@@ -295,7 +295,7 @@ describe("Containers filter", { skip }, () => {
     const graphs = state.graphCalls.length;
     const reads = state.containerCalls.length;
     state.chat.show(planIn("one"));
-    await studio.locator("#plan-dock .plan-knot").waitFor();
+    await studio.locator("#plan-changes > summary").waitFor();
     assert.equal(state.graphCalls.length, graphs);
     assert.equal(state.containerCalls.length, reads);
     assert.equal(await studio.locator("#containers").inputValue(), "one");
@@ -304,12 +304,13 @@ describe("Containers filter", { skip }, () => {
   test("the page goes to the container that the plan of the chat is of, and stays where the user goes from there", async (t) => {
     const { studio, state } = await openPage(started, t, { definitions: [], containers: guarded("one", "two") });
     state.chat.show(planIn("two"));
-    await studio.locator("#plan-dock .plan-knot").waitFor();
+    await studio.locator("#plan-changes > summary").waitFor();
     assert.equal(await studio.locator("#containers").inputValue(), "two");
     await studio.locator("#containers").selectOption("one");
     await studio.locator(".node-name").getByText("oneGuard", { exact: true }).waitFor();
     // The plan is of the other container: it is not drawn on this one, and its knot leads back to where it is.
     assert.equal(await studio.locator(".node").filter({ hasText: "own" }).count(), 0);
+    await studio.locator("#plan-changes > summary").click();
     await studio.locator("#plan-dock .plan-knot").click();
     await studio.locator("#headline").filter({ hasText: "own" }).waitFor();
     assert.equal(await studio.locator("#containers").inputValue(), "two");

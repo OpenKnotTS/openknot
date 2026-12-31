@@ -1,12 +1,13 @@
-import { declaredApi, indexCallSymbols, openKnotApi, symbolAt } from "../src/api-symbols.ts";
+import { commonJsReference, declaredApi, indexCallSymbols, openKnotApi, symbolAt } from "../src/api-symbols.ts";
 import { analysisSnapshot, commonjsModule } from "../src/commonjs-snapshot.ts";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { isCallExpression } from "typescript/unstable/ast";
+import { isCallExpression, isExpressionStatement, isVoidExpression } from "typescript/unstable/ast";
 import type { CallExpression, Node } from "typescript/unstable/ast";
 
 async function installWire(root: string, types = "export declare function runApplication(value: unknown): void;") {
@@ -478,4 +479,126 @@ test("a rest element of a destructuring is no member of what it destructures", a
   } finally {
     close();
   }
+});
+
+test("a require loads its module however its call is wrapped, and a write that is made there comes before the call", async (t) => {
+  for (const load of [
+    'require("./write.cjs")',
+    '(require as any)("./write.cjs")',
+    '(require)("./write.cjs")',
+    'require("./write.cjs" as string)',
+  ]) {
+    const calls = await calledApis(
+      t,
+      {
+        "api.cts": 'import { runApplication } from "@openknot-ts/wire"; export const api = { launch: runApplication };',
+        "write.cts": 'import { api } from "./api.cjs"; api.launch = () => {};',
+        "main.cts": `import { api } from "./api.cjs"; ${load}; api.launch({});`,
+      },
+      "main.cts",
+    );
+    assert.equal(calls["api.launch({})"], undefined, load);
+  }
+});
+
+test("a module that has not been emitted yet is loaded by every path that names it", async (t) => {
+  for (const load of ["..", "../", "../index"]) {
+    const calls = await calledApis(
+      t,
+      {
+        "package.json": '{ "type": "commonjs" }',
+        "tsconfig.json": '{ "compilerOptions": { "module": "nodenext", "types": [] }, "include": ["**/*"] }',
+        "api.ts": 'import { runApplication } from "@openknot-ts/wire"; export const api = { launch: runApplication };',
+        "index.ts": 'import { api } from "./api"; api.launch = () => {}; export const marker = 1;',
+        "app/main.ts": `import { api } from "../api"; import lib = require("${load}"); void lib.marker; api.launch({});`,
+      },
+      "app/main.ts",
+    );
+    assert.equal(calls["api.launch({})"], undefined, load);
+  }
+});
+
+test("an import of a CommonJS file is resolved as the require that it is emitted as", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "studio-api-emitted-import-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sources = {
+    "package.json": '{ "type": "commonjs" }',
+    "tsconfig.json": '{ "compilerOptions": { "module": "nodenext", "types": [] }, "include": ["*"] }',
+    "lib.js": "module.exports = { value: 1 };",
+    "lib.d.ts": "declare const lib: { value: number }; export = lib;",
+    "short.ts": 'import lib from "./lib"; void lib;',
+    "whole.ts": 'import lib from "./lib.js"; void lib;',
+  };
+  for (const [name, code] of Object.entries(sources)) {
+    await writeFile(join(root, name), code);
+  }
+  const importers = ["short.ts", "whole.ts"].map((name) => join(root, name));
+  const { close, projectForFile } = analysisSnapshot(importers);
+  try {
+    for (const file of importers) {
+      const project = projectForFile(file)!;
+      const use = project.program.getSourceFile(file)!.statements[1]!;
+      assert.ok(isExpressionStatement(use) && isVoidExpression(use.expression));
+      assert.equal(commonJsReference(project, use.expression.expression)?.source.fileName, join(root, "lib.js"), file);
+    }
+  } finally {
+    close();
+  }
+});
+
+/** What each call of a file calls, by the text of the call, in a workspace of these files that OpenKnot's Wire is installed in. */
+async function calledApis(t: TestContext, sources: Record<string, string>, file: string) {
+  const root = await mkdtemp(join(tmpdir(), "studio-api-calls-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await installWire(root);
+  for (const [name, code] of Object.entries(sources)) {
+    await mkdir(dirname(join(root, name)), { recursive: true });
+    await writeFile(join(root, name), code);
+  }
+  const { close, projectForFile } = analysisSnapshot(Object.keys(sources).map((name) => join(root, name)));
+  try {
+    const project = projectForFile(join(root, file))!;
+    const calls: Record<string, string | undefined> = {};
+    const visit = (node: Node): void => {
+      if (isCallExpression(node)) {
+        calls[node.getText()] = openKnotApi(project, node.expression)?.name;
+      }
+      node.forEachChild(visit);
+    };
+    visit(project.program.getSourceFile(join(root, file))!);
+    return calls;
+  } finally {
+    close();
+  }
+}
+
+test("a member is read and written by its key, however the key is written", async (t) => {
+  const api = "runApplication";
+  assert.deepEqual(
+    await calledApis(
+      t,
+      {
+        "main.ts": `import * as wire from "@openknot-ts/wire";
+const { runApplication: run } = wire;
+wire["runApplication"]({}); wire[\`runApplication\`]({});
+const named = { [\`start\`]: run, 1: run };
+named.start({}); named["start"]({}); named[\`start\`]({}); named[1]({}); named[0x1]({}); named["1"]({});
+const replaced = { start: run }; replaced[\`start\`] = () => {}; replaced.start({});
+const other = { start: run, stop: run }; other[\`stop\`] = () => {}; other.start({});`,
+      },
+      "main.ts",
+    ),
+    {
+      'wire["runApplication"]({})': api,
+      "wire[`runApplication`]({})": api,
+      "named.start({})": api,
+      'named["start"]({})': api,
+      "named[`start`]({})": api,
+      "named[1]({})": api,
+      "named[0x1]({})": api,
+      'named["1"]({})': api,
+      "replaced.start({})": undefined,
+      "other.start({})": api,
+    },
+  );
 });

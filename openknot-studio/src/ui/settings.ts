@@ -10,11 +10,13 @@ import {
 } from "../settings.ts";
 import type { Settings, SettingsChange } from "../settings.ts";
 import { texts } from "../texts/index.ts";
+import { closedByEscape } from "./keys.ts";
+import { toolError } from "./tool-error.ts";
 import type { App } from "@modelcontextprotocol/ext-apps";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 type Appearance = Settings["appearance"];
-type Row = { key: "codeLight" | "codeDark" | "mode"; options: readonly string[] };
+type Row = { key: "codeLight" | "codeDark" | "mode"; options: readonly (keyof typeof texts.settings.options)[] };
 
 /** The rows of Appearance, in the order that they are shown. */
 const rows: Row[] = [
@@ -44,37 +46,31 @@ export function settingsView(
   const dialog = element<HTMLDialogElement>("#settings");
   const toggle = element<HTMLButtonElement>("#settings-toggle");
   const controls = new Map<keyof Appearance, HTMLSelectElement | HTMLInputElement>();
-  for (const { key, options } of rows) {
+  /** The row of a setting: what it is called, and the control that changes it. */
+  function row(key: keyof Appearance, control: HTMLSelectElement | HTMLInputElement) {
     const label = document.createElement("label");
     label.className = "settings-row";
-    label.dataset.setting = key;
+    label.dataset.setting = control.dataset.setting = key;
+    label.append(Object.assign(document.createElement("span"), { textContent: texts.settings[key] }), control);
+    return label;
+  }
+  for (const { key, options } of rows) {
     const select = document.createElement("select");
-    select.dataset.setting = key;
-    select.append(...options.map((option) => new Option(option[0]!.toUpperCase() + option.slice(1), option)));
+    select.append(...options.map((option) => new Option(texts.settings.options[option], option)));
     select.onchange = () =>
       change({
         appearance: { [key]: select.value },
       } as SettingsChange);
-    label.append(Object.assign(document.createElement("span"), { textContent: texts.settings[key] }), select);
-    element("#settings-rows").append(label);
+    element("#settings-rows").append(row(key, select));
     controls.set(key, select);
   }
   const sync = document.createElement("input");
   sync.type = "checkbox";
   sync.setAttribute("role", "switch");
-  sync.dataset.setting = "syncWithHost";
   sync.onchange = () => change({ appearance: { syncWithHost: sync.checked } });
-  const syncRow = document.createElement("label");
-  syncRow.className = "settings-row";
-  syncRow.dataset.setting = "syncWithHost";
-  syncRow.append(Object.assign(document.createElement("span"), { textContent: texts.settings.syncWithHost }), sync);
-  element("label[data-setting=mode]").before(syncRow);
-  const fontLabel = document.createElement("label");
-  fontLabel.className = "settings-row";
-  fontLabel.dataset.setting = "panelFontSize";
+  element("label[data-setting=mode]").before(row("syncWithHost", sync));
   const fontInput = document.createElement("input");
   fontInput.type = "number";
-  fontInput.dataset.setting = "panelFontSize";
   fontInput.min = String(panelFontSizeBounds.min);
   fontInput.max = String(panelFontSizeBounds.max);
   fontInput.step = "1";
@@ -85,11 +81,7 @@ export function settingsView(
     }
     change({ appearance: { panelFontSize: fontInput.valueAsNumber } });
   };
-  fontLabel.append(
-    Object.assign(document.createElement("span"), { textContent: texts.settings.panelFontSize }),
-    fontInput,
-  );
-  element("#settings-rows").append(fontLabel);
+  element("#settings-rows").append(row("panelFontSize", fontInput));
   controls.set("panelFontSize", fontInput);
 
   /** The page looks as the settings say, for the mode that the host is in when it is followed. */
@@ -108,7 +100,7 @@ export function settingsView(
 
   const kept = (result: CallToolResult) => {
     if (result.isError) {
-      throw new Error(result.content.find((block) => block.type === "text")?.text ?? "");
+      throw toolError(result);
     }
     return settingsSchema.parse(result.structuredContent);
   };
@@ -182,10 +174,12 @@ export function settingsView(
     dialog.close();
     toggle.setAttribute("aria-expanded", "false");
   }
-  element<HTMLButtonElement>("#settings-close").onclick = () => {
+  /** Close it from the keyboard or from its own button, which gives the focus back to what opened it. */
+  function leave() {
     close();
     toggle.focus();
-  };
+  }
+  element<HTMLButtonElement>("#settings-close").onclick = leave;
   toggle.onclick = () => {
     if (dialog.open) {
       close();
@@ -195,12 +189,7 @@ export function settingsView(
     toggle.setAttribute("aria-expanded", "true");
     dialog.querySelector("select")!.focus();
   };
-  dialog.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      close();
-      toggle.focus();
-    }
-  });
+  closedByEscape("settings", { isOpen: () => dialog.open, close: leave });
   document.addEventListener("pointerdown", (event) => {
     if (dialog.open && !dialog.contains(event.target as Node) && !toggle.contains(event.target as Node)) {
       close();

@@ -1,4 +1,4 @@
-import { snapshot, withChanges } from "../src/snapshots.ts";
+import { changesSince, snapshot, withChanges } from "../src/snapshots.ts";
 import type { Changes } from "../src/snapshots.ts";
 import { texts } from "../src/texts/index.ts";
 import { checkout, source } from "./fixtures/app.ts";
@@ -72,6 +72,38 @@ suite("A workspace beside what it was", () => {
     ]);
     assert.doesNotMatch(patch, /^[-+].*Date\.now/m);
     assert.deepEqual(await kept(root), before);
+  });
+
+  test("a file says what it has against the snapshot, run by run, and a file that the snapshot does not have is all new", async (t) => {
+    const { root } = await checkout(t);
+    await writeFile(join(root, "notes.md"), "before\n");
+    const dir = join(await temporaryWorkspace(t, "studio-kept-"), "git");
+    await snapshot(root, dir);
+    const lines = source.split("\n");
+    // A line is written again, one is taken away, and one is added after the last.
+    await edit(root, (text) => `${text.replace("return 1;", "return 2;").replace(`${lines[8]}\n`, "")}// end\n`);
+    await writeFile(join(root, "added.ts"), "export const added = 1;\nexport const other = 2;\n");
+
+    assert.deepEqual(await changesSince(root, dir, "app.ts"), [
+      { at: 5, added: 1, removed: [lines[4]] },
+      { at: 9, added: 0, removed: [lines[8]] },
+      { at: 10, added: 1, removed: [] },
+    ]);
+    assert.deepEqual(await changesSince(root, dir, "added.ts"), [{ at: 1, added: 2, removed: [] }]);
+    assert.deepEqual(await changesSince(root, dir, "notes.md"), []);
+    // What Git ignores is in no snapshot, whether it was there before or not.
+    await writeFile(join(root, "ignored.txt"), "generated\n");
+    assert.deepEqual(await changesSince(root, dir, "ignored.txt"), []);
+  });
+
+  test("a snapshot that is taken again has nothing of the one before it", async (t) => {
+    const { root } = await checkout(t);
+    const dir = join(await temporaryWorkspace(t, "studio-kept-"), "git");
+    await writeFile(join(root, "notes.md"), "before\n");
+    await snapshot(root, dir);
+    await writeFile(join(root, ".gitignore"), "node_modules\nnotes.md\n");
+    const again = await snapshot(root, dir);
+    assert.deepEqual(await withChanges(root, again, async ({ files }) => files), []);
   });
 
   test("what the workspace commits in the meantime is still a change of it", async (t) => {

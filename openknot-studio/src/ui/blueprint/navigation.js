@@ -1,12 +1,12 @@
 import { texts } from "../../texts/index.ts";
-import { categories, categoryOf, defaultKind, hasPicker, modeOf } from "../categories.ts";
+import { categories, categoryOfNode, defaultKind, hasPicker, listedKind, modeOf } from "../categories.ts";
 import { closeFileView } from "./file-view.js";
 import { focusLeft } from "./focus-view.js";
 import { focusMode } from "./focus.js";
 import { clearPages, settlePages } from "./frame-pager.js";
 import { openImplementation } from "./lenses.js";
 import { closeNodeMenu } from "./menu.js";
-import { categoryOfMode, graphTitle, hierarchy, isUow, kindOfType, occurrences, ofView, pickOfMode } from "./model.js";
+import { categoryOfMode, graphTitle, hierarchy, occurrences, ofView, pickOfMode } from "./model.js";
 import { mountPicker, showPicks } from "./picker.js";
 import { revealPlanKnot, syncReview } from "./review.js";
 import {
@@ -22,14 +22,24 @@ import {
 import { describeView } from "./scene/layout.js";
 import { S } from "./state.js";
 
-export function architectureKey(id) {
-  if (hierarchy.has(id) && !hierarchy.get(id).alternate) {
-    return id;
-  }
-  const choices = (occurrences.get(id) ?? []).filter((o) => !o.alternate);
-  // Prefer the original architecture occurrence, not a Unit of Work scope copy.
-  return choices.find((o) => !isUow(o.root))?.key || choices[0]?.key;
-}
+/**
+ * The occurrence of a knot in a view: the root that shows it, or below the knot that has it. A knot that is only referred to is not
+ * an occurrence of the knot. The Application has one of each of its knots, and so has a view of each that it draws.
+ */
+export const occurrenceIn = (mode, id) =>
+  occurrences.get(id)?.find((o) => (o.alternate ?? "architecture") === mode && !o.reference);
+
+export const architectureKey = (id) => occurrenceIn("architecture", id)?.key;
+
+/** The occurrence of a knot in the view of its kind. */
+const occurrenceInKind = (id) => {
+  const knot = S.N[id] ?? {};
+  const category = categoryOfNode(knot);
+  return category && occurrenceIn(modeOf(category, listedKind(knot)), id);
+};
+
+/** The occurrence of a knot in the first of the views behind the Application that has it. */
+const occurrenceBehind = (id) => occurrences.get(id)?.find((o) => o.alternate && !o.reference);
 
 /** The picker of the kinds of the category that is shown: only a category that has any to pick shows it. */
 export function syncCategory() {
@@ -40,7 +50,8 @@ export function syncCategory() {
   const grouping = document.getElementById("operation-grouping");
   grouping.hidden = pickOfMode(S.graphMode) !== "operation";
   if (!grouping.hidden) {
-    grouping.querySelector("input").checked = S.graphMode === modeOf("behavior", "operation:grouped");
+    S.groupByModel = S.graphMode === modeOf("behavior", "operation:grouped");
+    grouping.querySelector("input").checked = S.groupByModel;
   }
 }
 
@@ -53,8 +64,7 @@ export function applyNavigation(options = {}) {
 
 /** Show a category, and one kind of it when it has a picker; a knot of it is opened when there is one. */
 export function openCategory(category, pick = null, focusId = null) {
-  const grouped = pick === "operation" && document.getElementById("group-by-model").checked;
-  switchGraph(modeOf(category, grouped ? "operation:grouped" : pick), focusId);
+  switchGraph(modeOf(category, pick === "operation" && S.groupByModel ? "operation:grouped" : pick), focusId);
 }
 
 export function mountCategories() {
@@ -75,9 +85,10 @@ export function mountCategories() {
     openCategory(view.value, S.pickers[view.value].some((choice) => choice.pick === kind) ? kind : null);
   });
   document.querySelector("#operation-grouping span").textContent = texts.blueprint.groupByModel;
-  document.getElementById("group-by-model").addEventListener("change", () => {
+  document.getElementById("group-by-model").addEventListener("change", (e) => {
+    S.groupByModel = e.target.checked;
     const current = S.N[S.current.id];
-    openCategory("behavior", "operation", current?.type === texts.blueprint.kinds.operation ? S.current.id : null);
+    openCategory("behavior", "operation", current?.kind === "operation" ? S.current.id : null);
   });
   mountPicker((pick) => openCategory(categoryOfMode(S.graphMode), pick || null));
   syncCategory();
@@ -85,15 +96,15 @@ export function mountCategories() {
 
 // Keep a requirement in its current view or category before crossing into the Application.
 export function linkedKey(fromKey, id) {
-  const choices = occurrences.get(id);
-  const category = categoryOfMode(S.graphMode);
-  const kind = kindOfType(S.N[id]?.type);
+  const ofCategory = categoryOfNode(S.N[id] ?? {}) === categoryOfMode(S.graphMode);
   return (
     hierarchy.get(fromKey)?.children.find((key) => hierarchy.get(key).id === id) ??
-    choices?.find(ofView)?.key ??
-    (categoryOf(kind) === category ? occurrenceIn(modeOf(category, kind), id)?.key : undefined) ??
-    architectureKey(id) ??
-    choices?.find((o) => o.alternate && !o.reference)?.key
+    (
+      occurrences.get(id)?.find(ofView) ??
+      (ofCategory ? occurrenceInKind(id) : undefined) ??
+      occurrenceIn("architecture", id) ??
+      occurrenceBehind(id)
+    )?.key
   );
 }
 
@@ -103,10 +114,6 @@ export function openLinked(fromKey, id) {
     select(key);
   }
 }
-
-// The first occurrence of a knot in a view: the root that shows it, or the knot that holds it. A knot that is only referred to
-// is not an occurrence of the knot.
-export const occurrenceIn = (mode, id) => occurrences.get(id)?.find((o) => o.alternate === mode && !o.reference);
 
 // The knots above an occurrence of a view, from its root, which are the way back from it.
 export const ancestorsOf = (o) => {
@@ -130,7 +137,12 @@ export function openOccurrence(o) {
 // A step is usable only while its view and its occurrence are still in the graph.
 export const liveStep = (step) => !!graphTitle(step.view) && (!step.key || hierarchy.has(step.key));
 
-export function switchGraph(mode, focusId = null, { preserveHistory = false, draw = true, restore = true } = {}) {
+/** Show a view. It is the user who leaves the Focused view by it, unless it is not `leaving`: what is shown changes the view then. */
+export function switchGraph(
+  mode,
+  focusId = null,
+  { preserveHistory = false, draw = true, restore = true, leaving = true } = {},
+) {
   if (!graphTitle(mode)) {
     return false;
   }
@@ -147,7 +159,6 @@ export function switchGraph(mode, focusId = null, { preserveHistory = false, dra
   }
   S.graphMode = mode;
   clearPages();
-  document.body.classList.toggle("alternate-graph", mode !== "architecture");
   syncCategory();
   const saved = mode === "architecture" ? S.savedArchitecture : null;
   if (saved && restore) {
@@ -171,7 +182,7 @@ export function switchGraph(mode, focusId = null, { preserveHistory = false, dra
     }
   }
   syncReview();
-  if (leftFocus) {
+  if (leaving && leftFocus) {
     focusLeft();
   }
   if (draw) {
@@ -211,26 +222,26 @@ export function openInArchitecture(id, implementation = false) {
 /**
  * Select a knot by its ID, or one of the knots that are the same subject, where the user is: the one that the view that is shown
  * has, and else the first that the architecture has, or that the first of the other views that has it has, which is then shown.
- * A knot that is a reference to another is not the knot. Nothing when no view has any of them.
+ * A knot that is a reference to another is not the knot. Nothing when no view has any of them, which is what it answers.
  */
 export function focusKnot(ids) {
-  const here =
-    S.graphMode === "architecture" ? undefined : ids.map((id) => occurrenceIn(S.graphMode, id)?.key).find(Boolean);
-  const key =
-    here ??
-    ids.map(architectureKey).find(Boolean) ??
-    ids.map((id) => occurrences.get(id)?.find((o) => o.alternate && !o.reference)?.key).find(Boolean);
-  if (key) {
-    if (revealPlanKnot(hierarchy.get(key).id) && S.current.key === key) {
+  const first = (find) => ids.map(find).find(Boolean);
+  const o =
+    first((id) => occurrenceIn(S.graphMode, id)) ??
+    first((id) => occurrenceIn("architecture", id)) ??
+    first(occurrenceBehind);
+  if (o) {
+    if (revealPlanKnot(o.id) && S.current.key === o.key) {
       applyFilter();
     } else {
-      select(key);
+      select(o.key);
     }
   }
+  return !!o;
 }
 
 /** The occurrence in the scene that a key names, which a knot or a result of the search has: its own key, or its knot's. */
-const occurrenceOf = (key) => hierarchy.get(key) || hierarchy.get(architectureKey(key));
+const occurrenceOf = (key) => hierarchy.get(key) ?? occurrenceIn("architecture", key);
 
 export function select(key, bindingKey = null) {
   const o = occurrenceOf(key);
@@ -240,22 +251,13 @@ export function select(key, bindingKey = null) {
   key = o.key;
   if (o.reference) {
     // A knot of a view that is only referred to is opened where the view has it, or else in the view of its kind.
-    const kind = kindOfType(S.N[o.id].type),
-      category = categoryOf(kind);
     const home =
-      o.alternate && (occurrenceIn(o.alternate, o.id) ?? (category && occurrenceIn(modeOf(category, kind), o.id)));
+      occurrenceIn(o.alternate, o.id) ??
+      occurrenceInKind(o.id) ??
+      occurrenceIn("architecture", o.id) ??
+      occurrenceBehind(o.id);
     if (home) {
       select(home.key, bindingKey);
-      return;
-    }
-    const target = architectureKey(o.id);
-    if (target && target !== key) {
-      select(target, bindingKey);
-      return;
-    }
-    const alt = occurrences.get(o.id)?.find((x) => x.alternate && !x.reference);
-    if (alt) {
-      select(alt.key);
       return;
     }
     // A reference to an unexpanded contract can still be inspected in place.

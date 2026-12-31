@@ -1,16 +1,23 @@
-import { labelBox, nearestDistance, sectionPixels, sectionsBox, unitOfWorkBox } from "../../knot-size.ts";
+import { labelPixels, nearestDistance, sectionPixels, sectionsBox, unitOfWorkBox } from "../../knot-size.ts";
 import { VIEW_MARGIN } from "../../view-margin.ts";
-import { hud } from "../dom.js";
+import { hud, labelLayer } from "../dom.js";
 import { distanceFitting, fitBounds } from "../fit-math.js";
 import { pageCells } from "../kind-blocks.js";
 import { knotSections } from "../knot-sections.js";
 import { boxOf, hierarchy } from "../model.js";
-import { sourcePreviewPayload } from "../source.js";
+import { linesOf, sourceCodeView, sourcePreviewPayload } from "../source.js";
 import { S } from "../state.js";
 import { frameMargins } from "./frame-rect.js";
 import { depthOf } from "./rule.js";
 
-const measure = document.createElement("canvas").getContext("2d");
+const brush = document.createElement("canvas").getContext("2d");
+
+/** What tells how wide a line of text is, in pixels, in the font that an element of the page has. */
+function measureIn(element) {
+  brush.font = getComputedStyle(element).font;
+  return (text) => brush.measureText(text).width;
+}
+
 const minPreview = 272;
 let measuredPreview = { key: null, width: 0 };
 
@@ -20,11 +27,10 @@ function previewSpace() {
     return { preview: 0, reserve: 0 };
   }
   if (measuredPreview.key !== payload.cacheKey) {
-    measure.font = "11px ui-monospace, SFMono-Regular, Consolas, monospace";
-    const lines = payload.file.text.split("\n");
+    const widthOf = measureIn(sourceCodeView);
     let width = 0;
-    for (const line of lines) {
-      width = Math.max(width, measure.measureText(line.replaceAll("\t", "  ")).width);
+    for (const line of linesOf(payload.file.text)) {
+      width = Math.max(width, widthOf(line.replaceAll("\t", "  ")));
     }
     measuredPreview = {
       key: payload.cacheKey,
@@ -100,11 +106,13 @@ function frontBoxes(layout) {
       }
     }
   }
+  const widthOf = measureIn(labelLayer);
   for (const { id, slot, text, count } of layout.labels) {
     if (slot.level !== 0) {
       continue;
     }
-    const { width, height } = labelBox(text, count);
+    const { countGap, height } = labelPixels;
+    const width = widthOf(`${text} ${count}`) + countGap;
     boxes.push({
       key: id,
       p: { ...slot, z: -depthOf(slot) },

@@ -3,7 +3,7 @@ import { rowPitch } from "../../knot-size.ts";
 import { roleExposure } from "../edges.js";
 import { blocksOf, overviewBlocks } from "../kind-blocks.js";
 import { behaviorView, implementationFocus, pairedExposure, sideBindings } from "../lenses.js";
-import { knotType, isUow, pathKeys, pathUnits } from "../model.js";
+import { isUow, pathKeys, pathUnits } from "../model.js";
 import { S } from "../state.js";
 import { lifted } from "./rule.js";
 
@@ -17,11 +17,8 @@ export function applicationView(focus) {
     expanded.add(pair.key);
   }
   const hideScope =
-    !!focus &&
-    (behaviorView(focus) ||
-      implementation ||
-      [knotType.topic, knotType.broadcast, knotType.app].includes(S.N[focus.id].type));
-  const roots = S.rootLayout.nodes.map(({ id, p }) => [id, p]);
+    !!focus && (behaviorView(focus) || implementation || ["topic", "broadcast", "app"].includes(S.N[focus.id].kind));
+  const roots = S.overview.nodes.map(({ id, p }) => [id, p]);
   const scopes =
     focus && !hideScope && !isUow(focus.root)
       ? pathUnits(focus).filter((unit) => roots.some(([id]) => id === unit))
@@ -39,9 +36,9 @@ export function applicationView(focus) {
   const underOpen = !!focus && !implementation;
   const blocks = underOpen ? blocksOf(focus.children, focus.key) : implementation ? [] : overview;
   const framedColumns = new Set(overview.map(({ column }) => column));
-  const labels = S.rootLayout.labels.flatMap(({ text, count, column, p }) => {
+  const labels = S.overview.labels.flatMap(({ text, count, column, p }) => {
     const bay = column === undefined;
-    return bay || (!focus && Number(count) > 1 && !framedColumns.has(column) && S.rootLayout.labels.length > 1)
+    return bay || (!focus && Number(count) > 1 && !framedColumns.has(column) && S.overview.labels.length > 1)
       ? [{ id: "architecture:" + text, text, count, slot: { ...lifted(p), level: bay ? 1 : 0 } }]
       : [];
   });

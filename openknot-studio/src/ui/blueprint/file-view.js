@@ -1,7 +1,8 @@
 import { shortPath } from "../../short-path.ts";
 import { texts } from "../../texts/index.ts";
+import { closedByEscape } from "../keys.ts";
 import { hud } from "./dom.js";
-import { fileLines, paintSyntax, sourceCodeView, sourcePreviewPayload } from "./source.js";
+import { codeRow, linesOf, sourceCodeView, sourcePre, sourcePreviewPayload } from "./source.js";
 import { S } from "./state.js";
 import { measureViewTop } from "./view-margin.js";
 
@@ -15,8 +16,7 @@ const view = document.getElementById("file-view"),
   openButton = document.getElementById("file-view-open"),
   closeButton = document.getElementById("file-view-close"),
   pre = document.getElementById("file-view-pre"),
-  code = document.getElementById("file-view-code"),
-  sourcePre = document.getElementById("source-pre");
+  code = document.getElementById("file-view-code");
 
 /** What the view that is open is of, and what had the focus before it. */
 let current = null;
@@ -26,8 +26,6 @@ let current = null;
  * more, and is dropped.
  */
 let reading = 0;
-
-export const fileViewOpen = () => !view.hidden;
 
 /** The `file:` URL that the server gives for the file, to the line that the host is asked to open it at. */
 const hostUrl = (uri, line) => `${uri.split("#")[0]}#L${line}`;
@@ -58,25 +56,31 @@ function keepFocusIn(e) {
   }
 }
 
-function paintFile(text, first, last) {
-  const rows = document.createDocumentFragment();
-  for (const [index, line] of fileLines(text).entries()) {
+/**
+ * The rows of the file, with those of the snippet marked, and with what the plan changed in it: a line that it wrote is marked, and
+ * the lines that it took away are before the line that follows them, with no number, as they are not of the file any more.
+ */
+function fileRows(text, first, last, changes) {
+  const lines = linesOf(text);
+  const runs = new Map(changes.map((run) => [run.at, run]));
+  const taken = (number) =>
+    (runs.get(number)?.removed ?? []).map((line) => codeRow(line, undefined, "file-view-removed"));
+  let written = 0;
+  const rows = lines.flatMap((line, index) => {
     const number = index + 1;
-    const row = document.createElement("span");
-    row.className = number >= first && number <= last ? "source-line file-view-hit" : "source-line";
-    row.dataset.line = String(number);
-    const body = document.createElement("span");
-    body.className = "source-line-text";
-    paintSyntax(body, line.replace(/\r$/, ""));
-    row.append(body);
-    rows.append(row);
-  }
-  code.replaceChildren(rows);
+    written = runs.get(number)?.added ?? written;
+    const marks = [
+      ...(number >= first && number <= last ? ["source-line-hit"] : []),
+      ...(written-- > 0 ? ["file-view-added"] : []),
+    ];
+    return [...taken(number), codeRow(line, number, ...marks)];
+  });
+  return [...rows, ...taken(lines.length + 1)];
 }
 
 /** Show the whole file that is read, to the lines `line` to `endLine` of it, which are marked. */
-function show(file, uri, line, endLine, invoker) {
-  current = { path: file.path, uri, line, invoker };
+function show(file, line, endLine, invoker) {
+  current = { path: file.path, uri: file.uri, line, invoker };
   pathLabel.textContent = shortPath(file.path);
   nameLabel.title = file.path;
   linesLabel.textContent = texts.fileView.lines(line, endLine);
@@ -84,11 +88,11 @@ function show(file, uri, line, endLine, invoker) {
   const unopenable = S.host.unopenable();
   openButton.disabled = !!unopenable;
   openButton.title = unopenable;
-  paintFile(file.text, line, endLine);
+  code.replaceChildren(...fileRows(file.text, line, endLine, file.changes));
   place();
   view.hidden = false;
   // The first line of the snippet is in view, with a few lines above it.
-  const first = code.querySelector(".file-view-hit");
+  const first = code.querySelector(".source-line-hit");
   pre.scrollLeft = 0;
   pre.scrollTop = 0;
   if (first) {
@@ -103,7 +107,7 @@ function show(file, uri, line, endLine, invoker) {
  * told only once it is known to be the last request's: the answer to an earlier one is of a view that is not wanted any more,
  * and leaves the status line as it is, whatever it says.
  */
-async function open(path, uri, line, endLine, invoker) {
+export async function openFileView(path, line, endLine, invoker) {
   const asked = ++reading;
   const read = await S.host.readFile(path);
   if (asked !== reading) {
@@ -114,7 +118,7 @@ async function open(path, uri, line, endLine, invoker) {
     return;
   }
   S.host.report("");
-  show(read.file, uri, line, endLine, invoker);
+  show(read.file, line, endLine, invoker);
 }
 
 /** Close the view: what was in view and had the focus before it is as it was. */
@@ -139,12 +143,10 @@ export function mountFileView() {
   sourceCodeView.title = texts.fileView.snippetTitle;
   const openSnippet = () => {
     const p = sourcePreviewPayload();
-    // The proposed change of a file is not a snippet of the file as it is.
-    if (!p || p.diff || !sourceCodeView.dataset.path) {
-      return;
+    if (p) {
+      const { path, line, text } = p.file;
+      void openFileView(path, line, line + linesOf(text).length - 1, sourcePre);
     }
-    const { path, uri, line, text } = p.file;
-    void open(path, uri, line, line + fileLines(text).length - 1, sourcePre);
   };
   sourceCodeView.addEventListener("click", () => {
     // Code that is being selected, to be commented or explained, is not a click on the snippet.
@@ -161,27 +163,15 @@ export function mountFileView() {
   });
   openButton.addEventListener("click", () => {
     if (current) {
-      void S.host.openFile(hostUrl(current.uri, current.line));
+      S.host.openLink(hostUrl(current.uri, current.line));
     }
   });
   closeButton.addEventListener("click", closeFileView);
-  // Escape closes the view that is open, wherever the focus is, and does nothing else: it is not Back.
+  closedByEscape("file", { isOpen: () => !view.hidden, close: closeFileView });
   document.addEventListener(
     "keydown",
     (e) => {
-      if (view.hidden) {
-        // A file that is still being read is not wanted any more: its answer, when it comes, does not open the view. Escape is
-        // not stopped, as there is no view that it closes.
-        if (e.key === "Escape") {
-          reading++;
-        }
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        closeFileView();
-      } else if (e.key === "Tab") {
+      if (e.key === "Tab" && !view.hidden) {
         keepFocusIn(e);
       }
     },

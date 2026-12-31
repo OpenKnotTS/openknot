@@ -36,8 +36,8 @@ function scene() {
   const records = new Map<string, RecordState>();
   const blocks = new Map<string, Block>();
   const removed: string[] = [];
-  const statuses = new Map([["shared", "change"]]);
-  const review = { visibility: "all", planning: true, enabled: { change: true, ok: true } };
+  const statuses = new Map([["shared", "modify"]]);
+  const review = { visibility: "all", planning: true, enabled: { modify: true, ok: true } };
   const set = (appearances: [string, string, Slot][], frames: Spec[] = []) => {
     const layers = layersOf([1, 1, 0, 0]);
     const targets = new Map(
@@ -95,7 +95,7 @@ test("two appearances of one id keep their independent records and read the same
   assert.equal(records.size, 2);
   assert.equal(a.id, b.id);
   assert.notEqual(a.el, b.el);
-  assert.equal(a.now.status, "change");
+  assert.equal(a.now.status, "modify");
   assert.equal(b.now.status, a.now.status);
   assert.notDeepEqual(a.now.p, b.now.p);
   assert.deepEqual([a.now.form, b.now.form], [1, 0]);

@@ -6,7 +6,7 @@ import { texts } from "../src/texts/index.ts";
 import { git } from "./fixtures/conformance.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
-import { mkdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { suite, test } from "node:test";
 import type { TestContext } from "node:test";
@@ -115,6 +115,16 @@ suite("How far the knots of a plan are, by the files alone", () => {
     assert.equal((await read(knots, "wire"))?.[2], "made");
   });
 
+  test("a new event is declared by its type, beside an operation of the same file, and a word in a comment declares nothing", async (t) => {
+    const { root, start, write } = await starting(t, {});
+    const read = makingIn(root, start);
+    const knots = [knot("new", "RoleRenamed"), knot("new", "RoleClosed"), knot("new", "rename"), knot("new", "ghost")];
+    const events =
+      'export interface RoleRenamed extends Event<"RoleRenamed"> {}\nexport type RoleClosed = Event<"RoleClosed">;\n';
+    await write("src/rename.ts", `${events}/* const ghost is for later */\n${left("rename")}`);
+    assert.deepEqual(await read(knots, "wire"), ["made", "made", "made", "waiting"]);
+  });
+
   test("once the wiring is agreed a knot waits while its own placeholder is left, whatever else its file has", async (t) => {
     const { root, start, write } = await starting(t, {
       "src/open.ts": written("open"),
@@ -154,5 +164,17 @@ suite("How far the knots of a plan are, by the files alone", () => {
     t.mock.timers.tick(60_000);
     await write("src/all.ts", `${written("first")}\n${second}\n${written("third")}`, 0);
     assert.deepEqual(await read(knots, "code"), ["made", "made", "writing"]);
+  });
+
+  test("what could not be read of the start is read again, and is not what every later answer fails with", async (t) => {
+    const { root, start } = await starting(t, { "app.ts": written("handler") });
+    const making = makingIn(root, start);
+    const object = git(root, "hash-object", "app.ts").trim();
+    const path = join(start, ".git", "objects", object.slice(0, 2), object.slice(2));
+    await rm(join(root, "app.ts"));
+    await rename(path, `${path}.away`);
+    await assert.rejects(making([knot("remove", "handler", "app.ts")], "wire"));
+    await rename(`${path}.away`, path);
+    assert.deepEqual(await making([knot("remove", "handler", "app.ts")], "wire"), ["made"]);
   });
 });

@@ -3,6 +3,7 @@ import { containerSchema, containersSchema, graphSchema, keptSchema, selectionSc
 import { inCheckout } from "./git.ts";
 import { questionSchema, layerStatusSchema, layerSchema } from "./layers.ts";
 import { progressSchema } from "./making.ts";
+import { isMissing } from "./missing.ts";
 import {
   containerInChild,
   containersInChild,
@@ -17,7 +18,6 @@ import { productName } from "./product.ts";
 import { readSettings, writeSettings } from "./settings-file.ts";
 import { settingsChangeSchema, settingsSchema } from "./settings.ts";
 import { readSkill, skillEntry } from "./skill.ts";
-import { sourceFile } from "./source-file.ts";
 import { Studio } from "./studio.ts";
 import type { Presentation } from "./studio.ts";
 import { texts } from "./texts/index.ts";
@@ -37,7 +37,7 @@ import { z } from "zod";
 const resourceUri = "ui://openknot/studio.html";
 
 const html = await readFile(new URL("../dist/studio.html", import.meta.url), "utf8").catch((error) => {
-  if (error.code !== "ENOENT") {
+  if (!isMissing(error)) {
     throw error;
   }
 
@@ -254,7 +254,7 @@ server.registerTool(
   "blueprint_read",
   {
     ...texts.server.read,
-    inputSchema: { ...subject, around: z.array(z.string().min(1)).optional() },
+    inputSchema: { ...subject, around: z.array(z.string().min(1)).optional(), fresh: z.boolean().optional() },
     annotations: { readOnlyHint: true },
     _meta: chat,
   },
@@ -327,7 +327,7 @@ server.registerTool(
     inputSchema: { ...folder, planId: z.string(), step: z.enum(workSteps) },
     outputSchema: {
       planId: z.string(),
-      ...comparisonSchema.shape,
+      ...comparisonSchema.omit({ places: true }).shape,
       done: z.boolean(),
       pending: z.array(layerSchema),
     },
@@ -408,13 +408,18 @@ server.registerTool(
   {
     title: texts.server.sourceFileTitle,
     description: texts.server.sourceFileDescription,
-    inputSchema: { ...folder, path: z.string().min(1) },
-    outputSchema: { path: z.string(), text: z.string() },
+    inputSchema: { ...folder, path: z.string().min(1), planId: z.string().optional() },
+    outputSchema: {
+      path: z.string(),
+      uri: z.string(),
+      text: z.string(),
+      changes: z.array(z.strictObject({ at: z.number(), added: z.number(), removed: z.array(z.string()) })).optional(),
+    },
     annotations: { readOnlyHint: true },
     _meta: pageOnly,
   },
-  async ({ directory, path }) => {
-    const file = await sourceFile(directory, path);
+  async ({ directory, path, planId }) => {
+    const file = await studio.source({ directory, planId }, path);
     return { content: [{ type: "text", text: file.text }], structuredContent: file };
   },
 );

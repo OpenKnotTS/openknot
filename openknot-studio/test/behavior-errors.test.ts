@@ -64,8 +64,9 @@ runApplication(defineApplication({ inputs: [failing] }));
   const expected = (name: string) => node(name).expected;
   assert.deepEqual(["Held", "Marked", "Checked", "Quoted", "Wrapped"].map(expected), [true, true, true, true, true]);
   assert.deepEqual(["Off", "Empty", "Bare"].map(expected), [false, false, false]);
+  assert.equal(expected("Spread"), true);
   // What cannot be read from the source is not guessed: it is not classified.
-  assert.deepEqual(["Spread", "Computed", "Flagged"].map(expected), [undefined, undefined, undefined]);
+  assert.deepEqual(["Computed", "Flagged"].map(expected), [undefined, undefined]);
   assert.deepEqual(
     node("failing").raises?.map(({ type, expected }) => [type, expected]),
     [
@@ -78,10 +79,88 @@ runApplication(defineApplication({ inputs: [failing] }));
       ["Marked", true],
       ["Off", false],
       ["Quoted", true],
-      ["Spread", undefined],
+      ["Spread", true],
       ["Wrapped", true],
     ],
   );
+});
+
+test("`expected` is what the options have when error() is called, and nothing when the source does not tell", async (t) => {
+  const options: [name: string, options: string, expected: boolean | undefined][] = [
+    ["Changed", "changed", undefined],
+    ["Overridden", "{ ...off, expected: true }", true],
+    ["Negated", "{ expected: !0 }", true],
+    ["Member", "{ expected: flags.yes }", true],
+    ["Truthy", "{ expected: 1 }", false],
+    ["Nothing", "undefined", false],
+    ["Before", "{ expected: true, ...unknown() }", undefined],
+    ["After", "{ ...unknown(), expected: true }", true],
+    ["Key", "{ [key()]: false, expected: true }", true],
+    ["LaterKey", "{ expected: true, [key()]: false }", undefined],
+    ["Getter", "{ get expected() { return Math.random() > 1; } }", undefined],
+  ];
+  const { node } = await graphOf(t, {
+    "main.ts": `${header}
+declare function unknown(): object;
+declare function key(): string;
+const off = { expected: false };
+const flags = { yes: true };
+const changed = { expected: true };
+changed.expected = false;
+${options.map(([name, value]) => `export const ${name} = error("${name}", ${describing(name)}, ${value});`).join("\n")}
+const make = (expected: boolean) => error("Made", ${describing("made")}, { expected });
+export const Made = make(true);
+export const failing = operation<number, number>()({
+  run: (n) => ${[...options.map(([name]) => name), "Made"].map((name, i) => `n === ${i} ? failure(${name}())`).join(" : ")} : success({ output: unchanged(n) }),
+});
+runApplication(defineApplication({ inputs: [failing] }));
+`,
+  });
+  assert.deepEqual(
+    Object.fromEntries(options.map(([name]) => [name, node(name).expected])),
+    Object.fromEntries(options.map(([name, , expected]) => [name, expected])),
+  );
+  const raised = new Map(node("failing").raises?.map(({ type, expected }) => [type, expected]));
+  assert.deepEqual(
+    Object.fromEntries(options.map(([name]) => [name, raised.get(name)])),
+    Object.fromEntries(options.map(([name, , expected]) => [name, expected])),
+  );
+  assert.equal(node("Made").expected, true);
+});
+
+test("the type of a definition is what its constant holds, however the source writes it", async (t) => {
+  for (const type of ["TYPE", "`Dup`", '"Dup" as const', "types.Dup"]) {
+    const { root, node } = await graphOf(t, {
+      "a.ts": `${header}
+export const Dup = error("Dup", ${describing("a")}, { expected: true });
+export const check = (id: string) => (id === "" ? failure(Dup()) : success(id));
+`,
+      "b.ts": `${header}
+export const TYPE = "Dup";
+export const types = { Dup: "Dup", Lost: "Lost" } as const;
+export const Dup = error(${type}, ${describing("b")});
+export const lost = error(types.Lost, ${describing("lost")});
+`,
+      "main.ts": `${header}
+import type { TypedError } from "@openknot-ts/behavior";
+import { check } from "./a";
+import { lost } from "./b";
+interface LostError extends TypedError<"Lost"> {}
+export const checking = operation<string, string>()({
+  run: (input) => {
+    const checked = check(input);
+    return checked.isError ? checked : input === "lost" ? failure(lost() as unknown as LostError) : success({ output: unchanged(input) });
+  },
+});
+runApplication(defineApplication({ inputs: [checking] }));
+`,
+    });
+    // Two definitions are of the one type, so it does not say which it is, and the other type has only one.
+    const [dup, gone, ...others] = node("checking").raises ?? [];
+    assert.deepEqual(others, []);
+    assert.deepEqual(dup, { type: "Dup" }, type);
+    assert.deepEqual([gone?.type, gone?.id, gone?.source?.file], ["Lost", node("lost").id, join(root, "b.ts")], type);
+  }
 });
 
 const role = `${header}

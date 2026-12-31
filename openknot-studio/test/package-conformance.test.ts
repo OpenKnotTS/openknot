@@ -52,7 +52,7 @@ async function found(
   assert.ok(conformance);
   return {
     missing: conformance.missing,
-    unexpected: conformance.unexpected.map(({ head }) => head.replace(" (", "")).sort(),
+    unexpected: conformance.unexpected.map(({ text }) => text.replace(/ \([^)]*\)$/, "")).sort(),
   };
 }
 
@@ -69,11 +69,17 @@ const assigned = (name: string, ...links: object[]) => [
   knot("modify", "command", "handler", existing("requirements", "publisher", "outgoing"), link("requirements", name)),
 ];
 
+/** The errors that the command of the package fails with. */
+const failures = ["Denied", "Expired"];
+
 test("a knot is the definition of a factory that the code binds to its name, whatever its tag is", async (t) => {
-  assert.deepEqual(await found(t, imported, assigned("assignCommand")), {
-    missing: [],
-    unexpected: [],
-  });
+  assert.deepEqual(
+    await found(t, imported, [
+      ...assigned("assignCommand", ...failures.map((name) => link("errors", name))),
+      ...failures.map((name) => knot("add", "error", name)),
+    ]),
+    { missing: [], unexpected: [] },
+  );
 });
 
 test("a knot of a name that nothing binds is missing, and the definition of the factory is not in the plan", async (t) => {
@@ -84,10 +90,20 @@ test("a knot of a name that nothing binds is missing, and the definition of the 
   assert.deepEqual(unexpected, ["added command access.assign"]);
 });
 
-test("a command fails with the error that a function it calls fails with", async (t) => {
+test("a command fails with the errors that a function it calls fails with, and one that the plan has not is told", async (t) => {
   assert.deepEqual(
     await found(t, imported, [...assigned("assignCommand", link("errors", "Denied")), knot("add", "error", "Denied")]),
-    { missing: [], unexpected: [] },
+    {
+      missing: [
+        texts.architecture.missing(
+          "add",
+          "command",
+          "assignCommand",
+          texts.architecture.unplannedLink("errors", "Expired"),
+        ),
+      ],
+      unexpected: [],
+    },
   );
 });
 

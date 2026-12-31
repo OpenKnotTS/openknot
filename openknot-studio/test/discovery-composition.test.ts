@@ -1,7 +1,6 @@
 import { graphSchema } from "../src/application-graph.ts";
-import { refreshedDeclaration } from "../src/graph.ts";
 import { files, pick, run, tsc, workspace } from "./fixtures/discovery.ts";
-import { assertUnconnected, unusedNames } from "./fixtures/graph.ts";
+import { assertUnconnected, sameNode, unusedNames } from "./fixtures/graph.ts";
 import { connectStudio, serverPath } from "./fixtures/studio.ts";
 import {
   commonJsApi,
@@ -81,7 +80,7 @@ const op = operation({}); export const one = standalone(op); export const two = 
   const afterTargets = await staticTargets(root, undefined, target.application.id);
   const after = afterTargets.find((item) => item.application.id === target.application.id)?.graph;
   assert.ok(after);
-  const refreshed = refreshedDeclaration(one, after, before);
+  const refreshed = sameNode(one, before, after);
   assert.ok(refreshed);
   assert.ok(refreshed.names.includes("one"));
   assert.equal(refreshed.location?.line, one.location?.line);
@@ -176,7 +175,7 @@ test("mutable exports do not confirm their original Flow definition", async (t) 
   const target = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:package:"));
   assert.ok(target);
   assert.ok(!target.graph.definitions.some((node) => node.kind === "command"));
-  assert.ok(target.graph.problems.some((problem) => problem.includes("cannot be resolved")));
+  assert.ok(target.graph.problems.some(({ message }) => message.includes("cannot be resolved")));
 });
 
 test("CommonJS final exports are discovered", async (t) => {
@@ -250,7 +249,7 @@ runApplication(defineApplication({ modules: [provideFlow([first, second]).${sele
     assert.deepEqual(
       {
         inputs: graph.inputs?.map((id) => graph.definitions.find((node) => node.id === id)?.names[0]).sort(),
-        unresolved: graph.problems.filter((problem) => /unresolved|cannot be resolved/i.test(problem)),
+        unresolved: graph.problems.filter(({ message }) => /unresolved|cannot be resolved/i.test(message)),
       },
       { inputs: expectedInputs, unresolved: [] },
     );
@@ -322,7 +321,7 @@ test("uncertain CommonJS exports remain unresolved in the graph", async (t) => {
   const target = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:app:"));
   assert.ok(target);
   assert.ok(!target.graph.definitions.some((node) => node.kind === "expose"));
-  assert.ok(target.graph.problems.some((problem) => problem.includes("cannot be resolved")));
+  assert.ok(target.graph.problems.some(({ message }) => message.includes("cannot be resolved")));
 });
 
 test("conditional CommonJS export writes are not treated as certain", async (t) => {
@@ -334,7 +333,7 @@ test("conditional CommonJS export writes are not treated as certain", async (t) 
   const targets = await staticTargets(root);
   assert.ok(!targets.some((target) => target.application.name === "endpoint"));
   const app = targets.find((target) => target.application.id.startsWith("static:app:"));
-  assert.ok(app?.graph.problems.some((problem) => problem.includes("cannot be resolved")));
+  assert.ok(app?.graph.problems.some(({ message }) => message.includes("cannot be resolved")));
 });
 
 test("includeOnly selects inputs from module providers", async (t) => {
@@ -369,14 +368,14 @@ test("includeOnly checks non-input provider identity against module definitions"
     "main.ts": `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire"; const one = unit({ factory: () => 1 }); const other = unit({ factory: () => 2 }); const source = composeModule({ providers: { one } }); runApplication(defineApplication({ modules: [source.includeOnly([other])] }));`,
   });
   const target = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:app:"));
-  assert.ok(target?.graph.problems.some((problem) => problem.includes("cannot be resolved")));
+  assert.ok(target?.graph.problems.some(({ message }) => message.includes("cannot be resolved")));
   await files(root, {
     "main.ts": `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire"; import { expose } from "@openknot-ts/flow"; const one = unit({ factory: () => 1 }); const endpoint = expose({}); const source = composeModule({ providers: { one, endpoint } }); runApplication(defineApplication({ modules: [source.includeOnly([endpoint]).includeOnly([one])] }));`,
   });
   const valid = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:app:"));
   assert.ok(valid);
   assert.deepEqual(valid.graph.inputs, []);
-  assert.ok(!valid.graph.problems.some((problem) => problem.includes("cannot be resolved")));
+  assert.ok(!valid.graph.problems.some(({ message }) => message.includes("cannot be resolved")));
 });
 
 test("outer module can select a provider retained by an inner selection", async (t) => {
@@ -418,7 +417,7 @@ function start(values: any[]) { for (const item of values) runApplication(define
   await files(root, { "main.ts": `${prefix}const values = []; values.push(1); start(values);` });
   const targets = (await staticTargets(root)).filter((target) => target.application.id.startsWith("static:app:"));
   assert.equal(targets.length, 1);
-  assert.ok(targets[0]!.graph.problems.some((problem) => problem.includes("control flow")));
+  assert.ok(targets[0]!.graph.problems.some(({ message }) => message.includes("control flow")));
 });
 
 test("for initializer, continue and finally obey reachable startup order", async (t) => {
@@ -471,7 +470,7 @@ runApplication(defineApplication({ modules: [composeModule({ providers: { dep } 
     const graph = (await pick(root, "static:app:", "main.ts")).graph;
     assert.notEqual(graph.definitions.find((node) => node.names.includes("dep"))?.binding, "override", shadow);
     assert.ok(
-      graph.problems.some((problem) => problem.includes("cannot be resolved")),
+      graph.problems.some(({ message }) => message.includes("cannot be resolved")),
       shadow,
     );
   }
@@ -488,7 +487,7 @@ start({ ...base, ${shadow} });`;
     const graph = (await pick(root, "static:app:", "main.ts")).graph;
     assert.deepEqual(graph.inputs, [], shadow);
     assert.ok(
-      graph.problems.some((problem) => problem.includes("cannot be resolved")),
+      graph.problems.some(({ message }) => message.includes("cannot be resolved")),
       shadow,
     );
     await files(root, { "main.ts": source.replace(`${shadow} });`, `${shadow}, inputs: [endpoint] });`) });
@@ -506,7 +505,7 @@ function start({ inputs }: any) { runApplication(defineApplication({ inputs }));
   await files(root, { "main.ts": `${source}alias.inputs = unknown; start(options);` });
   const uncertain = (await pick(root, "static:app:", "main.ts")).graph;
   assert.deepEqual(uncertain.inputs, []);
-  assert.ok(uncertain.problems.some((problem) => problem.includes("cannot be resolved")));
+  assert.ok(uncertain.problems.some(({ message }) => message.includes("cannot be resolved")));
   await files(root, { "main.ts": `${source}start(options); alias.inputs = unknown;` });
   const beforeWrite = (await pick(root, "static:app:", "main.ts")).graph;
   assert.equal(beforeWrite.inputs?.length, 1);
@@ -526,7 +525,7 @@ runApplication(defineApplication({ inputs: [first, second] }));`;
   assert.ok(port.location?.declaration);
   await files(root, { "main.ts": `\n\n${source}` });
   const moved = (await pick(root, "static:app:", "main.ts")).graph;
-  assert.equal(refreshedDeclaration(port, moved, first)?.location?.line, port.location!.line + 2);
+  assert.equal(sameNode(port, first, moved)?.location?.line, port.location!.line + 2);
 });
 
 test("a reachable wrapper loop increment can start an app", async (t) => {
@@ -568,7 +567,7 @@ runApplication(defineApplication({ inputs: [expose.compose(sources), endpoint] }
     handler.sections?.find((section) => section.name === "unitOfWork")?.entries[0]?.name,
     "defaultUnitOfWork",
   );
-  assert.ok(graph.problems.some((problem) => problem.includes("cannot be resolved")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("cannot be resolved")));
 });
 
 test("composition diagnostics distinguish Flow and Behavior source contracts", async (t) => {
@@ -578,13 +577,13 @@ test("composition diagnostics distinguish Flow and Behavior source contracts", a
     "behavior.ts": `import { provideBehavior } from "@openknot-ts/behavior/wire"; import { model } from "@openknot-ts/behavior"; const state = model({}); export const behavior = provideBehavior([state]);`,
   });
   assert.ok(
-    (await pick(root, "static:flow:", "flow.ts")).graph.problems.some((item) =>
-      item.includes("provideFlow does not accept guard"),
+    (await pick(root, "static:flow:", "flow.ts")).graph.problems.some(({ message }) =>
+      message.includes("provideFlow does not accept guard"),
     ),
   );
   assert.ok(
-    (await pick(root, "static:behavior:", "behavior.ts")).graph.problems.some((item) =>
-      item.includes("provideBehavior does not accept model"),
+    (await pick(root, "static:behavior:", "behavior.ts")).graph.problems.some(({ message }) =>
+      message.includes("provideBehavior does not accept model"),
     ),
   );
 });
@@ -628,7 +627,7 @@ test("review: an aliased composition is one target, whichever name exports it, a
   assert.ok(a && other.graph.unused?.includes(a.id));
   // The CommonJS module cannot import the package that makes `expose` known, so it declares no primitive that the graph can read.
   assert.ok(!common.graph.definitions.some((node) => node.names.includes("endpoint")));
-  assert.ok(common.graph.problems.some((problem) => problem.includes("invalid export 'version'")));
+  assert.ok(common.graph.problems.some(({ message }) => message.includes("invalid export 'version'")));
   assert.ok(!targets.some((target) => target.application.name === "privatePort"));
 });
 
@@ -753,7 +752,7 @@ runApplication(defineApplication({ modules: [module] }));`,
   const target = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:app:"));
   assert.ok(target);
   assert.equal(target.graph.inputs?.length, 0);
-  assert.ok(target.graph.problems.some((problem) => problem.includes("selected")));
+  assert.ok(target.graph.problems.some(({ message }) => message.includes("selected")));
 });
 
 test("review2: includeOnly resolves a module returned by a factory", async (t) => {
@@ -853,7 +852,7 @@ runApplication(defineApplication({ modules: [chosen] }));`,
   });
   const graph = (await pick(root, "static:app:", "main.ts")).graph;
   assert.equal(graph.inputs?.length, 0);
-  assert.ok(graph.problems.some((problem) => problem.includes("selected")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("selected")));
 });
 
 test("MCP discovers a NodeNext CTS startup through a symlinked Wire require export", async (t) => {

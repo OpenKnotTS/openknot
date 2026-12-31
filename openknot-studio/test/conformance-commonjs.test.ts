@@ -211,22 +211,36 @@ test("in a CommonJS file of TypeScript, anything that writes the exports is a wr
       writer,
       tail,
     ].join("\n");
-  const cases: [string, string, string, string[]][] = [
-    ["exports.helper = helper;", "module.exports = { policy };\n", "", ["app.cts:13"]],
-    ["export { helper };", "module.exports = { policy };\n", "", ["app.cts:13"]],
-    ["module.exports = { helper };", "export = policy;\n", "", ["app.cts:13"]],
-    ["export = helper;", "module.exports.extra = policy;\n", "", ["app.cts:13"]],
-    ["this.helper = helper;", "module.exports = { policy };\n", "", ["app.cts:13"]],
-    ["const own = { run() { return this; } };", "module.exports = { policy };\n", "", []],
+  const cases: [string, string, string[]][] = [
+    ["exports.helper = helper;", "module.exports = { policy };\n", ["app.cts:13"]],
+    ["export { helper };", "module.exports = { policy };\n", ["app.cts:13"]],
+    ["module.exports = { helper };", "export = policy;\n", ["app.cts:13"]],
+    ["export = helper;", "module.exports.extra = policy;\n", ["app.cts:13"]],
+    ["this.helper = helper;", "module.exports = { policy };\n", ["app.cts:13"]],
+    ["const own = { run() { return this; } };", "module.exports = { policy };\n", []],
   ];
-  for (const [writer, tail, , unexpected] of cases) {
+  for (const [writer, tail, unexpected] of cases) {
     const { root, selection } = await checkout(t, { "app.cts": app("true", writer) }, "");
     await writeFile(join(root, "app.cts"), app("false", writer, tail));
     const patch = git(root, "diff", "--", "app.cts");
     git(root, "checkout", "--quiet", "--", "app.cts");
     const report = await judge(root, selection, patch, [policyKnot]);
     assert.deepEqual(strays(report.conformance), unexpected, writer + tail);
-    if (unexpected.length) {
-    }
+  }
+});
+
+test("a file of a CommonJS package whose imports are left to a bundler has the forms of an ES module", async (t) => {
+  const app =
+    'import { defineApplication, runApplication, unit } from "@openknot-ts/wire";\nconst knot = unit({ factory: () => 1 });\nrunApplication(defineApplication({ inputs: [] }));\nexport const other = 1;\n';
+  for (const [module, moduleResolution, expected] of [
+    ["ESNext", "Bundler", 0],
+    // Emitted as CommonJS, the two exports are two writes of the same object.
+    ["NodeNext", "NodeNext", 1],
+  ] as const) {
+    const uncovered = await uncoveredBy(t, "app.ts", app, `${app}export { knot };\n`, undefined, {
+      "package.json": '{ "type": "commonjs" }',
+      "tsconfig.json": JSON.stringify({ compilerOptions: { module, moduleResolution, types: [] }, include: ["*.ts"] }),
+    });
+    assert.equal(uncovered, expected, module);
   }
 });

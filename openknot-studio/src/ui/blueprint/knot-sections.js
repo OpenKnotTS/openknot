@@ -1,29 +1,23 @@
 import { texts } from "../../texts/index.ts";
-import { besideOf, knotType, hierarchy, typedError } from "./model.js";
+import { categoryOfNode } from "../categories.ts";
+import { besideOf, hierarchy, typedError } from "./model.js";
 import { S } from "./state.js";
 
-// The errors that a knot may return which are not knots below it: an operation's known errors propagate through its command.
-function inheritedErrors(key) {
-  const o = hierarchy.get(key);
-  const own = o.children.filter((k) => typedError(hierarchy.get(k)?.id));
-  const via =
-    S.N[o.id].type === knotType.command
-      ? o.children.flatMap((k) => {
-          const c = hierarchy.get(k);
-          return S.N[c.id].type === knotType.operation
-            ? c.children.filter((e) => typedError(hierarchy.get(e)?.id))
-            : [];
-        })
-      : [];
-  const seen = new Set();
-  return [...own, ...via].filter((k) => {
-    const id = hierarchy.get(k).id;
-    if (seen.has(id)) {
-      return false;
-    }
-    seen.add(id);
-    return !o.children.includes(k);
-  });
+/**
+ * The errors that a knot of Flow may return because an operation that it runs raises them, once each. No other knot runs what is below
+ * it, and an error that is itself a knot below the knot is said there.
+ */
+function inheritedErrors(o) {
+  if (categoryOfNode(S.N[o.id]) !== "flow") {
+    return [];
+  }
+  const childrenOf = ({ children }) => children.map((key) => hierarchy.get(key));
+  const below = childrenOf(o);
+  const said = new Set(below.map(({ id }) => id));
+  return below
+    .filter(({ id }) => S.N[id].kind === "operation")
+    .flatMap(childrenOf)
+    .filter(({ id }) => typedError(id) && !said.has(id) && said.add(id));
 }
 
 const order = ["usedBy", "publishes", "raises", "model", "returns", "publishedBy", "listenedBy"];
@@ -65,7 +59,7 @@ export function knotSections(id, key) {
       const { groups } = section("publishes", texts.blueprint.sections.publishes);
       (groups[0] ?? groups[groups.push({ rows: [] }) - 1]).rows.push(...published);
     }
-    const errors = inheritedErrors(key).map((k) => ({ text: S.N[hierarchy.get(k).id].name, error: k }));
+    const errors = inheritedErrors(o).map(({ id, key: error }) => ({ text: S.N[id].name, error }));
     if (errors.length) {
       section("raises", texts.blueprint.sections.raises).groups.push({ label: texts.engine.mayReturn, rows: errors });
     }

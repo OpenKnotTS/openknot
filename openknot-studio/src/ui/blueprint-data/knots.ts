@@ -1,11 +1,11 @@
-import { shownName } from "../../graph.ts";
+import { graphNodes, shownName } from "../../graph.ts";
 import type { Graph, Source } from "../../graph.ts";
 import { sharedIdentity } from "../../identity.ts";
 import { shortPath } from "../../short-path.ts";
 import { texts } from "../../texts/index.ts";
 import type { Behavior } from "./behavior.ts";
 import type { Hierarchy } from "./hierarchy.ts";
-import { groupIdentity, memberIdentity } from "./identity.ts";
+import { memberIdentity } from "./identity.ts";
 import type { Places } from "./places.ts";
 import type { Relations } from "./relations.ts";
 import { icons, identify, kindName, noModelId, noOperationId } from "./shared.ts";
@@ -37,8 +37,9 @@ export function knotsOf(
     unraisedErrors,
   } = behavior;
   const N: Record<string, BlueprintKnot> = {};
-  for (const node of [...graph.definitions, ...(graph.app ? [graph.app] : [])]) {
+  for (const node of graphNodes(graph)) {
     const type = kindName(node.kind);
+    const { kind, composition } = node;
     const icon = icons[node.kind] ?? "cube";
     const place = where(node);
     const sections = sectionsOf(node);
@@ -56,7 +57,9 @@ export function knotsOf(
       name: shownName(node),
       ...(output ? { output } : {}),
       ...(sequence ? { after: sequence } : {}),
-      type: node.kind === "app" ? texts.studio.targetKind.app : type,
+      kind,
+      ...(composition === undefined ? {} : { composition }),
+      type,
       icon,
       detail: place ? shortPath(place) : "",
       ...(place ? { title: place } : {}),
@@ -148,6 +151,7 @@ export function knotsOf(
     const place = placeOf(source);
     N[id] = {
       name,
+      kind,
       type: kindName(kind),
       icon: icons[kind] ?? "cube",
       detail: place ? shortPath(place) : "",
@@ -180,24 +184,26 @@ export function knotsOf(
   if (unraisedErrors.length) {
     N[noOperationId] = {
       name: texts.blueprint.noOperation,
+      kind: "group",
       type: kindName("group"),
       icon: icons.group!,
       detail: texts.blueprint.noOperationDetail,
       summary: texts.blueprint.noOperationDetail,
       children: unraisedErrors,
-      identity: groupIdentity(noOperationId),
+      identity: noOperationId,
     };
   }
   // The operations that use or return no model are under a group of their own, as the models hold those that have one.
   if (operationsOf.some((operation) => !modelsOf(operation).length)) {
     N[noModelId] = {
       name: texts.blueprint.noModel,
+      kind: "group",
       type: kindName("group"),
       icon: icons.group!,
       detail: texts.blueprint.noModelDetail,
       summary: texts.blueprint.noModelDetail,
       children: [],
-      identity: groupIdentity(noModelId),
+      identity: noModelId,
     };
   }
   return N;

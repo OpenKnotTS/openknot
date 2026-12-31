@@ -1,3 +1,5 @@
+import type { Inputs } from "./analysis-inputs.ts";
+import { isMissing } from "./missing.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -65,12 +67,13 @@ export function mappedSourceFile(mapFile: string, data: MapData): string | undef
   return file && /\.[cm]?tsx?$/.test(file) ? file : undefined;
 }
 
-function readFileIfPresent(file: string) {
+function readFileIfPresent(file: string, inputs: Inputs | undefined) {
+  inputs?.seek(file);
   try {
     return statSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, "utf8") : undefined;
   } catch (error) {
     // The file or one of its parent directories can change between stat and read.
-    if (["ENOENT", "ENOTDIR", "EISDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+    if (isMissing(error) || (error as NodeJS.ErrnoException).code === "EISDIR") {
       return undefined;
     }
     throw error;
@@ -94,7 +97,7 @@ function mapData(text: string): MapData | undefined {
   return undefined;
 }
 
-function readSourceMap(generated: string, reference: string) {
+function readSourceMap(generated: string, reference: string, inputs: Inputs | undefined) {
   const inline = /^data:application\/json(?:;charset=[^;,]+)?;base64,(.+)$/i.exec(reference);
   const url = emittedPath(reference, /\.map$/);
   const mapFile = inline
@@ -107,19 +110,20 @@ function readSourceMap(generated: string, reference: string) {
   if (mapFile === undefined) {
     return undefined;
   }
-  const text = inline ? Buffer.from(inline[1]!, "base64").toString("utf8") : readFileIfPresent(mapFile);
+  const text = inline ? Buffer.from(inline[1]!, "base64").toString("utf8") : readFileIfPresent(mapFile, inputs);
   const data = text === undefined ? undefined : mapData(text);
   return data && { mapFile, data };
 }
 
-/** Read the generated module once and distinguish absent maps from maps that cannot establish a source. */
-export function readGeneratedModule(generated: string, code = readFileIfPresent(generated)) {
+/** Read a generated module, and distinguish absent maps from maps that cannot establish a source. What is read is added to `inputs`. */
+export function readGeneratedModule(generated: string, text?: string, inputs?: Inputs) {
+  const code = text ?? readFileIfPresent(generated, inputs);
   if (code === undefined) {
     return undefined;
   }
   const parsed = parseSync(generated, code);
   const url = sourceMapUrl(code, parsed.comments);
-  const map = url && !parsed.errors.length ? readSourceMap(generated, url) : undefined;
+  const map = url && !parsed.errors.length ? readSourceMap(generated, url, inputs) : undefined;
   return { parsed, hasMap: url !== undefined, map };
 }
 
@@ -128,4 +132,15 @@ function sourceMapUrl(source: string, comments: readonly Comment[]): string | un
   const last = comments.at(-1);
   const url = last?.type === "Line" ? /^[#@] sourceMappingURL=(\S+)\s*$/.exec(last.value)?.[1] : undefined;
   return last && !source.slice(last.end).trim() ? url : undefined;
+}
+
+/** Read each generated module once. */
+export function generatedModules(inputs?: Inputs) {
+  const modules = new Map<string, ReturnType<typeof readGeneratedModule>>();
+  return (generated: string, text?: string) => {
+    if (!modules.has(generated)) {
+      modules.set(generated, readGeneratedModule(generated, text, inputs));
+    }
+    return modules.get(generated);
+  };
 }

@@ -69,7 +69,9 @@ function listHTML(id, key, selected) {
   const rows = [
     ...(o?.expanded ? listed : []),
     ...(selected ? (d.decorations ?? []).map((to) => ({ text: S.N[to].name, detail: S.N[to].type, id: to })) : []),
-    ...(selected ? removed.map((relation) => ({ ...relation, gone: true })) : []),
+    ...(selected
+      ? removed.map(({ relation, ...row }) => ({ ...row, detail: texts.graph.relationName(relation), gone: true }))
+      : []),
   ];
   const row = ({ text, detail, id: to, gone }) =>
     `<span class="node-list-row${gone ? " review-remove" : ""}"${to && linkedKey(key, to) ? ` data-knot-link="${esc(to)}"` : ""}><strong>${esc(text)}</strong>${detail ? `<span>${esc(detail)}</span>` : ""}</span>`;
@@ -149,11 +151,14 @@ export function knotHTML(id, selected, key, line) {
 }
 
 /** Show or hide what a knot lists: the knot is drawn again, and the scene is laid out for the height that it has now. */
-function toggleList(key) {
+function showList(key, expanded) {
   const o = hierarchy.get(key);
-  o.expanded = !o.expanded;
-  applyScene({ preserveCamera: true });
+  if (!!o.expanded !== expanded) {
+    o.expanded = expanded;
+    applyScene({ preserveCamera: true });
+  }
 }
+const toggleList = (key) => showList(key, !hierarchy.get(key).expanded);
 
 export function makeKnot(id, key) {
   const occurrence = hierarchy.get(key);
@@ -175,6 +180,14 @@ export function makeKnot(id, key) {
   nodeLayer.append(e);
   if (d.details) {
     return e;
+  }
+  /** The plug that serves the knot is opened in the Application, whatever the view. */
+  function openPlug() {
+    if (S.graphMode !== "architecture") {
+      openInArchitecture(id, true);
+    } else {
+      openImplementation(key);
+    }
   }
   e.type = "button";
   e.addEventListener("click", (ev) => {
@@ -199,11 +212,7 @@ export function makeKnot(id, key) {
       return;
     }
     if (ev.target.closest(".plug-link") && S.plugByPort[id]) {
-      if (S.graphMode !== "architecture") {
-        openInArchitecture(id, true);
-      } else {
-        openImplementation(key);
-      }
+      openPlug();
       return;
     }
     if (S.N[id].passive) {
@@ -212,41 +221,24 @@ export function makeKnot(id, key) {
       select(key);
     }
   });
-  if (S.plugByPort[id]) {
-    e.setAttribute("aria-keyshortcuts", "Alt+Enter");
+  // The keys of the knot, by the names that it says them with, and what each does.
+  const shortcuts = {
+    ...(S.plugByPort[id] ? { "Alt+Enter": openPlug } : {}),
+    ...(S.publications[id] ? { "Alt+E": () => openCategory("flow", null, S.publications[id][0].publisher) } : {}),
+    ...(d.expandable && !d.passive && !occurrence.reference
+      ? { "Alt+ArrowDown": () => showList(key, true), "Alt+ArrowUp": () => showList(key, false) }
+      : {}),
+  };
+  const keys = Object.keys(shortcuts);
+  if (keys.length) {
+    e.setAttribute("aria-keyshortcuts", keys.join(" "));
     e.addEventListener("keydown", (ev) => {
-      if (ev.altKey && ev.key === "Enter") {
+      const run = ev.altKey && shortcuts[`Alt+${ev.key.length === 1 ? ev.key.toUpperCase() : ev.key}`];
+      if (run) {
         ev.preventDefault();
-        if (S.graphMode !== "architecture") {
-          openInArchitecture(id, true);
-        } else {
-          openImplementation(key);
-        }
+        run();
       }
     });
-  }
-  if (S.publications[id]) {
-    e.addEventListener("keydown", (ev) => {
-      if (ev.altKey && ev.key.toLowerCase() === "e") {
-        ev.preventDefault();
-        openCategory("flow", null, S.publications[id][0].publisher);
-      }
-    });
-    e.setAttribute("aria-keyshortcuts", "Alt+E");
-  }
-  if (d.expandable && !d.passive && !occurrence.reference) {
-    e.addEventListener("keydown", (ev) => {
-      if (ev.altKey && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) {
-        ev.preventDefault();
-        if (!!hierarchy.get(key).expanded !== (ev.key === "ArrowDown")) {
-          toggleList(key);
-        }
-      }
-    });
-    e.setAttribute(
-      "aria-keyshortcuts",
-      [e.getAttribute("aria-keyshortcuts"), "Alt+ArrowDown Alt+ArrowUp"].filter(Boolean).join(" "),
-    );
   }
   const label = d.passive ? d.name : texts.engine.knotLabel(d.name, d.type, d.output);
   e.setAttribute(

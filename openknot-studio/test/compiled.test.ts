@@ -1,5 +1,5 @@
-import { refreshedDeclaration } from "../src/graph.ts";
-import type { GraphNode } from "../src/graph.ts";
+import type { GraphNode, Problem } from "../src/graph.ts";
+import { sameNode } from "./fixtures/graph.ts";
 import { connectStudio } from "./fixtures/studio.ts";
 import { commonJsExportTypes, connectStudioIn, moduleManifest } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
@@ -25,7 +25,7 @@ const run = promisify(execFile);
 const analysisTimeout = 300_000;
 
 type Application = { id: string; kind: string; file: string };
-type Described = { definitions: GraphNode[]; problems: string[] };
+type Described = { definitions: GraphNode[]; problems: Problem[] };
 
 /**
  * The graph of the container that a launch starts, which is the graph of its own DI: a container is listed by a Flow that it
@@ -213,7 +213,7 @@ test("a compiled workspace package is located through its source map and follows
     const library = graph.definitions.find((item) => item.names.includes("value"));
     assert.ok(library);
     assert.ok(graph.definitions.every(({ dependencies }) => dependencies.every(({ id }) => id !== library.id)));
-    assert.ok(graph.problems.some((problem) => problem.includes("storage.readers.value")));
+    assert.ok(graph.problems.some(({ message }) => message.includes("storage.readers.value")));
   };
 
   // The package is not rebuilt yet: the map only names the module, which is read as it is now.
@@ -236,7 +236,7 @@ test("a compiled workspace package is located through its source map and follows
     },
   });
   await declaredAt(moved, "value");
-  const selected = refreshedDeclaration(first, { definitions: [moved], problems: [] });
+  const selected = sameNode(first, {}, { definitions: [moved], problems: [] });
   assert.equal(selected, moved);
 
   await build();

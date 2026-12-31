@@ -1,8 +1,9 @@
-import { conformance, resolveKnots, type KnotInput } from "../src/architecture.ts";
+import { conformance } from "../src/architecture.ts";
 import { blueprintDiff } from "../src/blueprint-diff.ts";
 import { shortest } from "../src/code-coverage.ts";
 import { base, flip, git, checkout, judge, strays } from "./fixtures/conformance.ts";
-import { policyKnot } from "./fixtures/plan.ts";
+import { policyKnot, resolveIn } from "./fixtures/plan.ts";
+import type { AskedKnot } from "./fixtures/plan.ts";
 import assert from "node:assert/strict";
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -48,7 +49,7 @@ async function measureJudgment(
   t: TestContext,
   before: Record<string, string>,
   changes: Record<string, string>,
-  knots: KnotInput[],
+  knots: AskedKnot[],
 ) {
   const { "app.ts": app, ...extra } = before;
   const { root, selection } = await checkout(t, extra, app);
@@ -70,7 +71,7 @@ async function measureJudgment(
     files,
     selection.container,
     (observed) => {
-      const plan = resolveKnots(observed.base.graph, knots);
+      const plan = resolveIn(observed.base.graph, knots);
       assert.ok("knots" in plan, JSON.stringify(plan));
       return conformance({ knots: plan.knots }, observed, patch, files);
     },
@@ -111,7 +112,7 @@ test("the time that a patch takes to be judged grows with what it changes and no
   assert.ok(auditFile(9600, "true").length > 200_000);
 
   // A knot that is new: the file is added, and the app takes it.
-  const added: KnotInput[] = [
+  const added: AskedKnot[] = [
     { action: "add", kind: "guard", name: "audit", description: "Audits the exposure." },
     {
       action: "modify",
@@ -119,7 +120,11 @@ test("the time that a patch takes to be judged grows with what it changes and no
       name: "endpoint",
       description: "Guards it.",
       target: { kind: "expose", name: "endpoint" },
-      links: [{ to: "audit", relation: "guards" }],
+      links: [
+        { to: { kind: "guard", name: "policy" }, relation: "guards" },
+        { to: "audit", relation: "guards" },
+        { to: { kind: "command", name: "handler" }, relation: "handler" },
+      ],
     },
   ];
   /** What judging a new file of this many statements takes. */
@@ -136,7 +141,7 @@ test("the time that a patch takes to be judged grows with what it changes and no
   }
   /** What judging a small edit of a knot in a file of this many statements takes. */
   async function judgedEdit(count: number) {
-    const knot: KnotInput = {
+    const knot: AskedKnot = {
       action: "modify",
       kind: "guard",
       name: "audit",
@@ -171,7 +176,7 @@ const handler = command()({ run() { return total; } });
 const endpoint = expose({ handler });
 runApplication(defineApplication({ inputs: [endpoint] }));
 `;
-  const knot: KnotInput = {
+  const knot: AskedKnot = {
     action: "modify",
     kind: "command",
     name: "handler",

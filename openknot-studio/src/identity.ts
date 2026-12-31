@@ -86,8 +86,8 @@ export const sharedKinds = ["event", "error", "model"] as const;
 export const sharedIdentity = (kind: string, name: string) => `${kind}:${name}`;
 
 /**
- * What an identity says of its node: how it was made, its kind, and its name, which is the one that `nodeName` tells. A node that
- * is declared by a call has no name in its identity, and is told apart from another by its site alone.
+ * What an identity says of its node: how it was made, its kind, and its name, which for a declared node is the one that the code
+ * declares it by. A node that is declared by a call has no name in its identity, and is told apart from another by its site alone.
  */
 export type ParsedIdentity = {
   form: "declared" | "undeclared" | "shared";
@@ -149,3 +149,12 @@ export function parseIdentity(text: string): ParsedIdentity | undefined {
   }
   return undefined;
 }
+
+/**
+ * The names that a node is known by: what the graph calls it (`nodeName`), and what the code declares it by, which are two where a
+ * factory gives the node a tag. A plan that names a node in the code, a new one or one that it renames, means the second.
+ */
+export const knownAs = (name: string, identity: string | undefined): string[] => {
+  const declared = identity === undefined ? undefined : parseIdentity(identity)?.name;
+  return declared === undefined || declared === name ? [name] : [name, declared];
+};

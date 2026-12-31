@@ -1,9 +1,11 @@
 import { withApplicationGraphs } from "../src/application-graph.ts";
 import { blueprintDiff } from "../src/blueprint-diff.ts";
-import { nodeName, nodesByIdentity } from "../src/graph.ts";
+import type { ChangedPath } from "../src/blueprint-diff.ts";
+import { nodeName } from "../src/graph.ts";
 import type { Graph } from "../src/graph.ts";
 import { planContext } from "../src/plan.ts";
 import { texts } from "../src/texts/index.ts";
+import { compared } from "./fixtures/compared.ts";
 import { launchesOf, selectionsOf, firstContainer, applicationGraph } from "./fixtures/containers.ts";
 import { bareWorkspace, files } from "./fixtures/discovery.ts";
 import { packageManifest, packageUsing, staticTargets, temporaryWorkspace } from "./fixtures/workspace.ts";
@@ -40,7 +42,7 @@ test("Blueprint compares the exact two source snapshots and reports introduced d
       .replace("[transport, output]", "[transport, output, second, anotherInput]"),
   );
   const selected = await firstContainer(before);
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,
@@ -48,19 +50,14 @@ test("Blueprint compares the exact two source snapshots and reports introduced d
     [{ status: "M", path: "app.ts" }],
     selected.container,
   );
-  assert.ok(report.changes.some(({ label, status }) => label === "second" && status === "added"));
-  assert.ok(
-    report.changes.some(({ label, details }) => label === "policy" && details.includes("guard implementation")),
-  );
-  assert.ok(report.flows.some(({ label }) => label === "endpoint"));
-  assert.ok(report.flows.some(({ label }) => label === "receiver"));
+  assert.ok(report.changes.some(({ name, status }) => name === "second" && status === "added"));
   assert.equal(report.conflicts.length, 1);
   assert.match(report.conflicts[0]?.label ?? "", /Multiple selected plugs bind outgoing/);
-  assert.ok(report.pending.some((entry) => entry.includes("Runtime")));
+  assert.deepEqual(report.problems, []);
   const guard = report.guards.find(({ label }) => label === "policy");
   assert.equal(guard?.before?.line, 3);
   assert.equal(guard?.after?.line, 3);
-  assert.match(guard?.after?.uri ?? "", /app\.ts#L3$/);
+  assert.equal(guard?.after?.path, "app.ts");
   assert.ok(guard?.before?.identity);
 });
 
@@ -79,7 +76,7 @@ test("a change of the baseline marks the knot that its declaration is in the gra
       .replace("inputs: [endpoint, receiver]", "inputs: [health, endpoint, receiver]"),
   );
   const selected = await firstContainer(before);
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,
@@ -98,9 +95,9 @@ test("a change of the baseline marks the knot that its declaration is in the gra
       .find(({ id }) => id === selected.container)!
       .describe(),
   );
-  const shown = nodesByIdentity(graph);
+  const { byIdentity } = planContext(graph);
   const marked = (identity: string | undefined) => {
-    const node = identity === undefined ? undefined : shown.get(identity);
+    const node = identity === undefined ? undefined : byIdentity.get(identity);
     return node && nodeName(node);
   };
   assert.deepEqual(
@@ -110,12 +107,9 @@ test("a change of the baseline marks the knot that its declaration is in the gra
   assert.deepEqual(
     report.changes
       .filter(({ before: place }) => place)
-      .map(({ label, before: place }) => [label, marked(place?.identity)]),
+      .map(({ name, before: place }) => [name, marked(place?.identity)]),
     // The App launch itself was edited, which is no part of its name: the shown graph has it, and it marks its knot.
-    [
-      ["app.ts · (module)", "app.ts · (module)"],
-      ["policy", "policy"],
-    ],
+    [["app.ts · (module)", "app.ts · (module)"]],
   );
 });
 
@@ -149,7 +143,7 @@ test("the diff names every node that it observes by the identity that the Plan g
   );
 });
 
-test("Blueprint retains impacted flows for files with only implementation edits and reports a guard that nothing uses as a new node", async (t) => {
+test("an edit of an implementation alone changes no node, and a guard that nothing uses is a new node", async (t) => {
   const before = await temporaryWorkspace(t, "blueprint-base-");
   const after = await temporaryWorkspace(t, "blueprint-preview-");
   await writeFile(join(before, "app.ts"), source);
@@ -159,7 +153,7 @@ test("Blueprint retains impacted flows for files with only implementation edits 
     'import { guard as check } from "@openknot-ts/flow";\nconst newPolicy = check()({ run() {} });\n',
   );
   const selected = await firstContainer(before);
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,
@@ -171,10 +165,9 @@ test("Blueprint retains impacted flows for files with only implementation edits 
     selected.container,
   );
   assert.deepEqual(
-    report.changes.map(({ label, kind, status }) => [label, kind, status]),
+    report.changes.map(({ name, kind, status }) => [name, kind, status]),
     [["newPolicy", "guard", "added"]],
   );
-  assert.ok(report.flows.some(({ label }) => label === "endpoint"));
   assert.deepEqual(report.conflicts, []);
   assert.deepEqual(report.guards, []);
 });
@@ -185,7 +178,7 @@ test("a renamed target keeps graph identity and a removed input retains its base
   await writeFile(join(before, "app.ts"), source);
   await writeFile(join(after, "moved.ts"), source.replace("inputs: [endpoint, receiver]", "inputs: [receiver]"));
   const selected = await firstContainer(before);
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,
@@ -195,13 +188,13 @@ test("a renamed target keeps graph identity and a removed input retains its base
   );
   assert.ok(report.changes.some(({ kind, status }) => kind === "app" && status === "modified"));
   // The exposure is no input of the moved App, and is still declared in the moved file: the node is the same one, in its new file.
-  const removed = report.changes.find(({ label }) => label === "endpoint");
+  const removed = report.changes.find(({ name }) => name === "endpoint");
   assert.equal(removed?.status, "modified");
   assert.equal(removed?.before?.path, "app.ts");
-  assert.equal(removed?.before?.line, 6);
+  assert.equal(removed?.before?.start, 6);
   assert.ok(
     report.changes.some(
-      ({ label, status, after }) => label === "receiver" && status === "modified" && after?.path === "moved.ts",
+      ({ name, status, after }) => name === "receiver" && status === "modified" && after?.path === "moved.ts",
     ),
   );
 });
@@ -220,29 +213,22 @@ test("a problem that only moved to another line is not reported as new, while a 
   await writeFile(join(before, "app.ts"), unresolved);
   const selected = await firstContainer(before);
   assert.equal(selected.graph?.problems.length, 1);
-  const compare = async (changed: string) => {
+  const compare = async (changed: string, file: ChangedPath = { status: "M", path: "app.ts" }) => {
     const after = await temporaryWorkspace(t, "blueprint-preview-");
-    await writeFile(join(after, "app.ts"), changed);
-    return (
-      await blueprintDiff(
-        before,
-        after,
-        before,
-        selected.applicationId,
-        [{ status: "M", path: "app.ts" }],
-        selected.container,
-      )
-    ).pending;
+    await writeFile(join(after, file.path), changed);
+    return (await compared(before, after, before, selected.applicationId, [file], selected.container)).problems;
   };
-  const generic = "Runtime behavior, data-dependent behavior, and project tests still need verification.";
-  assert.deepEqual(await compare("// moved down\n" + unresolved), [generic]);
+  assert.deepEqual(await compare("// moved down\n" + unresolved), []);
+  assert.deepEqual(await compare(unresolved, { status: "R", path: "moved.ts", from: "app.ts" }), []);
   const added = await compare(
     unresolved
       .replace("const endpoint", "const other = reader<() => string>();\nconst endpoint")
       .replace("{ lookup }", "{ lookup, other }"),
   );
-  assert.equal(added.length, 2);
-  assert.match(added[1]!, /app\.ts:5 \(reader<\(\) => string>\(\)\)/);
+  assert.equal(added.length, 1);
+  assert.deepEqual(added, [
+    { message: texts.analysis.runtimeBinding("reader<() => string>()"), path: "app.ts", line: 5 },
+  ]);
 });
 
 test("removing a guard that is not the last of identical attachments is one change at its own line", async (t) => {
@@ -271,7 +257,7 @@ test("removing a guard that is not the last of identical attachments is one chan
     exposures.replace("  handler,\n  guards: { access },\n});\n\n", "  handler,\n});\n\n"),
   );
   const selected = await firstContainer(before);
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,
@@ -280,17 +266,11 @@ test("removing a guard that is not the last of identical attachments is one chan
     selected.container,
   );
   assert.deepEqual(
-    report.guards.map(({ id, label, description, before, after }) => [
-      id,
-      label,
-      description,
-      before?.line,
-      after?.line,
-    ]),
-    [["guard-1", "readExposure · access", "Guard attachment changed", 7, undefined]],
+    report.guards.map(({ label, description, before, after }) => [label, description, before?.line, after?.line]),
+    [["readExposure · access", "Guard attachment changed", 7, undefined]],
   );
   assert.ok(report.guards[0]?.before?.identity);
-  assert.match(report.guards[0]?.before?.uri ?? "", /app\.ts#L7$/);
+  assert.equal(report.guards[0]?.before?.path, "app.ts");
 });
 
 const guarded = (guards: string, body = "success()") => `import { success } from "@openknot-ts/behavior";
@@ -341,13 +321,14 @@ runApplication(defineApplication({ inputs: [readExposure] }));
     if (name === "remove the attachment") {
       changed.push({ status: "M", path: "b.ts" });
     }
-    const report = await blueprintDiff(before, after, before, selected.applicationId, changed, selected.container);
+    const report = await compared(before, after, before, selected.applicationId, changed, selected.container);
     assert.deepEqual(
-      report.changes.map(({ label }) => label),
-      [name === "edit the guard" ? "adminOnly" : "deleteEverything"],
+      report.changes.map((node) => node.name),
+      // Another implementation of a guard changes no node of the graph: it is a change of the guard itself, which is told below.
+      name === "edit the guard" ? [] : ["deleteEverything"],
       name,
     );
-    const control = await blueprintDiff(before, after, before, selectedB.applicationId, changed, selectedB.container);
+    const control = await compared(before, after, before, selectedB.applicationId, changed, selectedB.container);
     assert.equal(report.guards.length, 1, name);
     assert.deepEqual(report.guards, control.guards, name);
     assert.match(report.guards[0]!.description, name === "edit the guard" ? /definition/ : /attachment/);
@@ -377,7 +358,7 @@ test("a guard that loses its last use stays in the graph and is not a definition
   await writeFile(join(before, "app.ts"), exposures);
   await writeFile(join(after, "app.ts"), exposures.replaceAll("  handler,\n  guards: { access },\n", "  handler,\n"));
   const selected = await firstContainer(before);
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,
@@ -387,8 +368,8 @@ test("a guard that loses its last use stays in the graph and is not a definition
   );
   // The guard stays in the graph, and what changes of it is that nothing wires it any more: it is no change of its definition.
   assert.deepEqual(
-    report.changes.filter(({ label }) => label === "access").map(({ status, details }) => [status, details]),
-    [["modified", [texts.diff.unwired]]],
+    report.changes.filter(({ name }) => name === "access").map(({ status, unwired }) => [status, unwired]),
+    [["unchanged", true]],
   );
   assert.deepEqual(
     report.guards.map(({ label, description, before }) => [label, description, before?.line]),
@@ -424,7 +405,7 @@ export const made = () => guard()({ run() { return true; } });
   );
   const selected = await firstContainer(before!);
   assert.ok(selected.graph!.definitions.some(({ location }) => location?.file.startsWith(installed)));
-  const report = await blueprintDiff(
+  const report = await compared(
     before!,
     after!,
     installed,
@@ -494,7 +475,7 @@ export const endpoint = expose({ handler, guards: { access: adminOnly } });
       await writeFile(join(root, "two.ts"), endpoint);
     }
     const selected = (await launchesOf(before)).find(({ file }) => file === "main.ts")!;
-    const report = await blueprintDiff(
+    const report = await compared(
       before,
       after,
       before,
@@ -507,11 +488,8 @@ export const endpoint = expose({ handler, guards: { access: adminOnly } });
     assert.deepEqual(
       report.changes
         .filter(({ kind }) => kind === "guard")
-        .map(({ status, details, before, after }) => [status, details, (before ?? after)?.path]),
-      [
-        ["modified", [texts.diff.unwired], "lib/strict.ts"],
-        ["modified", [texts.diff.wired], "lib/open.ts"],
-      ],
+        .map(({ status, unwired, before }) => [status, unwired, before?.path]),
+      [["unchanged", true, "lib/strict.ts"]],
     );
     assert.deepEqual(
       report.guards.map(({ label, description, before, after }) => [
@@ -537,11 +515,11 @@ test("renaming a guarded App preserves its guard and attachment, and a real edit
   await writeFile(join(after, "moved.ts"), source);
   const selected = (await launchesOf(before))[0]!;
   const paths = [{ status: "R", from: "app.ts", path: "moved.ts" }];
-  const unchanged = await blueprintDiff(before, after, before, selected.applicationId, paths, selected.container);
+  const unchanged = await compared(before, after, before, selected.applicationId, paths, selected.container);
   assert.deepEqual(unchanged.guards, []);
 
   await writeFile(join(after, "moved.ts"), source.replace("return true", "return false"));
-  const edited = await blueprintDiff(before, after, before, selected.applicationId, paths, selected.container);
+  const edited = await compared(before, after, before, selected.applicationId, paths, selected.container);
   assert.deepEqual(
     edited.guards.map(({ label, before, after }) => [label, before?.path, before?.line, after?.path, after?.line]),
     [["policy", "app.ts", 3, "moved.ts", 3]],
@@ -561,7 +539,7 @@ runApplication(defineApplication({ inputs: [secured(adminCmd, false), secured(us
   const targets = await selectionsOf(before);
   assert.ok(targets.some(({ container }) => container !== undefined));
   for (const { applicationId, container } of targets) {
-    const report = await blueprintDiff(
+    const report = await compared(
       before,
       after,
       before,
@@ -569,10 +547,9 @@ runApplication(defineApplication({ inputs: [secured(adminCmd, false), secured(us
       [{ status: "R", from: "main.ts", path: "server.ts" }],
       container,
     );
-    // A moved file is the only difference: nothing is deleted or added, and no guard needs approval. A container that no
-    // application names is named by its file, so it is the one knot that says that it was renamed too.
-    for (const { status, kind, details } of report.changes) {
-      assert.deepEqual([status, details], ["modified", kind === "app" ? ["name", "file"] : ["file"]], applicationId);
+    // A moved file is the only difference: nothing is deleted or added, and no guard needs approval.
+    for (const { status, before, after } of report.changes) {
+      assert.deepEqual([status, before?.path, after?.path], ["modified", "main.ts", "server.ts"], applicationId);
     }
     assert.deepEqual(report.guards, [], applicationId);
   }
@@ -599,7 +576,7 @@ runApplication(existing);\n`;
         `const inserted = defineApplication({ inputs: [expose({ handler${guards} })] });\nrunApplication(inserted);\n` +
         existing,
     );
-    return blueprintDiff(before, after, before, selected.applicationId, paths, selected.container);
+    return compared(before, after, before, selected.applicationId, paths, selected.container);
   };
   const noGuard = await compare("");
   assert.deepEqual(noGuard.changes, []);
@@ -625,7 +602,7 @@ export const ${name} = runApplication(defineApplication({ inputs: [endpoint] }))
   await writeFile(join(before, "app.ts"), app("server"));
   await writeFile(join(after, "app.ts"), app("app"));
   const selected = (await launchesOf(before))[0]!;
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,
@@ -633,7 +610,7 @@ export const ${name} = runApplication(defineApplication({ inputs: [endpoint] }))
     [{ status: "M", path: "app.ts" }],
     selected.container,
   );
-  assert.ok(report.pending.includes(texts.diff.noProposedTarget));
+  assert.deepEqual(report.problems, [{ message: texts.diff.noProposedTarget }]);
   assert.ok(report.changes.every(({ status }) => status === "deleted"));
 });
 
@@ -652,14 +629,7 @@ ${name}();
   const targets = await selectionsOf(before);
   assert.ok(targets.some(({ applicationId }) => applicationId.startsWith("static:package:")));
   for (const { applicationId, container } of targets) {
-    const report = await blueprintDiff(
-      before,
-      after,
-      before,
-      applicationId,
-      [{ status: "M", path: "main.ts" }],
-      container,
-    );
+    const report = await compared(before, after, before, applicationId, [{ status: "M", path: "main.ts" }], container);
     assert.deepEqual(report.changes, [], container ?? applicationId);
     assert.deepEqual(report.guards, [], container ?? applicationId);
   }
@@ -681,7 +651,7 @@ const adminApp = defineApplication({ inputs: [expose({ handler, guards: { access
   );
   await writeFile(join(after, "app.ts"), `${header}export const admin = runApplication(usersApp);\n`);
   const admin = (await launchesOf(before)).find(({ launch }) => launch?.anchor === "admin")!;
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,
@@ -689,7 +659,7 @@ const adminApp = defineApplication({ inputs: [expose({ handler, guards: { access
     [{ status: "M", path: "app.ts" }],
     admin.container,
   );
-  assert.ok(report.pending.includes(texts.diff.noProposedTarget));
+  assert.deepEqual(report.problems, [{ message: texts.diff.noProposedTarget }]);
   assert.ok(report.changes.some(({ status }) => status === "deleted"));
   assert.deepEqual(
     report.guards.map(({ label, description }) => [label, description]),
@@ -716,14 +686,7 @@ test("a comment above a guard raises no approval for identical inline launches i
   assert.equal(targets.filter(({ container }) => container !== undefined).length, 2);
   assert.ok(targets.some(({ applicationId }) => applicationId.startsWith("static:package:")));
   for (const { applicationId, container } of targets) {
-    const report = await blueprintDiff(
-      before,
-      after,
-      before,
-      applicationId,
-      [{ status: "M", path: "main.ts" }],
-      container,
-    );
+    const report = await compared(before, after, before, applicationId, [{ status: "M", path: "main.ts" }], container);
     assert.deepEqual(report.changes, [], container ?? applicationId);
     assert.deepEqual(report.guards, [], container ?? applicationId);
   }
@@ -770,10 +733,10 @@ async function assertUnchanged(t: TestContext, before: string, after: string) {
   const targets = await selectionsOf(old);
   assert.ok(targets.length > 1);
   for (const { applicationId, container } of targets) {
-    const report = await blueprintDiff(old, fresh, old, applicationId, [{ status: "M", path: "main.ts" }], container);
+    const report = await compared(old, fresh, old, applicationId, [{ status: "M", path: "main.ts" }], container);
     assert.deepEqual(report.changes, [], container ?? applicationId);
     assert.deepEqual(report.guards, [], container ?? applicationId);
-    assert.ok(!report.pending.some((entry) => entry.includes("could not be resolved")), container ?? applicationId);
+    assert.deepEqual(report.problems, [], container ?? applicationId);
   }
 }
 
@@ -834,24 +797,28 @@ test("the comparison pairs the container that was selected with its launch in th
   const paths = [{ status: "M", path: "main.ts" }];
   // Both launches are of one package, which declares the guard: it is a node of each, and the edit is a change of each. What tells
   // them apart is what each wires: the admin command is wired by the container that is selected.
-  const report = await blueprintDiff(before, after, before, selected.applicationId, paths, selected.container);
-  assert.deepEqual(
-    report.flows.map(({ label }) => label),
-    ["unnamed expose", "adminCmd"],
+  const report = await compared(before, after, before, selected.applicationId, paths, selected.container);
+  const { judged: wired } = await blueprintDiff(
+    before,
+    after,
+    before,
+    selected.applicationId,
+    paths,
+    selected.container,
+    ({ preview: { graph } }) =>
+      graph.definitions.filter(({ kind, id }) => kind === "command" && !graph.unused?.includes(id)).map(nodeName),
   );
-  assert.deepEqual(
-    report.changes.map(({ label, details }) => [label, details.includes("guard implementation")]),
-    [["adminOnly", true]],
-  );
+  assert.deepEqual(wired, ["adminCmd"]);
+  assert.deepEqual(report.changes, []);
   assert.deepEqual(
     report.guards.map(({ label, description }) => [label, description]),
     [["adminOnly", "Guard definition changed"]],
   );
   // A revision compares a new snapshot with the same selection and finds the same launch.
   await writeFile(join(after, "main.ts"), launches.replace("return false", "return 3 > 2"));
-  const revised = await blueprintDiff(before, after, before, selected.applicationId, paths, selected.container);
+  const revised = await compared(before, after, before, selected.applicationId, paths, selected.container);
   assert.deepEqual(
-    revised.changes.map(({ label }) => label),
+    revised.guards.map(({ label }) => label),
     ["adminOnly"],
   );
 });
@@ -872,7 +839,7 @@ test("a container that the baseline does not list is refused", async (t) => {
   await writeFile(join(after, "main.ts"), launches);
   const paths = [{ status: "M", path: "main.ts" }];
   await assert.rejects(
-    blueprintDiff(before, after, before, selected.applicationId, paths, selected.container),
+    compared(before, after, before, selected.applicationId, paths, selected.container),
     new RegExp(texts.server.unknownContainer.replaceAll(".", "\\.")),
   );
 });
@@ -892,19 +859,19 @@ test("a selection names a Flow or a Behavior: a launch is no target of it, and a
   const paths = [{ status: "M", path: "app.ts" }];
   const launch = (await launchesOf(before))[0]!;
   await assert.rejects(
-    blueprintDiff(before, after, before, launch.container!, paths),
+    compared(before, after, before, launch.container!, paths),
     /does not exist in the captured baseline/,
   );
   const unknown = new RegExp(texts.server.unknownContainer.replaceAll(".", "\\."));
   const behavior = "static:package:lib/package.json:module";
-  await assert.rejects(blueprintDiff(before, after, before, behavior, paths, launch.container), unknown);
+  await assert.rejects(compared(before, after, before, behavior, paths, launch.container), unknown);
   await assert.rejects(
-    blueprintDiff(before, after, before, launch.applicationId, paths, "static:app:app.ts:nowhere:1"),
+    compared(before, after, before, launch.applicationId, paths, "static:app:app.ts:nowhere:1"),
     unknown,
   );
   // A target that the baseline lacks is told as that, whether or not a container is named with it.
   await assert.rejects(
-    blueprintDiff(before, after, before, "static:package:gone/package.json:module", paths, launch.container),
+    compared(before, after, before, "static:package:gone/package.json:module", paths, launch.container),
     /does not exist in the captured baseline/,
   );
 });
@@ -929,16 +896,16 @@ const second = expose({ handler: command()({ run() { return 2; } }) });
     const after = await temporaryWorkspace(t, "blueprint-preview-");
     await writeFile(join(after, "main.ts"), `${header}${launches(edited)}`);
     const reports = await Promise.all(
-      twins.map((twin) => blueprintDiff(before, after, before, twin.applicationId, paths, twin.container)),
+      twins.map((twin) => compared(before, after, before, twin.applicationId, paths, twin.container)),
     );
-    // The launch that was not edited is as it was, and the one that was takes the node that the Plan wires into it.
+    // The launch that was not edited is as it was, and the one that was lists the node that the Plan wires into it.
     reports.forEach((report, at) => {
       assert.deepEqual(
-        report.changes.some(({ label }) => label === "second"),
-        at === edited,
+        report.changes.map(({ kind, status }) => [kind, status]),
+        at === edited ? [["app", "modified"]] : [],
         `launch ${at}, edited ${edited}`,
       );
-      assert.ok(!report.pending.includes(texts.diff.noProposedTarget), `launch ${at}, edited ${edited}`);
+      assert.deepEqual(report.problems, [], `launch ${at}, edited ${edited}`);
       assert.deepEqual(report.guards, []);
     });
   }
@@ -957,9 +924,7 @@ test("a package target that is gone from the baseline is not compared as another
   }
   // A saved selection of a package that the baseline does not have is told by an existing message, and nothing else.
   await assert.rejects(
-    blueprintDiff(before, after, before, "static:package:gone/package.json:module", [
-      { status: "M", path: "lib/ports.ts" },
-    ]),
+    compared(before, after, before, "static:package:gone/package.json:module", [{ status: "M", path: "lib/ports.ts" }]),
     new RegExp(texts.diff.noBaselineTarget),
   );
 });
@@ -980,16 +945,16 @@ test("a package that gains its first Flow root is the same target in the propose
   const listed = (await applicationGraph(before)).structuredContent.applications;
   const selected = listed.find(({ file }) => file === "lib/package.json")!;
   assert.equal(selected.kind, "behavior");
-  const report = await blueprintDiff(before, after, before, selected.id, [{ status: "M", path: "lib/ports.ts" }]);
+  const report = await compared(before, after, before, selected.id, [{ status: "M", path: "lib/ports.ts" }]);
   assert.deepEqual(
-    report.changes.map(({ label, status }) => [label, status]),
+    report.changes.map(({ name, status }) => [name, status]),
     // A Flow has the Unit of Work that it runs in, which a Behavior has no use for.
     [
       ["read", "added"],
       ["defaultUnitOfWork", "added"],
     ],
   );
-  assert.ok(!report.pending.includes(texts.diff.noProposedTarget));
+  assert.deepEqual(report.problems, []);
   // The target is the same one for what it is made of afterwards, whichever kind that makes it.
   const proposed = (await applicationGraph(after, selected.id)).structuredContent;
   assert.ok("selectedApplicationId" in proposed);
@@ -1020,7 +985,7 @@ test("a change to a file that nothing imports is a change to the target that is 
       'import { expose } from "@openknot-ts/flow"; export const another = expose({});',
     );
   }
-  const report = await blueprintDiff(before, after, before, "static:package:other/package.json:module", [
+  const report = await compared(before, after, before, "static:package:other/package.json:module", [
     { status: "M", path: "lib/guarded.ts" },
   ]);
   // The package of the file is a target that the file changes, though nothing imports the file and the target shown is another.
@@ -1045,7 +1010,7 @@ test("a change to a file of a package that has no manifest is a change to the ta
       'import { expose } from "@openknot-ts/flow"; export const another = expose({});',
     );
   }
-  const report = await blueprintDiff(before, after, before, "static:package:other/package.json:module", [
+  const report = await compared(before, after, before, "static:package:other/package.json:module", [
     { status: "M", path: "guarded.ts" },
   ]);
   assert.deepEqual(
@@ -1066,7 +1031,7 @@ test("a file that a patch adds to a folder that has no manifest makes the target
     );
   }
   await writeFile(join(after, "guarded.ts"), guardedPackage(", guards: { access }"));
-  const report = await blueprintDiff(before, after, before, "static:package:other/package.json:module", [
+  const report = await compared(before, after, before, "static:package:other/package.json:module", [
     { status: "A", path: "guarded.ts" },
   ]);
   assert.deepEqual(
@@ -1110,7 +1075,7 @@ for (const [change, from, to] of [
         selected === "app" ? "static:flow:app/c.ts:composed:1" : `static:package:${selected}/package.json:module`;
       // The target that is shown is the one that the snapshot of the baseline has.
       const shown = selected === "app" && !from ? "static:package:lib/package.json:module" : id;
-      const report = await blueprintDiff(before, after, before, shown, [{ status: to ? "A" : "D", path: "app/c.ts" }]);
+      const report = await compared(before, after, before, shown, [{ status: to ? "A" : "D", path: "app/c.ts" }]);
       assert.deepEqual(report.guards, []);
     });
   }
@@ -1119,7 +1084,7 @@ for (const [change, from, to] of [
 test("a guard that a patch really changes is reported once, while a composition of it is added", async (t) => {
   const before = await guardedWorkspace(t, { composition: false, guards: true });
   const after = await guardedWorkspace(t, { composition: true, guards: false });
-  const report = await blueprintDiff(before, after, before, "static:package:other/package.json:module", [
+  const report = await compared(before, after, before, "static:package:other/package.json:module", [
     { status: "A", path: "app/c.ts" },
     { status: "M", path: "lib/guarded.ts" },
   ]);
@@ -1146,24 +1111,19 @@ async function composedWorkspace(t: TestContext, provided: string[]) {
   return root;
 }
 
-for (const [provided, dropped, change] of [
-  [["first", "second"], ["first"], texts.diff.unwired],
-  [["first"], ["first", "second"], texts.diff.wired],
-] as const) {
-  test(`a node that a composition no longer provides is a change of the node, and one that it now provides is too (${change})`, async (t) => {
-    const before = await composedWorkspace(t, [...provided]);
-    const after = await composedWorkspace(t, [...dropped]);
-    const target = (await applicationGraph(before)).structuredContent.applications.find(({ id }) =>
-      id.startsWith("static:flow:main.ts:composed"),
-    )!;
-    const report = await blueprintDiff(before, after, before, target.id, [{ status: "M", path: "main.ts" }]);
-    // Both nodes are declared on both sides: what changes is whether the composition wires the one that is not provided.
-    assert.deepEqual(
-      report.changes.map(({ label, status, details }) => [label, status, details]),
-      [["second", "modified", [change]]],
+test("a node that a composition no longer provides is told, and one that it now provides is as it was", async (t) => {
+  const [both, first] = [await composedWorkspace(t, ["first", "second"]), await composedWorkspace(t, ["first"])];
+  const target = (await applicationGraph(both)).structuredContent.applications.find(({ id }) =>
+    id.startsWith("static:flow:main.ts:composed"),
+  )!;
+  const changesOf = async (before: string, after: string) =>
+    (await compared(before, after, before, target.id, [{ status: "M", path: "main.ts" }])).changes.map(
+      ({ name, status, unwired }) => [name, status, unwired],
     );
-  });
-}
+  // Both nodes are declared on both sides: what changes is whether the composition wires the one that is not provided.
+  assert.deepEqual(await changesOf(both, first), [["second", "unchanged", true]]);
+  assert.deepEqual(await changesOf(first, both), []);
+});
 
 async function writeSource(t: TestContext, source: string) {
   const root = await temporaryWorkspace(t, "blueprint-selected-");
@@ -1183,7 +1143,7 @@ runApplication(defineApplication({ inputs: [secured(adminCmd, ${admin}), secured
   await writeFile(join(before, "main.ts"), source(false, true));
   await writeFile(join(after, "main.ts"), source(true, false));
   const selected = (await launchesOf(before))[0]!;
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,
@@ -1210,7 +1170,7 @@ runApplication(defineApplication({ inputs: [secured(adminCmd, ${admin}), secured
       "[secured(usersCmd, true), secured(adminCmd, false)]",
     ),
   );
-  const same = await blueprintDiff(
+  const same = await compared(
     before,
     reordered,
     before,
@@ -1237,12 +1197,12 @@ test("swapping the order of same-named declarations is no change, and swapping w
   const targets = await selectionsOf(before!);
   const paths = [{ status: "M", path: "main.ts" }];
   for (const { applicationId, container } of targets) {
-    const same = await blueprintDiff(before!, reordered!, before!, applicationId, paths, container);
+    const same = await compared(before!, reordered!, before!, applicationId, paths, container);
     assert.deepEqual(same.changes, [], container ?? applicationId);
     assert.deepEqual(same.guards, [], container ?? applicationId);
   }
   const app = targets.find(({ container }) => container !== undefined)!;
-  const real = await blueprintDiff(before!, swapped!, before!, app.applicationId, paths, app.container);
+  const real = await compared(before!, swapped!, before!, app.applicationId, paths, app.container);
   assert.equal(real.guards.length, 2);
 });
 
@@ -1258,10 +1218,10 @@ test("a model that nothing uses is a node of the diff: it is added with its file
   await writeFile(join(edited, "app.ts"), source);
   await writeFile(join(edited, "loose.ts"), loose("<{ amount: number }>"));
   const selected = await firstContainer(before);
-  const summary = (report: Awaited<ReturnType<typeof blueprintDiff>>) =>
-    report.changes.map(({ label, kind, status, after }) => [label, kind, status, after?.path]);
+  const summary = (report: Awaited<ReturnType<typeof compared>>) =>
+    report.changes.map(({ name, kind, status, after }) => [name, kind, status, after?.path]);
 
-  const addition = await blueprintDiff(
+  const addition = await compared(
     before,
     added,
     before,
@@ -1270,7 +1230,7 @@ test("a model that nothing uses is a node of the diff: it is added with its file
     selected.container,
   );
   assert.deepEqual(summary(addition), [["Loose", "model", "added", "loose.ts"]]);
-  const edit = await blueprintDiff(
+  const edit = await compared(
     added,
     edited,
     added,
@@ -1295,7 +1255,7 @@ runApplication(b);
   const after = await writeSource(t, source.replace("[endpoint]", "[]"));
   const [selected] = await selectionsOf(before);
   assert.ok(selected && selected.container === undefined, "a Flow is the first that is listed");
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,
@@ -1324,7 +1284,7 @@ first(); second();
   const before = await writeSource(t, source);
   const after = await writeSource(t, source.replaceAll(", guards: { access }", ""));
   const selected = (await launchesOf(before))[0]!;
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,
@@ -1350,7 +1310,7 @@ runApplication(defineApplication({ inputs: [second] }));
   const before = await writeSource(t, source);
   const after = await writeSource(t, source.replace("access: original", "access: replacement"));
   const selected = (await launchesOf(before))[0]!;
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,
@@ -1390,7 +1350,7 @@ runApplication(defineApplication({ inputs: [endpoint] }));
       const before = await writeSource(t, source(...from));
       const after = await writeSource(t, source(...to));
       const selected = (await launchesOf(before))[0]!;
-      const report = await blueprintDiff(
+      const report = await compared(
         before,
         after,
         before,
@@ -1437,7 +1397,7 @@ const madeGuards = async (t: TestContext, from: string, to: string) => {
   const before = await madeWorkspace(t, from);
   const after = await madeWorkspace(t, to);
   const selected = (await launchesOf(before))[0]!;
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,
@@ -1486,7 +1446,7 @@ launch();`;
     await writeFile(join(root, "app.ts"), `${text}${launch(inputs)}\n`);
   }
   const selected = (await launchesOf(before))[0]!;
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,
@@ -1519,14 +1479,14 @@ test("a route that is added at the head of a list of factory calls is one change
   );
   const app = (await launchesOf(before!))[0]!;
   const paths = [{ status: "M", path: "main.ts" }];
-  const addition = await blueprintDiff(before!, added!, before!, app.applicationId, paths, app.container);
+  const addition = await compared(before!, added!, before!, app.applicationId, paths, app.container);
   // The list that the App takes changes with it: the App is the other change.
   assert.deepEqual(
     addition.changes.filter(({ kind }) => kind !== "app").map(({ kind, status }) => [kind, status]),
     [["expose", "added"]],
   );
   assert.equal(addition.guards.length, 1);
-  const order = await blueprintDiff(before!, swapped!, before!, app.applicationId, paths, app.container);
+  const order = await compared(before!, swapped!, before!, app.applicationId, paths, app.container);
   assert.deepEqual(
     order.changes.filter(({ kind }) => kind !== "app"),
     [],
@@ -1572,7 +1532,7 @@ runApplication(defineApplication({ inputs: [unrelated] }));
     const selected = (await applicationGraph(before)).structuredContent.applications.find(
       ({ file }) => file === "app/package.json",
     )!;
-    const report = await blueprintDiff(before, after, before, selected.id, [{ status: "M", path: "tsconfig.json" }]);
+    const report = await compared(before, after, before, selected.id, [{ status: "M", path: "tsconfig.json" }]);
     assert.deepEqual(
       report.guards.map(({ label, description }) => [label, description]),
       [["ep · access", texts.diff.attachmentChanged]],
@@ -1617,7 +1577,7 @@ runApplication(defineApplication({ inputs: [unrelated] }));
       const selected = (await applicationGraph(before)).structuredContent.applications.find(
         ({ file }) => file === "app/package.json",
       )!;
-      const report = await blueprintDiff(before, after, before, selected.id, [{ status: "M", path: extFile }]);
+      const report = await compared(before, after, before, selected.id, [{ status: "M", path: extFile }]);
       assert.ok(report.guards.length > 0, `expected guard change for ${label}`);
     });
   }
@@ -1649,7 +1609,7 @@ runApplication(defineApplication({ inputs: [unrelated] }));
     const selected = (await applicationGraph(before)).structuredContent.applications.find(
       ({ file }) => file === "app/package.json",
     )!;
-    const report = await blueprintDiff(before, after, before, selected.id, [{ status: "M", path: "ext/guard.ts" }]);
+    const report = await compared(before, after, before, selected.id, [{ status: "M", path: "ext/guard.ts" }]);
     assert.ok(report.guards.length > 0, "expected guard change for unwired exposure in flow package");
   });
 });
@@ -1687,7 +1647,7 @@ export const ep = expose({ guards: attach(access) });`,
       if (status === "D") {
         await unlink(join(after, helper));
       }
-      const report = await blueprintDiff(before, after, before, selected.id, [{ status, path: helper }]);
+      const report = await compared(before, after, before, selected.id, [{ status, path: helper }]);
       assert.ok(
         report.guards.some(
           ({ label, description }) => label === "ep · access" && description === texts.diff.attachmentChanged,
@@ -1744,10 +1704,10 @@ export const ep = expose({ guards: attach(access) });`,
     return targets.find(({ file, kind }) => file === "app/package.json" && kind === "flow");
   });
   assert.ok(selected);
-  const report = await blueprintDiff(before, after, before, selected.id, [{ status: "M", path: helper }]);
+  const report = await compared(before, after, before, selected.id, [{ status: "M", path: helper }]);
   assert.deepEqual(
-    report.guards.map(({ id, label, description }) => [id, label, description]),
-    [["guard-1", "ep · access", texts.diff.attachmentChanged]],
+    report.guards.map(({ label, description }) => [label, description]),
+    [["ep · access", texts.diff.attachmentChanged]],
   );
 });
 
@@ -1789,7 +1749,7 @@ runApplication(defineApplication({ inputs: [expose({ handler, guards })] }));
 `,
   );
   assert.ok(!sectionNames(graph).includes("expose:guards"));
-  assert.ok(graph.problems.some((problem) => problem.includes("guards")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("guards")));
 });
 
 test("a property that is named like a section that its node records is still shown as written", async (t) => {
@@ -1827,7 +1787,7 @@ runApplication(defineApplication({ inputs: [a,b] }));`;
   const before = await writeSource(t, source);
   const after = await writeSource(t, source.replace("const second", "cache.clear();\nconst second"));
   const selected = (await launchesOf(before))[0]!;
-  const report = await blueprintDiff(
+  const report = await compared(
     before,
     after,
     before,

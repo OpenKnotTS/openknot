@@ -2,7 +2,6 @@ import { labelLayer, lists, overflows } from "../dom.js";
 import { knotHTML } from "../knots.js";
 import { mix } from "../math.js";
 import { boxOf, hierarchy, saidBy } from "../model.js";
-import { reviewStatuses } from "../review-status.js";
 import { S } from "../state.js";
 import { project, rectOfBox } from "./camera.js";
 import { visible } from "./look.js";
@@ -63,8 +62,14 @@ export function paintKnot(knot) {
     el.inert = inactive;
     el.classList.toggle("inactive", inactive);
   }
-  for (const status of reviewStatuses) {
-    el.classList.toggle("review-" + status, shown && now.status === status);
+  const status = shown ? now.status : null;
+  if (knot.status !== status) {
+    el.classList.remove("review-" + knot.status);
+    el.classList.toggle("reviewed", !!status);
+    if (status) {
+      el.classList.add("review-" + status);
+    }
+    knot.status = status;
   }
   el.style.visibility = shown ? "visible" : "hidden";
   el.style.opacity = String(shown ? alpha : 0);
@@ -79,7 +84,7 @@ export function paintKnot(knot) {
       el.style.setProperty("--compact-name", size ? size + "px" : "");
     }
     el.style.transform = `translate3d(${r.x}px,${r.y}px,0) scale(${r.scale})`;
-    el.style.zIndex = String(Math.round(500 - r.z * 5) + (knot.key === S.current.key ? 150 : 0));
+    el.style.setProperty("--depth", String(Math.round(500 - r.z * 5) + (knot.key === S.current.key ? 150 : 0)));
   }
 }
 

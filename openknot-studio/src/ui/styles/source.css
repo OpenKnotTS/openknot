@@ -31,10 +31,10 @@
 .source-preview {
   position: absolute;
   left: var(--hud-inset);
-  top: var(--source-top, 160px);
-  width: var(--details-width, 330px);
+  top: var(--source-top);
+  width: var(--details-width);
   max-width: calc(50% - var(--hud-inset));
-  max-height: var(--source-max-height, 60vh);
+  max-height: var(--source-max-height);
   display: flex;
   flex-direction: column;
   z-index: 6;
@@ -44,9 +44,6 @@
   background: var(--source-bg);
   box-shadow: 0 4px 16px var(--shadow);
   overflow: hidden;
-}
-.source-preview[hidden] {
-  display: none;
 }
 .source-head {
   flex: none;
@@ -88,7 +85,8 @@
   color: var(--faint);
   flex: none;
 }
-.source-preview pre {
+/* The rows of code, in the preview of a declaration and in the view of a whole file. */
+.code-view {
   margin: 0;
   padding: 12px 12px 14px;
   min-height: 0;
@@ -107,9 +105,8 @@
   white-space: normal;
   user-select: text;
 }
-.source-preview code {
+.code-view code {
   display: block;
-  counter-reset: source-line;
   font: inherit;
 }
 .source-keyword {
@@ -124,21 +121,28 @@
 .source-line {
   display: grid;
   grid-template-columns: 3em minmax(0, 1fr);
-  counter-increment: source-line;
   min-height: 1.65em;
 }
 .source-line::before {
-  content: counter(source-line);
+  content: attr(data-line);
   color: var(--faint);
   text-align: right;
   padding-right: 1em;
   user-select: none;
 }
+/* The lines of the snippet that was clicked, among the lines of the whole file. */
+.source-line-hit {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+/* A snippet can be clicked, and says so. */
+#source-code .source-line {
+  cursor: pointer;
+}
 .source-line-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   min-width: 0;
-  tab-size: 2;
 }
 .source-filename {
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;

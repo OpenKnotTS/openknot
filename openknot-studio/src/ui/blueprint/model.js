@@ -1,15 +1,9 @@
 import { texts } from "../../texts/index.ts";
 import { runSections } from "../blueprint-data/relations.ts";
-import { categoryOf, defaultCategory, drawsCategory } from "../categories.ts";
+import { categoryOfNode, defaultCategory, drawsCategory } from "../categories.ts";
 import { knotBox, listRows, maxDetailRows } from "../knot-size.ts";
 import { isRenamed } from "./review-status.js";
 import { S } from "./state.js";
-
-// What a knot says that it is is what the adapter writes, from the same tokens.
-export const knotType = {
-  ...texts.blueprint.kinds,
-  app: texts.studio.targetKind.app,
-};
 
 export function pathUnits(focus) {
   let current = focus;
@@ -34,9 +28,7 @@ export const graphTitle = (mode) =>
 export const categoryOfMode = (mode) => (mode === "architecture" ? defaultCategory : S.graphLayouts[mode].category);
 export const pickOfMode = (mode) => (mode === "architecture" ? null : (S.graphLayouts[mode].pick ?? null));
 
-export const isHandler = (d) => d.type === knotType.command || d.type === knotType.query;
-
-export const isUow = (id) => S.N[id]?.type === knotType["unit-of-work"];
+export const isUow = (id) => S.N[id]?.kind === "unit-of-work";
 
 /** The knots that the lines of the Focused view join to a knot: by what the graph has, or by what a Plan takes away. */
 const linkedTo = (o, gone) =>
@@ -117,7 +109,7 @@ export const boxOf = (o) =>
     isRenamed(o.id),
   );
 
-export const typedError = (id) => S.N[id]?.type === knotType.error;
+export const typedError = (id) => S.N[id]?.kind === "error";
 
 /**
  * Whether a knot is said only while its owner is open: an error, and the knots that say the errors and the metadata of
@@ -177,16 +169,11 @@ export function pathKeys(key) {
   return set;
 }
 
-// The kind of node that a knot of this type is.
-const kinds = new Map(Object.entries(knotType).map(([kind, type]) => [type, kind]));
-export const kindOfType = (type) => kinds.get(type);
-
 /**
  * Whether a knot is of a layer that the view does not draw as itself: it is only referred to there, which is the one thing that
  * a ring says. A knot that no category lists is none: it is what another says of itself.
  */
-export const outsideView = (id, mode) =>
-  !drawsCategory(categoryOfMode(mode), categoryOf(kindOfType(S.N[id]?.type) ?? ""));
+export const outsideView = (id, mode) => !drawsCategory(categoryOfMode(mode), categoryOfNode(S.N[id] ?? {}));
 
 /** What the open knot runs: the knot itself, which the data says of the same sections (see `runSections`), and not a reference. */
 const running = (section) => ({ side: "bottom", flow: "out", reference: !runSections.has(section) });

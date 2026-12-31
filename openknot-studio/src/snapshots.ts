@@ -1,5 +1,7 @@
 import type { ChangedPath } from "./blueprint-diff.ts";
 import { configured, git, gitText, GitFailure, inCheckout } from "./git.ts";
+import { inside } from "./inside.ts";
+import { nothingIfMissing } from "./read-file.ts";
 import { texts } from "./texts/index.ts";
 import type { Stats } from "node:fs";
 import {
@@ -9,24 +11,17 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   realpath,
   rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
-
-const unreadable = new Set(["ENOENT", "ENOTDIR"]);
+import { dirname, join, sep } from "node:path";
 
 /** What a path is, without following a link at it; nothing when there is nothing there. */
-const statOf = (path: string): Promise<Stats | undefined> =>
-  lstat(path).catch((error: NodeJS.ErrnoException) => {
-    if (!unreadable.has(error.code ?? "")) {
-      throw error;
-    }
-    return undefined;
-  });
+const statOf = (path: string): Promise<Stats | undefined> => lstat(path).catch(nothingIfMissing);
 
 /** The commit that a checkout is at, and where it keeps its objects; an error where the directory is not the root of a checkout that has a commit. */
 async function checkoutHead(root: string): Promise<{ head: string; objects: string }> {
@@ -53,11 +48,7 @@ async function checkoutHead(root: string): Promise<{ head: string; objects: stri
 /** Copy what a checkout keeps in its Git directory under a name, if it keeps one, to a file. */
 async function copyKept(root: string, name: string, to: string): Promise<void> {
   const own = await gitText(root, ["rev-parse", "--path-format=absolute", "--git-path", name]);
-  await copyFile(own, to).catch((error: NodeJS.ErrnoException) => {
-    if (!unreadable.has(error.code ?? "")) {
-      throw error;
-    }
-  });
+  await copyFile(own, to).catch(nothingIfMissing);
 }
 
 /**
@@ -169,13 +160,7 @@ async function link(workspace: string, snapshot: string, folders: Set<string>): 
     await symlink(target, at);
   };
   const installed = async (source: string, at: string): Promise<void> => {
-    const names = await readdir(source, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-      if (!unreadable.has(error.code ?? "")) {
-        throw error;
-      }
-      return [];
-    });
-    for (const entry of names) {
+    for (const entry of (await readdir(source, { withFileTypes: true }).catch(nothingIfMissing)) ?? []) {
       const { name } = entry;
       if (name === ".bin" || name === ".cache") {
         continue;
@@ -185,18 +170,13 @@ async function link(workspace: string, snapshot: string, folders: Set<string>): 
         await installed(path, join(at, name));
         continue;
       }
-      const target = await realpath(path).catch((error: NodeJS.ErrnoException) => {
-        if (!unreadable.has(error.code ?? "")) {
-          throw error;
-        }
-        return undefined;
-      });
+      const target = await realpath(path).catch(nothingIfMissing);
       if (target === undefined) {
         continue;
       }
-      const inside = relative(workspace, target);
-      const own = !inside.startsWith("..") && !inside.split(sep).includes("node_modules");
-      await point(own ? join(snapshot, inside) : target, join(at, name));
+      const own = inside(workspace, target);
+      const isInstalled = own === undefined || own.split(sep).includes("node_modules");
+      await point(isInstalled ? target : join(snapshot, own), join(at, name));
     }
   };
   for (const folder of folders) {
@@ -262,16 +242,24 @@ function changedFiles(listed: Buffer): ChangedPath[] {
 /** What a workspace was at one moment: its commit, the tree of its files, uncommitted changes included, and the folder that holds the objects of the tree. */
 export type Snapshot = { head: string; tree: string; store: string };
 
-/** Keep what the workspace at `root` is now in `dir`, which is a folder of Studio's own. Nothing of the workspace is touched. */
+/**
+ * Keep what the workspace at `root` is now in `dir`, which is a folder of Studio's own, in place of what it kept before: a file that Git
+ * ignores by now would stay in the index of it. Nothing of the workspace is touched.
+ */
 export async function snapshot(root: string, dir: string): Promise<Snapshot> {
   const project = await realpath(root);
   const { head, objects } = await checkoutHead(project);
+  await rm(dir, { recursive: true, force: true });
   const view = await workingView(dir, project, objects);
   return { head, tree: await view.tree(), store: view.store };
 }
 
-/** The Git directory of the snapshot that `dir` keeps, whose index is the workspace as it was. */
-const keptIn = (dir: string) => `--git-dir=${join(dir, ".git")}`;
+/** What has Git look at the workspace at `root` beside the snapshot that `dir` keeps, whose index is the workspace as it was. */
+const against = (root: string, dir: string) => [
+  `--git-dir=${join(dir, ".git")}`,
+  `--work-tree=${root}`,
+  "--literal-pathspecs",
+];
 
 /**
  * The files of the workspace at `root` that are not as the snapshot in `dir` has them, new ones and those that are gone included, or
@@ -281,13 +269,15 @@ export async function changedSince(root: string, dir: string): Promise<string[] 
   if (!(await statOf(root))) {
     return undefined;
   }
-  const listed = await Promise.all(
-    [
-      ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules", "-z"],
-      ["ls-files", "--others", "--exclude-standard", "-z"],
-    ].map((args) => git(root, [keptIn(dir), `--work-tree=${root}`, ...args])),
-  );
-  return listed.flatMap((names) => names.toString("utf8").split("\0").filter(Boolean));
+  const args = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules", "-z"];
+  const [changed, added] = await Promise.all([git(root, [...against(root, dir), ...args]), addedSince(root, dir)]);
+  return [...changed.toString("utf8").split("\0").filter(Boolean), ...added];
+}
+
+/** The files of the workspace at `root`, or those of a path of it, that the snapshot in `dir` does not have and Git does not ignore. */
+async function addedSince(root: string, dir: string, ...paths: string[]): Promise<string[]> {
+  const args = ["ls-files", "--others", "--exclude-standard", "-z", "--", ...paths];
+  return (await git(root, [...against(root, dir), ...args])).toString("utf8").split("\0").filter(Boolean);
 }
 
 /** The text that a file had in the snapshot in `dir`, or nothing when it was not there. */
@@ -297,6 +287,49 @@ export async function textThen(dir: string, file: string): Promise<string | unde
     .split(" ")
     .slice(1);
   return kept === undefined ? undefined : (await git(dir, ["cat-file", "blob", kept])).toString("utf8");
+}
+
+/**
+ * A run of lines of a file that is not as it was: the line that it is at now, how many lines it has now, and the lines that it had.
+ * A run that only took lines away is at the line that follows them.
+ */
+export type Hunk = { at: number; added: number; removed: string[] };
+
+/**
+ * What a file of the workspace at `root` has against the snapshot in `dir`, run by run, as Git tells it with no line around a run.
+ * A file that the snapshot does not have is one run, of all its lines, and one that Git ignores has none: nobody knows what it was.
+ */
+export async function changesSince(root: string, dir: string, file: string): Promise<Hunk[]> {
+  if ((await textThen(dir, file)) === undefined) {
+    if (!(await addedSince(root, dir, file)).length) {
+      return [];
+    }
+    const lines = (await readFile(join(root, file), "utf8")).split("\n");
+    const added = lines.length - (lines.at(-1) === "" ? 1 : 0);
+    return added ? [{ at: 1, added, removed: [] }] : [];
+  }
+  const patch = await git(root, [
+    ...against(root, dir),
+    "diff",
+    "--no-renames",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--ignore-submodules",
+    "-U0",
+    "--",
+    file,
+  ]);
+  const hunks: Hunk[] = [];
+  for (const line of patch.toString("utf8").split("\n")) {
+    const head = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (head) {
+      const added = Number(head[2] ?? 1);
+      hunks.push({ at: Number(head[1]) + (added ? 0 : 1), added, removed: [] });
+    } else if (line.startsWith("-")) {
+      hunks.at(-1)?.removed.push(line.slice(1));
+    }
+  }
+  return hunks;
 }
 
 /** What a workspace is now beside what it was: a folder of the files of each, what changed between them, and the patch of it. */

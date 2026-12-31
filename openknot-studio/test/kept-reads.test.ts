@@ -5,11 +5,12 @@ import { directory } from "./fixtures/chat.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readdir, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { gunzipSync, gzipSync } from "node:zlib";
 
 const flow = `import { expose } from "@openknot-ts/flow";
 import { provideFlow } from "@openknot-ts/flow/wire";
@@ -43,7 +44,11 @@ test("what was read of a workspace outlives the process that read it, for as lon
   assert.deepEqual(kept?.containers, containers);
   assert.equal(kept?.container?.app?.location?.declaration, container);
   assert.equal(kept?.current, true);
-  assert.equal(await keptSelection(root, { applicationId, container: "missing" }), undefined);
+  assert.deepEqual(await keptSelection(root, { applicationId, container: "missing" }), {
+    graph: read,
+    containers,
+    current: false,
+  });
 
   // A process that is started for it answers what was kept, and reads no workspace.
   assert.deepEqual((await graphInChild(root, applicationId, signal())).structuredContent, read);
@@ -58,6 +63,41 @@ test("an edit leaves what was read last to be shown, as what the workspace was, 
   const after = (await graphInChild(root, undefined, signal())).structuredContent;
   assert.notDeepEqual(after, before);
   assert.deepEqual(await keptSelection(root, {}), { graph: after, current: true });
+});
+
+test("the graph of a Flow is there to be shown when the read was ended before its containers were found", async (t) => {
+  const root = await workspace(t);
+  const read = (await graphInChild(root, undefined, signal())).structuredContent;
+  assert.ok("selectedApplicationId" in read);
+  stopAnalyses();
+  const selection = { applicationId: read.selectedApplicationId, container: "not found yet" };
+  assert.deepEqual(await keptSelection(root, selection), { graph: read, current: false });
+});
+
+/** Write what was kept again, as another Studio would have. */
+async function rewriteKept(change: Record<string, unknown>) {
+  const reads = join(process.env.XDG_CACHE_HOME!, "openknot-studio", "reads");
+  for (const name of await readdir(reads)) {
+    const path = join(reads, name);
+    const kept = JSON.parse(gunzipSync(await readFile(path)).toString()) as object;
+    await writeFile(path, gzipSync(JSON.stringify({ ...kept, ...change })));
+  }
+}
+
+test("what another Studio read is there to be shown, until this one has read the workspace", async (t) => {
+  const root = await workspace(t);
+  const read = (await graphInChild(root, undefined, signal())).structuredContent;
+  await rewriteKept({ maker: "another" });
+  assert.deepEqual(await keptSelection(root, {}), { graph: read, current: false });
+  await graphInChild(root, undefined, signal());
+  assert.deepEqual(await keptSelection(root, {}), { graph: read, current: true });
+});
+
+test("what was kept in another format is not used", async (t) => {
+  const root = await workspace(t);
+  await graphInChild(root, undefined, signal());
+  await rewriteKept({ format: 0 });
+  assert.equal(await keptSelection(root, {}), undefined);
 });
 
 test("a change of what Git ignores is a change of the workspace", async (t) => {
@@ -121,6 +161,34 @@ describe("The page with what was kept", { skip }, () => {
     await drawn("fresh").waitFor();
     await studio.locator('#stage[aria-busy="false"]').waitFor();
     assert.equal(await drawn("remembered").count(), 0);
+  });
+
+  test("a container that was not kept is drawn when it is read, and its Flow until then", async (t) => {
+    const container = {
+      id: "one",
+      name: "one",
+      file: "app.ts",
+      line: 1,
+      launch: { file: "app.ts", anchor: "main", name: "one" },
+      graph: { definitions: [definition(1, "expose", "contained")], problems: [] },
+    };
+    const { studio, state } = await openPage(started, t, {
+      definitions: [definition(1, "expose", "fresh")],
+      containers: [container],
+    });
+    const drawn = (name: string) => studio.locator("#stage .node:not(.inactive)", { hasText: name }).first();
+    await drawn("fresh").waitFor();
+    const held = Promise.withResolvers<void>();
+    state.gate = held.promise;
+    const { graph } = keptOf("remembered", false);
+    state.chat.keep({ current: false, graph });
+    state.chat.turn({ directory: `${directory}/other`, selection: { applicationId: id, container: "one" } });
+
+    await drawn("remembered").waitFor();
+    assert.ok((await studio.locator("#notice").textContent())?.startsWith(texts.studio.updating));
+    held.resolve();
+    await drawn("contained").waitFor();
+    assert.equal(await studio.locator("#containers").inputValue(), "one");
   });
 
   test("a container that the chat goes to while the page asks for what was kept is the one that is drawn", async (t) => {

@@ -1,5 +1,7 @@
 import { Inputs } from "../src/analysis-inputs.ts";
 import { withStaticTargets } from "../src/static-graph.ts";
+import { targetIndex } from "../src/target-index.ts";
+import { files } from "./fixtures/discovery.ts";
 import { moduleManifest, temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { chmod, mkdir, rm, symlink, unlink, writeFile } from "node:fs/promises";
@@ -62,10 +64,63 @@ test("a lockfile and the record of what is installed are inputs when they are re
   await writeFile(join(middle, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\nimporters: {}\n");
   assert.equal(lock.changed(), true);
 
-  const installed = new Inputs(root);
-  assert.equal(installed.changed(), false);
-  await writeFile(join(middle, "node_modules", ".modules.yaml"), "layoutVersion: 5\nhoistPattern: []\n");
-  assert.equal(installed.changed(), true);
+  // Each package manager writes another file when it installs: pnpm, npm, Yarn 2 and later, Yarn 1.
+  for (const record of [".modules.yaml", ".package-lock.json", ".yarn-state.yml", ".yarn-integrity"]) {
+    const installed = new Inputs(root);
+    assert.equal(installed.changed(), false);
+    await writeFile(join(middle, "node_modules", record), "layoutVersion: 5\nhoistPattern: []\n");
+    assert.equal(installed.changed(), true, record);
+  }
+});
+
+test("a generated module and its source map are inputs of the index, whether or not they are there", async (t) => {
+  const { root } = await nested(t);
+  const consumer = join(root, "consumer.ts");
+  const source = join(root, "value.ts");
+  await writeFile(consumer, 'import { value } from "./dist/value.js";\nexport { value };\n');
+  await writeFile(source, "export const value = 1;\n");
+  await mkdir(join(root, "dist"));
+  const map = JSON.stringify({ version: 3, sources: ["../value.ts"], mappings: "" });
+  for (const [name, text] of [
+    ["value.js", "export const value = 1;\n//# sourceMappingURL=value.js.map\n"],
+    ["value.js.map", map],
+    ["value.js.map", map.replace("../value.ts", "../consumer.ts")],
+  ] as const) {
+    const inputs = new Inputs(root);
+    targetIndex([consumer, source], inputs);
+    assert.equal(inputs.changed(), false);
+    await writeFile(join(root, "dist", name), text);
+    assert.equal(inputs.changed(), true, `${name}: ${text}`);
+  }
+});
+
+test("what an import would lead to is an input while it leads nowhere", async (t) => {
+  const lib = { "node_modules/lib/package.json": '{ "name": "lib", "exports": { "./*": "./dist/*.js" } }' };
+  for (const [specifier, before, appears] of [
+    ["lib/x", {}, "node_modules/lib/package.json"],
+    ["lib/x", {}, "../node_modules/lib/package.json"],
+    ["@scope/lib", { "node_modules/@scope/other/package.json": "{}" }, "node_modules/@scope/lib/package.json"],
+    ["@openknot-ts/flow", {}, "node_modules/@openknot-ts/flow/package.json"],
+    ["lib/x", lib, "node_modules/lib/dist/x.js"],
+    ["lib/x", { ...lib, "node_modules/lib/dist/y.js": "" }, "node_modules/lib/dist/x.js"],
+    ["lib/x", { "node_modules/lib/package.json": '{ "name": "lib" }' }, "node_modules/lib/x.js"],
+    ["lib", { "node_modules/lib/package.json": '{ "main": "./out/main" }' }, "node_modules/lib/out/main.js"],
+    ["./dist/x.js", { "dist/y.js": "" }, "dist/x.js"],
+    ["./dist/x", { "dist/x/y.js": "" }, "dist/x/index.js"],
+    ["#x", { "package.json": '{ "imports": { "#x": "./dist/x.js" } }' }, "dist/x.js"],
+  ] as [string, Record<string, string>, string][]) {
+    const { root } = await nested(t);
+    await files(root, {
+      "app.cts": `import { command } from "${specifier}";\nexport const c = command({ run() {} });\n`,
+      ...before,
+    });
+    await withStaticTargets(root, undefined, async (targets, describe, _importers, _inspect, _containersOf, inputs) => {
+      targets.forEach(describe);
+      assert.equal(inputs.changed(), false, `${specifier} is not there`);
+      await files(root, { [appears]: "" });
+      assert.equal(inputs.changed(), true, `${specifier}: ${appears}`);
+    });
+  }
 });
 
 test("a link that points to another folder is a change", async (t) => {

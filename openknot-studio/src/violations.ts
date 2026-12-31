@@ -15,7 +15,8 @@ function linesOf(graph: Graph) {
   const { N, violations } = drawnOf(graph);
   return violations.map(({ rule, node, subject }) => {
     const { name, source } = N[node]!;
-    return [...(source ? [`${source.path}:${source.line}`] : []), rows[rule](name, N[subject]!.name)].join(" · ");
+    const row = rows[rule](name, N[subject]!.name);
+    return source ? texts.located(row, source.path, source.line) : row;
   });
 }
 

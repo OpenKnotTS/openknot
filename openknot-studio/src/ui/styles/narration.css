@@ -11,7 +11,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  width: min(320px, 40%);
+  width: clamp(180px, 40%, 320px);
   max-height: min(340px, 55%, var(--narration-space, 100%));
   min-height: 0;
   padding: 10px 14px;
@@ -21,9 +21,6 @@
   background: color-mix(in srgb, var(--bg) 82%, transparent);
   backdrop-filter: blur(8px);
   overflow: hidden;
-}
-.workspace > .narration[hidden] {
-  display: none;
 }
 .narration-head,
 .narration-steps {
@@ -111,7 +108,7 @@
 .node.told .node-icon svg {
   display: none;
 }
-/* The one that is told now is filled, with a line around the knot. */
+/* The one that is told now is filled, with a line around the knot, which what the knot says is over, as the seal of its guards is. */
 .node.telling .node-icon::before {
   color: var(--bg);
   background: var(--marker);
@@ -120,6 +117,7 @@
   content: "";
   position: absolute;
   pointer-events: none;
+  z-index: -1;
   inset: 0 auto 0 0;
   width: min(100%, var(--content-width, 100%));
   border: 2px solid var(--marker);

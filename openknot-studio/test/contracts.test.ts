@@ -1,10 +1,11 @@
-import { conformance, resolveKnots } from "../src/architecture.ts";
-import type { KnotInput } from "../src/architecture.ts";
+import { conformance } from "../src/architecture.ts";
 import { blueprintDiff } from "../src/blueprint-diff.ts";
 import { contractDifferences, openParts, sameType, signalDifferences } from "../src/contracts.ts";
 import { texts } from "../src/texts/index.ts";
 import { git } from "./fixtures/conformance.ts";
 import { targetSelection } from "./fixtures/containers.ts";
+import { resolveIn } from "./fixtures/plan.ts";
+import type { AskedKnot } from "./fixtures/plan.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { cp, writeFile } from "node:fs/promises";
@@ -35,7 +36,9 @@ suite("The contracts of knots", () => {
   });
 
   test("a part that takes or gives nothing is the same as one that is not said", () => {
-    assert.deepEqual(contractDifferences("command", { input: "void", output: "User" }, { output: "User" }), []);
+    for (const input of ["void", "()", "{}"]) {
+      assert.deepEqual(contractDifferences("command", { input, output: "User" }, { output: "User" }), [], input);
+    }
     assert.deepEqual(contractDifferences("command", { input: "Id", output: "User" }, { output: "User" }), [
       { part: "input", agreed: "Id", found: undefined },
     ]);
@@ -76,7 +79,7 @@ suite("The contracts of a plan in the code", () => {
   async function judge(
     t: TestContext,
     edit: (text: string) => string,
-    knots: KnotInput[],
+    knots: AskedKnot[],
     wiring = false,
   ): Promise<string[]> {
     const base = await temporaryWorkspace(t, "studio-contracts-");
@@ -97,14 +100,14 @@ suite("The contracts of a plan in the code", () => {
       [{ status: "M", path: "app.ts" }],
       undefined,
       (observed) => {
-        const resolved = resolveKnots(observed.base.graph, knots);
+        const resolved = resolveIn(observed.base.graph, knots);
         assert.ok("knots" in resolved, JSON.stringify(resolved));
         return conformance(resolved, observed, git(preview, "diff"), [{ status: "M", path: "app.ts" }], wiring);
       },
     );
     return judged!.missing;
   }
-  const modify = (kind: string, name: string, rest: Partial<KnotInput>): KnotInput => ({
+  const modify = (kind: string, name: string, rest: Partial<AskedKnot>): AskedKnot => ({
     action: "modify",
     kind,
     name,
@@ -112,8 +115,9 @@ suite("The contracts of a plan in the code", () => {
     description: "Changes.",
     ...rest,
   });
-  const missing = (kind: string, name: string, part: string) => texts.architecture.missing("modify", kind, name, part);
-  const { contractDiffers, unapprovedSignal, missingChange, missingLink } = texts.architecture;
+  const missing = (kind: string, name: string, part: string) =>
+    texts.architecture.missing("modify", kind, name, part, "app.ts");
+  const { contractDiffers, unplannedLink, missingChange, missingLink } = texts.architecture;
 
   test("a knot that takes something else than agreed is told with both types", async (t) => {
     const found = await judge(
@@ -156,7 +160,7 @@ suite("The contracts of a plan in the code", () => {
     ]);
     assert.deepEqual(found.slice(-2), [
       missing("publisher", "madePublisher", missingLink("publishes", "Kept")),
-      missing("publisher", "madePublisher", unapprovedSignal("publishes", "Gone")),
+      missing("publisher", "madePublisher", unplannedLink("publishes", "Gone")),
     ]);
   });
 

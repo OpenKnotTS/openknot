@@ -86,7 +86,7 @@
   max-width: 480px;
   align-items: center;
 }
-.legend .sample:not([hidden]) {
+.legend .sample {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -169,11 +169,7 @@
   margin-top: 8px;
   font-size: 11px;
   color: var(--muted);
-  display: none;
   max-width: 360px;
-}
-.leaf-info.visible {
-  display: block;
 }
 .sr-only {
   position: absolute;
@@ -220,7 +216,7 @@
 }
 
 /* The picker of the kinds of a category: a button, and a dropdown of its kinds. */
-#operation-grouping:not([hidden]) {
+#operation-grouping {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -236,9 +232,6 @@
 #kind-picker {
   position: relative;
   max-width: 100%;
-}
-#kind-picker[hidden] {
-  display: none !important;
 }
 /* The button is no wider than the column that it is in: its label is cut with an ellipsis, and the ▾ is always seen. */
 .picker-button {
@@ -287,10 +280,7 @@
   background: var(--bar);
   border: 1px solid var(--line);
   border-radius: 7px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
-}
-.picker-popover[hidden] {
-  display: none !important;
+  box-shadow: 0 8px 24px var(--shadow);
 }
 .picker-option {
   font-size: 11px;
@@ -337,7 +327,13 @@
   font-size: 12px;
   line-height: 14px;
 }
-/* The switch between the two views of a proposal: the Normal view is the graph with the changes on it, the Focused view only its knots. */
+/* The way back to the overview is with what else says what the graph shows, and is as wide as the switch under it. */
+#overview {
+  width: 128px;
+  justify-content: center;
+  background: var(--bar);
+}
+/* A switch between two things that the graph shows: the views of a plan in the HUD, and the plan or its flow in the panel. */
 .view-switch {
   display: flex;
   min-width: 128px;
@@ -346,9 +342,6 @@
   background: var(--bar);
   border: 1px solid var(--line);
   border-radius: 5px;
-}
-.view-switch[hidden] {
-  display: none !important;
 }
 .view-switch button {
   flex: 1;
@@ -367,15 +360,12 @@
   background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
-.view-switch button:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
 .view-switch button:focus-visible {
   outline: 1px solid var(--accent);
 }
 
-@container (max-height: 399px) {
+/* A stage that is low, which controls.js tells, keeps its height for the graph. */
+:where(.workspace.low) {
   .hud {
     top: 8px;
   }
@@ -393,8 +383,5 @@
   }
   .bottom {
     bottom: 6px;
-  }
-  .source-toggle {
-    margin-top: 2px;
   }
 }

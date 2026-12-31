@@ -1,4 +1,5 @@
 import { texts } from "../../texts/index.ts";
+import { closedByEscape } from "../keys.ts";
 import { hud } from "./dom.js";
 import { esc } from "./html.js";
 import { categoryOfMode, occurrences, ofView } from "./model.js";
@@ -12,7 +13,10 @@ const batchSize = 40;
 
 let update = () => {};
 
-/** The knots that match the words, once each, where the view that is shown has them first: those that start with the words lead. */
+/**
+ * The knots that match the words, once each, where the view that is shown has them first: those that start with the words lead. Each is
+ * what the result of it says: its name, and its kind, the category of the view that it is chosen in and where it is.
+ */
 function matching(query) {
   const reviewing = marking();
   const rank = (o) => (ofView(o) ? 0 : !o.alternate ? 100 : 200) + o.level + (o.reference ? 1000 : 0);
@@ -27,7 +31,9 @@ function matching(query) {
     const text = [name, type, detail, title, plug, id].join(" ").toLowerCase();
     if (words.every((word) => text.includes(word))) {
       const best = choices.reduce((first, next) => (rank(next) < rank(first) ? next : first));
-      matches.push({ best, name, prefix: name.toLowerCase().startsWith(query) });
+      const category = texts.blueprint.categories[categoryOfMode(best.alternate ?? "architecture")]?.title;
+      const says = [type, category, title].filter(Boolean).join(" · ");
+      matches.push({ key: best.key, name, says, prefix: name.toLowerCase().startsWith(query) });
     }
   }
   return matches.sort((a, b) => Number(b.prefix) - Number(a.prefix) || a.name.localeCompare(b.name));
@@ -43,15 +49,29 @@ export function mountGraphSearch() {
   const input = section.querySelector("input"),
     results = section.querySelector("#search-results"),
     clear = section.querySelector("#search-clear");
+  /** The search is done: it is empty, and has no focus. */
+  function close() {
+    input.value = "";
+    update();
+    document.activeElement?.blur();
+  }
+  /** What the results are of, as they are listed now. */
+  let listed = "";
   update = () => {
     const query = input.value.toLowerCase().trim();
     results.hidden = !query || !section.contains(document.activeElement);
     clear.hidden = !query;
-    results.replaceChildren();
-    if (results.hidden) {
+    const matches = results.hidden ? null : matching(query);
+    // The scene is drawn again while the user is at a result: the same results stay as they are.
+    const found = JSON.stringify(matches);
+    if (found === listed) {
       return;
     }
-    const matches = matching(query);
+    listed = found;
+    results.replaceChildren();
+    if (!matches) {
+      return;
+    }
     const note = document.createElement("div");
     note.className = "result-note";
     note.textContent = matches.length ? texts.engine.knotCount(matches.length) : texts.engine.noMatches;
@@ -67,25 +87,19 @@ export function mountGraphSearch() {
     let offset = 0;
     function appendBatch() {
       const previous = more.previousElementSibling;
-      for (const { best: o } of matches.slice(offset, offset + batchSize)) {
+      for (const { key, name, says } of matches.slice(offset, offset + batchSize)) {
         const b = document.createElement("button");
         b.type = "button";
         b.className = "search-item";
         const title = document.createElement("strong"),
           detail = document.createElement("span");
-        const knot = S.N[o.id];
-        const category = categoryOfMode(o.alternate ?? "architecture");
-        title.textContent = knot.name;
-        detail.textContent = [knot.type, texts.blueprint.categories[category]?.title, knot.title]
-          .filter(Boolean)
-          .join(" · ");
+        title.textContent = name;
+        detail.textContent = says;
         b.append(title, detail);
         // The knot is chosen and the search is done: its results would be over the knot.
         b.onclick = () => {
-          input.value = "";
-          update();
-          input.blur();
-          select(o.key);
+          close();
+          select(key);
         };
         results.insertBefore(b, more);
       }
@@ -122,12 +136,8 @@ export function mountGraphSearch() {
       e.preventDefault();
       results.querySelector("button")?.click();
     }
-    if (e.key === "Escape") {
-      input.value = "";
-      update();
-      input.blur();
-    }
   });
+  closedByEscape("search", { isOpen: () => section.contains(document.activeElement), close });
   clear.onclick = () => {
     input.value = "";
     update();

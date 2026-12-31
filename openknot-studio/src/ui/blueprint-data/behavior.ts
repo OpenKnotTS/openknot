@@ -76,7 +76,11 @@ export function behaviorOf(
         callers.get(id)!.relations.add(relation);
       }
     }
-    return [...callers.values()].map(({ id, name, relations }) => ({ id, name, relation: [...relations].join(", ") }));
+    return [...callers.values()].map(({ id, name, relations }) => ({
+      id,
+      name,
+      relation: [...relations].map(texts.graph.relationName).join(", "),
+    }));
   };
   /** What uses an operation, which its panel says in the Application. */
   const callersOf = (node: GraphNode) => (node.kind === "operation" ? usedByOf(node) : []);

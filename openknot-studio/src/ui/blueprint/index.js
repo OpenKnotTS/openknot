@@ -4,24 +4,16 @@ import { setKnotSizes } from "../knot-size.ts";
 import { build } from "./build.js";
 import { full, mountControls } from "./controls.js";
 import { stage } from "./dom.js";
-import { closeFileView } from "./file-view.js";
+import { closeFileView, openFileView } from "./file-view.js";
 import { reached } from "./flow.js";
-import { chooseView, resetFocus, syncFocus } from "./focus-view.js";
-import { listed } from "./focus.js";
+import { syncFocus } from "./focus-view.js";
+import { focusMode, listed } from "./focus.js";
 import { clearPages } from "./frame-pager.js";
 import { closeNodeMenu, mountMenu } from "./menu.js";
 import { closeNarration, mountNarration, narrate } from "./narration.js";
-import {
-  applyNavigation,
-  architectureKey,
-  focusKnot,
-  occurrenceIn,
-  openOccurrence,
-  select,
-  syncCategory,
-} from "./navigation.js";
+import { applyNavigation, focusKnot, occurrenceIn, openOccurrence, syncCategory } from "./navigation.js";
 import { mountReview, openPlan, syncReview } from "./review.js";
-import { applyScene, clearFrameFocus, fitted, mountScene, requestDraw, resetScene } from "./scene/index.js";
+import { applyScene, clearFrameFocus, fitted, mountScene, reframe, requestDraw, resetScene } from "./scene/index.js";
 import { mountSource } from "./source.js";
 import { S } from "./state.js";
 import { readColors } from "./theme.js";
@@ -35,7 +27,6 @@ export function mountBlueprint(host) {
   mountMenu();
   mountReview();
   mountControls();
-  // After the file view, which Escape closes first when both are open.
   mountNarration();
   function setGraph(data) {
     // The steps of a narration are knots of the graph that is replaced.
@@ -63,37 +54,30 @@ export function mountBlueprint(host) {
     resetScene();
     renderViolations();
   }
-  function setPlan(items) {
-    S.plan = items;
-    S.sourceRenderKey = null;
-    S.sprites.clear();
-  }
-  function load(data, keep) {
+  function load(data, items, keep) {
+    // The view that is shown, a category or a kind of it, stays while the graph is read again, unless the new graph has no such view.
+    // The Focused view is made of the plan, so that the one behind it stays, which it gives back.
+    const shown = S.graphMode === focusMode ? S.focusReturn : S.graphMode;
     setGraph(data);
     S.history = [];
     S.savedArchitecture = null;
+    S.focusReturn = null;
     S.view = fitted();
-    // The category that is shown, and its kind, stay while the graph is read again, unless the new graph has no such view.
-    S.graphMode = S.graphLayouts[S.graphMode] ? S.graphMode : "architecture";
+    S.graphMode = S.graphLayouts[shown] ? shown : "architecture";
     S.current = { id: null, key: null };
-    document.body.classList.toggle("alternate-graph", S.graphMode !== "architecture");
-    syncCategory();
-    // The plan is of the knots of the graph that is replaced, and so is the view that the Focused view was given back to.
-    setPlan(null);
-    resetFocus();
-    build();
+    S.plan = items;
+    if (!syncFocus({ draw: false })) {
+      build();
+      syncCategory();
+    }
     // The knot that was open is open again in the view that is shown, when the view still has it: another view is not
     // where the user was.
-    const kept = keep && (S.graphMode === "architecture" ? null : occurrenceIn(S.graphMode, keep));
+    const kept = keep && occurrenceIn(S.graphMode, keep);
     if (kept) {
       openOccurrence(kept);
     }
     syncReview();
     applyNavigation();
-    const key = keep && S.graphMode === "architecture" && architectureKey(keep);
-    if (key) {
-      select(key);
-    }
   }
   /** A plan changes the graph and its marks together. Resolve navigation against the final view only. */
   function plan(items, data) {
@@ -104,9 +88,9 @@ export function mountBlueprint(host) {
     if (data) {
       setGraph(data);
     }
-    setPlan(items);
+    S.plan = items;
     syncReview();
-    if (!syncFocus(data && previous)) {
+    if (!syncFocus(data && { previous })) {
       applyScene({ preserveCamera: true });
     }
   }
@@ -121,10 +105,22 @@ export function mountBlueprint(host) {
       }
       return !!steps.length;
     },
-    select: focusKnot,
-    selected: () => S.current.id,
+    endNarration: () => closeNarration(),
+    select: (ids, code = false) => {
+      // The knot is seen: a file that is open over the graph is closed.
+      closeFileView();
+      const found = focusKnot(ids);
+      // The code is shown for this knot alone, and is as the user had it when they leave the knot.
+      if (found && code && !S.sourceVisible) {
+        S.sourceVisible = true;
+        S.sourceFor = S.N[S.current.id].identity;
+        reframe();
+      }
+      return found;
+    },
+    openFile: (path, line) => void openFileView(path, line, line, document.activeElement),
+    selected: () => (S.narration?.back ?? S.current).id,
     closeMenu: closeNodeMenu,
-    view: chooseView,
     offerFullscreen: (offered) => {
       full.hidden = !offered;
     },

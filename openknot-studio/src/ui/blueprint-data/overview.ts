@@ -1,11 +1,9 @@
 import { inputKinds } from "../../graph.ts";
 import type { GraphNode } from "../../graph.ts";
 import { texts } from "../../texts/index.ts";
-import { labelRise } from "../knot-size.ts";
-import { defaultAspect, overviewLayout } from "../layout-grid.ts";
 import type { Compositions } from "./compositions.ts";
 import type { Hierarchy } from "./hierarchy.ts";
-import { identify, vector } from "./shared.ts";
+import { identify } from "./shared.ts";
 import type { BlueprintData } from "./types.ts";
 
 /**
@@ -32,51 +30,27 @@ export function overviewOf(
     scopes.set(shownAs(node), units);
   }
   const columns = [first!, uows.map(identify), ...rest];
-  const layout = overviewLayout(columns, defaultAspect);
   const counts = [primary.length, uows.length, ...starts.slice(1).map(({ length }) => length)];
   const names = [
     exposures.length ? texts.blueprint.plural.expose!.toUpperCase() : texts.blueprint.columns.units,
-    texts.blueprint.columns.unitOfWork,
+    texts.blueprint.plural["unit-of-work"]!.toUpperCase(),
     ...others.map((kind) => texts.blueprint.plural[kind]!.toUpperCase()),
   ];
-  const labels = layout.columns.flatMap(({ middle, top, nodes }, column) =>
-    nodes.length
-      ? [
-          {
-            text: names[column]!,
-            count: String(counts[column]!),
-            p: vector(middle, top + labelRise, nodes[0]!.p.z),
-            column,
-          },
-        ]
-      : [],
+  const labels = columns.flatMap((ids, column) =>
+    ids.length ? [{ text: names[column]!, count: String(counts[column]!), column }] : [],
   );
-  // The plugs wait in bays beside the flow, in the plane of the view: input plugs on the left, output plugs on the right. That
-  // they are behind it is the layer that the scene gives what the view does not face.
-  const bayLayout = (["input", "output"] as const).map((side) => {
-    const x = (side === "input" ? -1 : 1) * layout.sides;
-    const ids = Object.keys(infrastructure).filter((id) => infrastructure[id]!.side === side);
-    return {
-      nodes: ids.map((id, i) => ({ id, p: vector(x, 2.65 - i * 2.65, 0) })),
-      labels: ids.length
-        ? [
-            {
-              text: side === "input" ? texts.blueprint.columns.inputPlugs : texts.blueprint.columns.outputPlugs,
-              count: String(ids.length),
-              p: vector(x, 4.45, 0),
-            },
-          ]
-        : [],
-    };
+  const bays = (["input", "output"] as const).flatMap((side) => {
+    const plugs = Object.values(infrastructure).filter((plug) => plug.side === side);
+    const text = side === "input" ? texts.blueprint.columns.inputPlugs : texts.blueprint.columns.outputPlugs;
+    return plugs.length ? [{ text, count: String(plugs.length), side }] : [];
   });
   return {
-    nodes: [...layout.columns.flatMap(({ nodes }) => nodes), ...bayLayout.flatMap(({ nodes }) => nodes)],
     columns,
     // In the order of the columns, which is the order that an open Unit of Work has its inputs in.
     edges: [...scopes].flatMap(([root, units]) => [...units].map((unit): [string, string] => [root, unit])),
     members: Object.fromEntries(
       compositions.map((node) => [identify(node.id), membersOf(node).map(({ id }) => identify(id))]),
     ),
-    labels: [...labels, ...bayLayout.flatMap(({ labels: bay }) => bay)],
+    labels: [...labels, ...bays],
   };
 }

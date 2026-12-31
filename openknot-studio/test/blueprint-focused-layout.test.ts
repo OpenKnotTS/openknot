@@ -11,29 +11,24 @@ type Frame = { name?: string; count: number; keys: string[] };
 type Side = "top" | "left" | "right" | "bottom" | "bottomLeft" | "bottomRight";
 type Blueprint = {
   hierarchy: Map<string, Ref>;
-  state: { N: Record<string, { type: string }> };
-  knotType: Record<string, string>;
+  state: { N: Record<string, { kind: string }> };
   sectionSides: Record<string, { side: Side; flow?: "in" | "out"; reference: boolean }>;
   arrange: (keys: string[], setKey: string) => Map<string, Cell>;
   blocksOf: (keys: string[], setKey: string) => Block[];
   frameBlocks: (blocks: Block[]) => Frame[];
-  flowOf: (edge: { a: string; b: string }) => "in" | "out" | undefined;
 };
 const load = (name: string): Promise<Record<string, unknown>> => import(`../src/ui/blueprint/${name}.js`);
 const blueprint = async (): Promise<Blueprint> => {
   const model = await load("model"),
     blocks = await load("kind-blocks"),
-    edges = await load("edges"),
     state = await load("state");
   return {
     hierarchy: model.hierarchy,
     state: state.S,
-    knotType: model.knotType,
     sectionSides: model.sectionSides,
     arrange: blocks.arrange,
     blocksOf: blocks.blocksOf,
     frameBlocks: blocks.frameBlocks,
-    flowOf: edges.flowOf,
   } as Blueprint;
 };
 
@@ -46,13 +41,13 @@ describe("The knots that an open knot says lie around it as the table of its sec
   /** A knot of a view below the open knot, which is a knot of `type`, said by `section`, and holds `members` knots of `type`. */
   const knot = (name: string, type: string, section?: string, members = 0) => {
     const key = `${open}/${name}`;
-    b.state.N[name] = { type: b.knotType[type]! };
+    b.state.N[name] = { kind: type };
     b.hierarchy.set(key, {
       id: name,
       key,
       lensMeta: section ? { section } : {},
       members: Array.from({ length: members }, (_, i) => {
-        b.state.N[`${name}${i}`] = { type: b.knotType[type]! };
+        b.state.N[`${name}${i}`] = { kind: type };
         b.hierarchy.set(`${key}/${name}${i}`, { id: `${name}${i}`, key: `${key}/${name}${i}`, members: [] });
         return `${key}/${name}${i}`;
       }),
@@ -132,7 +127,7 @@ describe("The knots that an open knot says lie around it as the table of its sec
   test("a knot that several have is in the section that the open knot says it in, and not in the one that the first that has it does", () => {
     // `shared` is the knot of a view that two knots have: the first has it as its view, the open one as its handler.
     const first = "@view/first";
-    b.state.N.shared = { type: b.knotType.query! };
+    b.state.N.shared = { kind: "query" };
     b.hierarchy.set(`${first}/shared`, {
       id: "shared",
       key: `${first}/shared`,
@@ -147,14 +142,10 @@ describe("The knots that an open knot says lie around it as the table of its sec
       b.blocksOf([`${first}/shared`], first).map(({ section }) => section),
       ["view"],
     );
-    assert.equal(b.flowOf({ a: open, b: `${first}/shared` }), "out");
   });
 
-  test("a link is an arrow only where the relation is an execution or a data flow, and then it points the way that it goes", () => {
-    const edge = (section: string) => {
-      knot(section, "reader", section);
-      return { a: open, b: `${open}/${section}` };
-    };
+  test("a section is of the flow only where its relation is an execution or a data flow, and then says the way that it goes", () => {
+    const flowOf = (section: string) => b.sectionSides[section]!.flow;
     // What the knot runs is run from it, and down: its guards, its handler and its view, and what it calls; what it consumes flows in.
     for (const section of [
       "guards",
@@ -167,12 +158,12 @@ describe("The knots that an open knot says lie around it as the table of its sec
       "publishes",
       "raises",
     ]) {
-      assert.equal(b.flowOf(edge(section)), "out", section);
+      assert.equal(flowOf(section), "out", section);
     }
     for (const section of ["consumes", "publishedBy", "topicGuards", "publishedInto"]) {
-      assert.equal(b.flowOf(edge(section)), "in", section);
+      assert.equal(flowOf(section), "in", section);
     }
-    // What uses a knot, its model, the knots of what a model declares and its metadata are structural: no arrow.
+    // What uses a knot, its model, the knots of what a model declares and its metadata are structural.
     for (const section of [
       "usedBy",
       "model",
@@ -185,11 +176,8 @@ describe("The knots that an open knot says lie around it as the table of its sec
       "broadcasts",
       "decorates",
     ]) {
-      assert.equal(b.flowOf(edge(section)), undefined, section);
+      assert.equal(flowOf(section), undefined, section);
     }
-    // A knot that no section says, which is below the open knot, has none either.
-    knot("inside", "reader");
-    assert.equal(b.flowOf({ a: open, b: `${open}/inside` }), undefined);
   });
 
   test("the sections are at their sides: the top above the open knot, the left and the right beside it, the bottom below it", () => {

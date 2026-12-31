@@ -1,4 +1,5 @@
-import { definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { texts } from "../src/texts/index.ts";
+import { declaring, definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
 import { named, opens, settled } from "./fixtures/blueprint-scene.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
@@ -49,6 +50,44 @@ describe("The errors of a knot are said when that knot is open, and as the knots
   };
   const errorNames = ["NameTaken", "RoleLocked"];
   const isErrorKey = (key: string) => /(?:^|\/)(?:error:(?:NameTaken|RoleLocked)|errors:)/.test(key);
+
+  test("a query says the errors that it may return, as a command does, and a model that has the operation does not", async (t) => {
+    const errors = errorNames.map((name, i) => definition(10 + i, "error", name));
+    const save = {
+      ...declaring(definition(2, "operation", "save"), { errors: errors.map(({ id }) => id) }),
+      raises: errors.map(({ id, names }) => ({ type: names[0]!, id })),
+      models: [{ name: "Role", id: 1 }],
+    } as unknown as Definition;
+    const others = definitions().filter(({ id }) => id !== 2);
+    const opened = await openPage(started, t, {
+      definitions: [
+        ...others,
+        save,
+        ...errors,
+        definition(5, "query", "roles", [2]),
+        definition(6, "expose", "list", [5]),
+      ],
+    });
+    const { studio } = opened;
+    const returned = async (path: string[]) => {
+      for (const name of path) {
+        await settled(opened);
+        await named(opened, name).click();
+        await opens(opened, name);
+      }
+      await settled(opened);
+      return studio
+        .locator(".node.selected .section-group", { hasText: texts.engine.mayReturn })
+        .locator("xpath=following-sibling::*")
+        .allInnerTexts();
+    };
+    assert.deepEqual(await returned(["endpoint", "createRole"]), errorNames);
+    await studio.locator("#overview").click();
+    assert.deepEqual(await returned(["list", "roles"]), errorNames);
+    await studio.locator("#graph-view").selectOption("behavior");
+    await studio.locator("#group-by-model").check();
+    assert.deepEqual(await returned(["Role"]), []);
+  });
 
   test("no error is a knot or presented in the background while the knot that it is of is not open", async (t) => {
     const opened = await openPage(started, t, { definitions: definitions() });

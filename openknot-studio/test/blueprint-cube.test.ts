@@ -262,7 +262,9 @@ describe("One scene model: single front fit, in-place transitions, and depth rec
     await resize(opened, 1100);
     await knot(opened, "endpoint").waitFor();
     await sceneAtRest(opened.studio);
-    const label = opened.studio.locator(".floating-label").filter({ hasText: texts.blueprint.columns.unitOfWork });
+    const label = opened.studio
+      .locator(".floating-label")
+      .filter({ hasText: texts.blueprint.plural["unit-of-work"]!.toUpperCase() });
     const centre = async (of: typeof label) => {
       const box = await of.boundingBox();
       return box!.x + box!.width / 2;

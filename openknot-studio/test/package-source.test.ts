@@ -1,4 +1,4 @@
-import { blueprintDiff } from "../src/blueprint-diff.ts";
+import { compared } from "./fixtures/compared.ts";
 import { flowGraph, applicationGraph } from "./fixtures/containers.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
@@ -90,12 +90,10 @@ async function compare(
   const selected = (await applicationGraph(before.app)).structuredContent;
   assert.ok("selectedApplicationId" in selected && selected.selectedApplicationId);
   assert.ok(selected.descriptionGraph?.definitions.some(({ names }) => names.includes("readExposure")));
-  return blueprintDiff(before.app, after.app, before.app, selected.selectedApplicationId, [
+  return compared(before.app, after.app, before.app, selected.selectedApplicationId, [
     { status: "M", path: "lib/src/exposures.ts" },
   ]);
 }
-
-const generic = "Runtime behavior, data-dependent behavior, and project tests still need verification.";
 
 // A package is built with declaration maps, or with only the source maps of its JavaScript.
 for (const [kind, declarationMap] of [
@@ -108,7 +106,7 @@ for (const [kind, declarationMap] of [
     const newer = await compare(t, declarationMap, (file, text) => writeFile(file, text), shifted);
     assert.deepEqual(newer.changes, []);
     assert.deepEqual(newer.guards, []);
-    assert.deepEqual(newer.pending, [generic]);
+    assert.deepEqual(newer.problems, []);
     // The source is older than its build output: nothing may depend on the modification times.
     const older = await compare(
       t,
@@ -121,7 +119,7 @@ for (const [kind, declarationMap] of [
     );
     assert.deepEqual(older.changes, []);
     assert.deepEqual(older.guards, []);
-    assert.deepEqual(older.pending, [generic]);
+    assert.deepEqual(older.problems, []);
   });
 
   test(`removing a guard from a package that is read through its build output reports only that guard change (${kind})`, async (t) => {
@@ -132,14 +130,14 @@ for (const [kind, declarationMap] of [
       exposures.replace("expose({ handler, guards: { access } })", "expose({ handler })"),
     );
     assert.deepEqual(
-      report.changes.map(({ label, status }) => `${status} ${label}`),
+      report.changes.map(({ name, status }) => `${status} ${name}`),
       ["modified readExposure"],
     );
     assert.deepEqual(
-      report.guards.map(({ id, label, description, before }) => [id, label, description, before?.line]),
-      [["guard-1", "readExposure · access", "Guard attachment changed", 5]],
+      report.guards.map(({ label, description, before }) => [label, description, before?.line]),
+      [["readExposure · access", "Guard attachment changed", 5]],
     );
-    assert.deepEqual(report.pending, [generic]);
+    assert.deepEqual(report.problems, []);
   });
 
   test(`the graph of a package read through its build output follows the current source without a rebuild (${kind})`, async (t) => {

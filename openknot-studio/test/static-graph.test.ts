@@ -1,4 +1,4 @@
-import { compositionGroups, nodeName, refreshedDeclaration, shownName } from "../src/graph.ts";
+import { compositionGroups, nodeName, shownName } from "../src/graph.ts";
 import type { Graph } from "../src/graph.ts";
 import { nodeIdentity } from "../src/identity.ts";
 import { graphProblem } from "../src/plan-analysis.ts";
@@ -8,7 +8,7 @@ import { targetIndex } from "../src/target-index.ts";
 import { texts } from "../src/texts/index.ts";
 import { flowGraph, applicationGraph } from "./fixtures/containers.ts";
 import { files, pick, workspace } from "./fixtures/discovery.ts";
-import { assertUnconnected, connected, declared, unusedNames } from "./fixtures/graph.ts";
+import { assertUnconnected, connected, declared, sameNode, unusedNames } from "./fixtures/graph.ts";
 import {
   commonJsApi,
   commonJsExportTypes,
@@ -25,7 +25,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -86,7 +86,7 @@ for (const [scenario, source, uncertainSource, unresolved] of [
     assert.ok(uncertainTarget);
     const uncertain = uncertainTarget.graph;
     assert.deepEqual(uncertain.inputs, []);
-    assert.ok(uncertain.problems.some((problem) => problem.endsWith(`(${unresolved})`)));
+    assert.ok(uncertain.problems.some(({ message }) => message.endsWith(`(${unresolved})`)));
   });
 }
 
@@ -352,7 +352,10 @@ export const [[
   await writeFile(main, header + loader + "runApplication(app);");
   const rejected = (await staticTargets(root)).find((target) => target.application.id.startsWith("static:app:"));
   assert.ok(rejected);
-  assert.ok(rejected.graph.problems.includes(diagnostic));
+  assert.deepEqual(
+    rejected.graph.problems.map(({ message, source }) => [message, source?.file]),
+    [[diagnostic, main]],
+  );
   assert.deepEqual(rejected.graph.inputs, []);
   assert.ok(rejected.graph.definitions.every((node) => node.kind !== "expose" || !connected(rejected.graph, node)));
 });
@@ -461,7 +464,7 @@ for (const [body, runtimeType, expected, uncertain] of [
       "App inputs",
     );
     assert.equal(
-      app.graph.problems.some((problem) => problem.endsWith("(ports)")),
+      app.graph.problems.some(({ message }) => /\((ports|exports\.endpoint)\)$/.test(message)),
       uncertain,
     );
   });
@@ -523,7 +526,7 @@ runApplication(defineApplication({ inputs: [ports[0]] }));`;
   const app = (await staticTargets(root)).find((target) => target.application.id.startsWith("static:app:"));
   assert.ok(app);
   assert.deepEqual(app.graph.inputs, []);
-  assert.ok(app.graph.problems.some((problem) => problem.endsWith("(ports[index])")));
+  assert.ok(app.graph.problems.some(({ message }) => message.endsWith("(ports[index])")));
 });
 
 test("default MTS export maps through TypeScript declaration and JavaScript maps", async (t) => {
@@ -583,14 +586,14 @@ test("default MTS export maps through TypeScript declaration and JavaScript maps
       data,
     );
     assert.ok(
-      unresolved.graph.problems.some((problem) => problem.endsWith("(app)")),
+      unresolved.graph.problems.some(({ message }) => message.endsWith("(app)")),
       data,
     );
   }
   await rm(join(root, "dist/factory.d.mts.map"));
   await writeFile(join(root, "dist/factory.d.mts"), "declare const app: unknown; export default app;");
   const missing = (await staticTargets(root)).find((item) => item.application.kind === "app")!;
-  assert.ok(missing.graph.problems.some((problem) => problem.endsWith("(app)")));
+  assert.ok(missing.graph.problems.some(({ message }) => message.endsWith("(app)")));
 });
 
 for (const inline of [false, true]) {
@@ -1111,7 +1114,7 @@ test("inline JavaScript source maps resolve original declarations", async (t) =>
   assert.ok(
     unresolved.graph.definitions.every((node) => node.location?.file !== source || !connected(unresolved.graph, node)),
   );
-  assert.ok(unresolved.graph.problems.some((problem) => problem.includes("make()")));
+  assert.ok(unresolved.graph.problems.some(({ message }) => message.includes("make()")));
 });
 
 test("startup wrappers follow caught throws and skip unreachable catches and generator bodies", async (t) => {
@@ -1735,7 +1738,7 @@ runApplication(defineApplication({ ...old, get inputs() { return unknownInputs; 
   const apps = (await staticTargets(root)).filter((target) => target.application.id.startsWith("static:app:"));
   assert.equal(apps.length, 1);
   assert.deepEqual(apps[0]!.graph.inputs, []);
-  assert.ok(apps[0]!.graph.problems.some((problem) => problem.includes("cannot be resolved")));
+  assert.ok(apps[0]!.graph.problems.some(({ message }) => message.includes("cannot be resolved")));
   const nested = `import { runApplication, defineApplication } from "@openknot-ts/wire";
 import { expose } from "@openknot-ts/flow";
 const endpoint = expose({}); const base = { inputs: [endpoint] };
@@ -1744,7 +1747,7 @@ runApplication(defineApplication({ ...base, ...later }));`;
   await writeFile(join(root, "main.ts"), nested);
   const graph = (await staticTargets(root)).find((target) => target.application.id.startsWith("static:app:"))!.graph;
   assert.deepEqual(graph.inputs, []);
-  assert.ok(graph.problems.some((problem) => problem.includes("cannot be resolved")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("cannot be resolved")));
   await writeFile(join(root, "main.ts"), nested.replace("...base, ...later", "...later, ...base"));
   const restored = (await staticTargets(root)).find((target) => target.application.id.startsWith("static:app:"))!.graph;
   assert.equal(restored.inputs?.length, 1);
@@ -1769,7 +1772,7 @@ test("default export retains identity on moving but not replacement", async (t) 
   assert.ok(selected.location?.declaration);
   await writeFile(file, `\n\n${source}`);
   const moved = await fetch();
-  const retained = refreshedDeclaration(selected, moved, first);
+  const retained = sameNode(selected, first, moved);
   assert.equal(retained?.location?.line, 4);
 });
 
@@ -1889,10 +1892,10 @@ runApplication(defineApplication({ inputs: [endpoint, other, consumer], modules:
 `,
   );
   const graph = (await staticTargets(root)).find((target) => target.application.id.startsWith("static:app:"))!.graph;
-  assert.ok(graph.problems.some((problem) => problem.includes("options")));
-  assert.ok(graph.problems.some((problem) => problem.includes("inputs")));
-  assert.ok(graph.problems.some((problem) => problem.includes("escaped")));
-  assert.ok(graph.problems.some((problem) => problem.includes("requirements")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("options")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("inputs")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("escaped")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("requirements")));
   // The mutations leave `old` unconfirmed as what anything takes; it is declared, and so a node.
   assertUnconnected(graph, "old");
 });
@@ -1925,7 +1928,7 @@ const original = defineApplication({ inputs: [endpoint] });
     assert.ok(target, code);
     assert.equal(target.graph.inputs?.length, 0, code);
     assert.ok(
-      target.graph.problems.some((problem) => problem.includes("cannot be resolved statically")),
+      target.graph.problems.some(({ message }) => message.includes("cannot be resolved statically")),
       code,
     );
   }
@@ -2018,8 +2021,8 @@ const boot = (app: unknown) => runApplication(app);\n`;
   );
   const recursive = await projects();
   assert.equal(recursive.length, 1);
-  assert.ok(recursive[0]!.graph.problems.some((problem) => problem.includes("recursion")));
-  assert.ok(recursive[0]!.graph.problems.some((problem) => problem.includes("control flow")));
+  assert.ok(recursive[0]!.graph.problems.some(({ message }) => message.includes("recursion")));
+  assert.ok(recursive[0]!.graph.problems.some(({ message }) => message.includes("control flow")));
 });
 
 test("static graph applies mutations only from runtime module loads", async (t) => {
@@ -2176,7 +2179,7 @@ test("discovery ignores unreachable and type-only Wire calls", async (t) => {
   );
   assert.equal((await projects()).length, 1);
   await writeFile(file, 'import { runApplication } from "@openknot-ts/wire"; if (Math.random()) runApplication({});');
-  assert.ok((await projects())[0]!.graph.problems.some((problem) => problem.includes("control flow")));
+  assert.ok((await projects())[0]!.graph.problems.some(({ message }) => message.includes("control flow")));
 });
 
 test("CommonJS discovery does not invent a missing Wire package", async (t) => {
@@ -2381,7 +2384,7 @@ test("workspace declaration maps only locate the source module, which is read as
   );
   const missing = await graph();
   assert.ok(!missing.definitions.some((node) => node.names.includes("part")));
-  assert.ok(missing.problems.some((problem) => problem.includes("part")));
+  assert.ok(missing.problems.some(({ message }) => message.includes("part")));
 });
 
 test("refresh retains a unique static declaration moved to another line", async (t) => {
@@ -2395,7 +2398,7 @@ test("refresh retains a unique static declaration moved to another line", async 
   const before = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:package:"))!.graph;
   await writeFile(file, `\n\n${source}`);
   const after = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:package:"))!.graph;
-  const selected = refreshedDeclaration(before.definitions[0]!, after, before);
+  const selected = sameNode(before.definitions[0]!, before, after);
   assert.equal(selected?.location?.line, before.definitions[0]!.location!.line + 2);
 });
 
@@ -2422,14 +2425,14 @@ test("refresh distinguishes same-named declarations in different function scopes
   assert.ok(job.location?.declaration);
   await writeFile(file, `\n\n${header}${first}${second}runApplication(defineApplication({ inputs: [first()] }));`);
   const moved = await graph();
-  assert.equal(refreshedDeclaration(job, moved, before)?.location?.line, job.location!.line + 2);
+  assert.equal(sameNode(job, before, moved)?.location?.line, job.location!.line + 2);
   await writeFile(file, `${header}${first}${second}runApplication(defineApplication({ inputs: [second()] }));`);
   const otherScope = await graph();
-  assert.equal(refreshedDeclaration(job, otherScope, before), undefined);
+  assert.equal(sameNode(job, before, otherScope), undefined);
   await writeFile(file, `${header}${second}runApplication(defineApplication({ inputs: [second()] }));`);
   const replaced = await graph();
   assert.ok(replaced.definitions.find((node) => node.names.includes("job"))?.location?.declaration);
-  assert.equal(refreshedDeclaration(job, replaced, before), undefined);
+  assert.equal(sameNode(job, before, replaced), undefined);
 });
 
 test("requiredBy traverses modules and providePlugs follows a plug factory", async (t) => {
@@ -2463,7 +2466,7 @@ runApplication(defineApplication({ inputs: [dep] }), { overrides: [override(dep,
   );
   const graph = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:app:"))!.graph;
   assert.notEqual(graph.definitions.find((node) => node.names.includes("dep"))?.binding, "override");
-  assert.ok(graph.problems.some((problem) => problem.includes("[key]")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("[key]")));
 });
 
 test("standalone factory calls exclude unrelated properties and policies", async (t) => {
@@ -2587,7 +2590,7 @@ runApplication(defineApplication({ inputs: [endpoint, uncertainEndpoint] }));`,
   );
   assert.ok(uncertain);
   assert.ok(!uncertain.dependencies.some((edge) => edge.name === "unitOfWork" && edge.id !== undefined));
-  assert.ok(containerGraph.problems.some((problem) => problem.includes("runtimeOptions")));
+  assert.ok(containerGraph.problems.some(({ message }) => message.includes("runtimeOptions")));
 });
 
 test("TypeScript declaration maps locate CTS and MTS source declarations", async (t) => {
@@ -2755,7 +2758,7 @@ test("declaration maps resolve re-exported workspace wrapper functions", async (
   );
   const target = (await staticTargets(root)).find((item) => item.application.id.startsWith("static:app:"));
   assert.ok(target);
-  assert.ok(!target.graph.problems.some((problem) => problem.includes("alias()")));
+  assert.ok(!target.graph.problems.some(({ message }) => message.includes("alias()")));
 });
 
 test("the Modular startup App resolves workspace imports to source definitions", async () => {
@@ -2920,7 +2923,7 @@ launch(factoryAlias([exposure], runtimeModules), { ["overrides"]: overrides });
       node.dependencies.some((edge) => edge.name === "maybe" && edge.optional && edge.id),
     ),
   );
-  assert.ok(graph.problems.some((problem) => problem.includes("runtimeModules")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("runtimeModules")));
   const flowResult = (await applicationGraph(root, flow.id)).structuredContent;
   assert.equal("kind" in flowResult && flowResult.kind, "flow");
   const selectedFlowGraph = (flowResult as { descriptionGraph: Graph }).descriptionGraph;
@@ -3009,7 +3012,7 @@ start(defineApplication({ inputs: [], modules: [] }));
   );
   assert.deepEqual(graph.definitions.find((item) => item.kind === "plug")?.references, [first.id]);
   assert.ok(graph.definitions.some((item) => item.kind === "unit" && item.names.includes("service")));
-  assert.ok(graph.problems.some((item) => item.includes("dynamic")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("dynamic")));
   // The override is of a definition that nothing reaches: it is reported, and applied to nothing.
   assert.ok(!graph.definitions.some((item) => item.binding === "override"));
   assertUnconnected(graph, "outside");
@@ -3427,7 +3430,7 @@ for (const [scenario, launches] of [
     for (const [index, { application }] of apps.entries()) {
       const after = await handlerOf(application.id);
       assert.equal(after.node.instance, before[index]!.node.instance);
-      assert.ok(refreshedDeclaration(before[index]!.node, after.graph, before[index]!.graph), application.id);
+      assert.ok(sameNode(before[index]!.node, before[index]!.graph, after.graph), application.id);
     }
   });
 }
@@ -3871,8 +3874,10 @@ export declare function gateway<const R extends Record<string, never>>(options: 
       stable,
     );
     assert.equal(
-      app.graph.problems.some((problem) =>
-        /^Runtime binding cannot be resolved statically: main\.c?ts:\d+ /.test(problem),
+      app.graph.problems.some(
+        ({ message, source }) =>
+          /^main\.c?ts$/.test(basename(source!.file)) &&
+          /^(Runtime binding cannot be resolved statically |providePlugs does not accept other: router$)/.test(message),
       ),
       !stable,
     );
@@ -4168,7 +4173,12 @@ runApplication(defineApplication({ modules: [mainFlow.exclude([otherFlow])] }));
   // The nodes of the excluded Flow ("dyn", "oep"), the default Unit of Work that only "dyn" uses, and "tep", which the package
   // declares and no module of the launch lists. "ep" is the selected module's own, and wired.
   assert.deepEqual(unusedNames(graph), ["oep", "dyn", "defaultUnitOfWork", "tep"]);
-  assert.deepEqual(graph.problems, [texts.analysis.runtimeBinding("b/flow.ts:3", 'JSON.parse("{}")')]);
+  assert.deepEqual(graph.problems, [
+    {
+      message: texts.analysis.runtimeBinding('JSON.parse("{}")'),
+      source: { file: join(root, "b/flow.ts"), line: 3, column: 52 },
+    },
+  ]);
 });
 
 test("a selection nested in an exclude list leaves the outer one decided, and a node that takes a freed id is not unresolved", async (t) => {
@@ -4476,7 +4486,9 @@ async function describedStarts(t: TestContext, source: string) {
     .filter(({ application }) => application.id.startsWith("static:app:"))
     .map((target) => ({
       first: target.graph.definitions[0]?.names[0],
-      problems: target.graph.problems.filter((problem) => problem.includes("Runtime binding")),
+      problems: target.graph.problems
+        .filter(({ message }) => message.includes("Runtime binding"))
+        .map(({ message, source }) => `${relative(root, source!.file)}:${source!.line} ${message}`),
     }));
 }
 
@@ -4505,7 +4517,7 @@ boot(config);
 `,
   );
   assert.deepEqual(starts, [
-    { first: "one", problems: ["Runtime binding cannot be resolved statically: main.ts:10 (app)"] },
+    { first: "one", problems: ["main.ts:10 Runtime binding cannot be resolved statically (app)"] },
   ]);
 });
 
@@ -4656,7 +4668,7 @@ runApplication(defineApplication({ inputs: [endpoint] }));`,
       assert.equal(ids[0], ids[1]);
     } else {
       // Which file runs first is not known, so what one of the calls gets is not either.
-      assert.ok(graph.problems.some((problem) => problem.includes('policy("read"')));
+      assert.ok(graph.problems.some(({ message }) => message.includes('policy("read"')));
       assert.equal(ids.filter((id) => id === undefined).length, 1);
     }
   });
@@ -4684,7 +4696,7 @@ runApplication(defineApplication({ inputs: [endpoint] }));
   assert.ok("descriptionGraph" in result);
   const graph = result.descriptionGraph as Graph;
   assert.equal(graph.definitions.filter((d) => d.kind === "guard").length, 0);
-  assert.ok(graph.problems.some((p) => p.includes("requires(dynamicPerm)")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("requires(dynamicPerm)")));
 });
 
 test("destructured and property-accessed .members on compose() factories resolve their member ports", async (t) => {
@@ -4765,7 +4777,7 @@ const endpoint = expose({ guards: { access: requires("read") }, handler });
 runApplication(defineApplication({ inputs: [endpoint] }));`,
   });
   const graph = await applicationOf(root, "main.ts");
-  assert.ok(graph.problems.some((problem) => problem.includes('requires("read")')));
+  assert.ok(graph.problems.some(({ message }) => message.includes('requires("read")')));
   assert.ok(!graph.definitions.some(({ kind }) => kind === "guard"));
 });
 
@@ -4846,7 +4858,7 @@ const endpoint = expose({handler, guards: {access: policy("read","latest")}});
 runApplication(defineApplication({inputs:[endpoint]}));`,
     });
     const graph = await applicationOf(root, "main.ts");
-    assert.ok(graph.problems.some((problem) => problem.includes('policy("read","latest")')));
+    assert.ok(graph.problems.some(({ message }) => message.includes('policy("read","latest")')));
     assert.ok(!graph.definitions.some((n) => n.kind === "guard"));
   });
 }

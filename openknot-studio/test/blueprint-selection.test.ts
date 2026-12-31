@@ -1,6 +1,7 @@
 import { flow } from "./fixtures/blueprint-frames.ts";
 import { definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
 import { pickerValue } from "./fixtures/blueprint-picker.ts";
+import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
 import { chooseKnot } from "./fixtures/blueprint-search.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
@@ -64,7 +65,7 @@ describe("What is open stays open when the view is built again", { skip }, () =>
       await studio.locator("#plus").click();
     }
     const settled = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await sceneAtRest(studio);
       // A frame is the same size on each of its pages, so it is where it was when the camera is.
       return {
         zoom: await studio.locator("#zoom").innerText(),
@@ -80,8 +81,6 @@ describe("What is open stays open when the view is built again", { skip }, () =>
       .waitFor();
     const after = await settled();
     assert.equal(after.zoom, "147%");
-    // The pan that the code leaves of the stage is chased until it is 0.05px from where it goes (`scene.js`), and a turn of the page
-    // ends it where it goes, so that the frame is where it was but for what is less than a tenth of a pixel.
     for (const side of ["x", "y", "width", "height"] as const) {
       assert.ok(
         Math.abs(after.frame![side] - before.frame![side]) < 0.1,

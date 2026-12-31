@@ -1,7 +1,7 @@
 import { compositionGroups, nodeRelations } from "../../graph.ts";
 import type { CompositionBranch, Graph, GraphNode, GraphRelation } from "../../graph.ts";
 import { texts } from "../../texts/index.ts";
-import { categories, categoryKinds, categoryOf, hasPicker, modeOf } from "../categories.ts";
+import { categories, categoryKinds, categoryOfNode, hasPicker, modeOf } from "../categories.ts";
 import type { Category } from "../categories.ts";
 import type { Behavior } from "./behavior.ts";
 import type { Compositions } from "./compositions.ts";
@@ -28,9 +28,9 @@ export function layersOf(
   const incomingRelations = new Map<number, GraphRelation[]>(
     [...incoming].map(([id, edges]) => [
       id,
-      edges.map(({ id: from, relation, implementation }) => ({
+      edges.map(({ id: from, implementation }) => ({
         id: from,
-        relation: implementation ? texts.graph.implementedBy : texts.graph.usedBy(relation),
+        relation: implementation ? "implementedBy" : "usedBy",
         ...(implementation ? { implementation: true as const } : { usedBy: true as const }),
       })),
     ]),
@@ -116,7 +116,7 @@ export function layersOf(
     if (kind && aroundLayer(kind)) {
       return [...nodes.map(nodeKnot), ...apart(kinds, nodeKnot)];
     }
-    const own = (id: number) => categoryOf(definitions.get(id)?.kind ?? "") === "infrastructure";
+    const own = (id: number) => categoryOfNode(definitions.get(id)!) === "infrastructure";
     const edges = (node: GraphNode) => [
       ...nodeRelations(node),
       ...(incomingRelations.get(node.id) ?? []).filter(({ id, implementation }) => implementation || own(id)),
@@ -132,10 +132,6 @@ export function layersOf(
   const behaviorRoots = (kind?: string): LensRef[] => {
     const nodes = (k: string) => graph.definitions.filter((node) => node.kind === k && wired(node));
     const ids = (k: string) => nodes(k).map(({ id }) => identify(id));
-    const operation = (node: GraphNode): LensRef => ({
-      ...nodeKnot(node),
-      relation: texts.blueprint.relations.operation,
-    });
     const models = [...nodes("model").map(nodeKnot), ...extraModels.map((id) => ({ id, children: [] }))];
     const grouped = () => {
       const byModel = new Map<string, LensRef[]>();
@@ -146,7 +142,7 @@ export function layersOf(
         }
         for (const id of ids) {
           const children = byModel.get(id) ?? [];
-          children.push(id === noModelId ? operation(node) : { ...operation(node), section: "usages" });
+          children.push(id === noModelId ? nodeKnot(node) : { ...nodeKnot(node), section: "usages" });
           byModel.set(id, children);
         }
       }
@@ -156,8 +152,7 @@ export function layersOf(
     };
     // An error that no operation raises is not loose among the models: it is under the group of those that have none.
     const noOperation = unraisedErrors.length ? [{ id: noOperationId, children: unraisedErrors.map(errorKnot) }] : [];
-    const composed = (refs: LensRef[], kinds: readonly string[]) =>
-      withCompositions(refs, new Set(kinds), (node) => (node.kind === "operation" ? operation(node) : nodeKnot(node)));
+    const composed = (refs: LensRef[], kinds: readonly string[]) => withCompositions(refs, new Set(kinds), nodeKnot);
     /** Unwired knots stay accessible in both operation layouts. */
     const loose = (kinds: readonly string[]) =>
       apart(new Set(kinds), (node) => (node.kind === "error" ? errorKnot(identify(node.id)) : nodeKnot(node)));
@@ -167,7 +162,7 @@ export function layersOf(
           ...composed(
             [
               ...models,
-              ...nodes("operation").map(operation),
+              ...nodes("operation").map(nodeKnot),
               ...nodes("reader").map(nodeKnot),
               ...nodes("capability").map(nodeKnot),
               ...noOperation,
@@ -179,7 +174,7 @@ export function layersOf(
       case "model":
         return [...models, ...loose([kind])];
       case "operation":
-        return [...composed(nodes(kind).map(operation), [kind]), ...loose([kind])];
+        return [...composed(nodes(kind).map(nodeKnot), [kind]), ...loose([kind])];
       case "operation:grouped":
         return [...grouped(), ...loose(["operation"])];
       case "event":

@@ -1,5 +1,5 @@
-import type { ArchitectureKnot, KnotInput } from "../src/architecture.ts";
-import { knotInputs, conformance, resolveKnots } from "../src/architecture.ts";
+import type { ArchitectureKnot } from "../src/architecture.ts";
+import { conformance, resolveKnots } from "../src/architecture.ts";
 import type { ObservedNode } from "../src/blueprint-diff.ts";
 import { indexReferences } from "../src/code-coverage.ts";
 import type { Graph, GraphNode } from "../src/graph.ts";
@@ -9,6 +9,8 @@ import { texts } from "../src/texts/index.ts";
 import { sides, strays } from "./fixtures/conformance.ts";
 import { unconnectedModel } from "./fixtures/declared.ts";
 import { judge, seen } from "./fixtures/observed.ts";
+import { resolveIn } from "./fixtures/plan.ts";
+import type { AskedKnot } from "./fixtures/plan.ts";
 import { staticTargets } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -35,37 +37,31 @@ const model = (id: number, file: string, declaration: string): GraphNode => ({
   },
 });
 const graphOf = (definitions: GraphNode[]): Graph => ({ root: "/work", definitions, problems: [] });
-const modify = (target: KnotInput["target"]): KnotInput => ({
+const modify = (identity: string): AskedKnot => ({
   action: "modify",
   kind: "model",
   name: "Role",
   description: "d",
-  target,
+  target: { identity },
 });
 
-test("a declaration that the graph has as two nodes is one subject: a knot of it resolves once, by identity or by name", () => {
+test("a declaration that the graph has as two nodes is one subject: a knot of it resolves once", () => {
   const graph = graphOf([model(1, "role.ts", "Role"), model(2, "role.ts", "Role")]);
   const identity = nodeIdentity(graph.definitions[0]!, graph.root)!;
   assert.equal(nodeIdentity(graph.definitions[1]!, graph.root), identity);
 
-  for (const target of [{ identity }, { kind: "model", name: "Role" }]) {
-    const result = resolveKnots(graph, [modify(target)]);
-    assert.ok("knots" in result, JSON.stringify(result));
-    assert.equal(result.knots.length, 1);
-    assert.deepEqual(result.knots[0]?.target, { kind: "model", name: "Role", identity });
-  }
+  const result = resolveIn(graph, [modify(identity)]);
+  assert.ok("knots" in result, JSON.stringify(result));
+  assert.equal(result.knots.length, 1);
+  assert.deepEqual(result.knots[0]?.target, { kind: "model", name: "Role", identity });
 });
 
-test("a name that two different declarations match is still ambiguous", () => {
+test("the identity of one of two declarations of a name means that one alone", () => {
   const graph = graphOf([model(1, "role.ts", "Role"), model(2, "other.ts", "Role")]);
-  const result = resolveKnots(graph, [modify({ kind: "model", name: "Role" })]);
-  assert.ok("errors" in result);
-  assert.deepEqual(result.errors, [
-    { field: "knots[0].target", message: "2 nodes in the graph of the target match: name it by its identity." },
-  ]);
-  // The identity of one of them names that declaration alone.
-  const one = resolveKnots(graph, [modify({ identity: nodeIdentity(graph.definitions[0]!, graph.root)! })]);
-  assert.ok("knots" in one, JSON.stringify(one));
+  const identity = nodeIdentity(graph.definitions[1]!, graph.root)!;
+  const result = resolveIn(graph, [modify(identity)]);
+  assert.ok("knots" in result, JSON.stringify(result));
+  assert.equal(result.knots[0]?.target?.identity, identity);
 });
 
 test("two knots named check can be linked by identity, while a link by knot name is ambiguous", () => {
@@ -80,28 +76,31 @@ test("two knots named check can be linked by identity, while a link by knot name
   };
   const graph = graphOf([user, admin, exposure]);
   const targets = [user, admin].map((node) => ({ identity: nodeIdentity(node, graph.root)! }));
-  const guards: KnotInput[] = targets.map((target) => ({
+  const guards: AskedKnot[] = targets.map((target) => ({
     action: "modify",
     kind: "guard",
     name: "check",
     description: "d",
     target,
   }));
-  const add: KnotInput = { action: "add", kind: "expose", name: "newExposure", description: "d" };
+  const add: AskedKnot = { action: "add", kind: "expose", name: "newExposure", description: "d" };
   const links = targets.map((to) => ({ relation: "guards", to }));
-  const result = resolveKnots(graph, [guards[0]!, { ...add, links }, guards[1]!]);
+  const result = resolveIn(graph, [guards[0]!, { ...add, links }, guards[1]!]);
   assert.ok("knots" in result, JSON.stringify(result));
-  assert.deepEqual(knotInputs(result.knots)[1]?.links, links);
+  assert.deepEqual(
+    result.knots[1]?.links.map(({ to }) => "identity" in to && to.identity),
+    targets.map(({ identity }) => identity),
+  );
 
-  const byName = resolveKnots(graph, [...guards, { ...add, links: [{ relation: "guards", to: "check" }] }]);
+  const byName = resolveIn(graph, [...guards, { ...add, links: [{ relation: "guards", to: "check" }] }]);
   assert.ok("errors" in byName);
   assert.deepEqual(
-    byName.errors.map(({ field }) => field),
-    ["knots[2].links[0].to"],
+    byName.errors.map(({ knot }) => knot),
+    [2],
   );
   const [error] = byName.errors;
   assert.ok(error && "message" in error);
-  assert.match(error.message, /ambiguous.*identity/i);
+  assert.equal(error.message, texts.architecture.ambiguousKnot("check"));
 });
 
 test("in the Behavior of the Modular example a knot that names Role or Log by identity is accepted once", async () => {
@@ -116,7 +115,7 @@ test("in the Behavior of the Modular example a knot that names Role or Log by id
     // The roots of a package share what they declare: a model that two operations use is one node.
     assert.equal(nodes.length, 1, `${name} has one node`);
     const identity = nodeIdentity(nodes[0]!, graph.root)!;
-    const result = resolveKnots(graph, [
+    const result = resolveIn(graph, [
       { action: "modify", kind: "model", name, description: "d", target: { identity } },
     ]);
     assert.ok("knots" in result, JSON.stringify(result));
@@ -321,13 +320,19 @@ test("a preserved link from createRole cannot excuse a new use of Role from upda
       { from: "update:0", relation: "models", to: added },
     ];
     const result = judge(knots, nodes, links, before);
-    assert.deepEqual(result.missing, []);
+    const notPlanned = texts.architecture.missing(
+      "modify",
+      "operation",
+      "updateRole",
+      texts.architecture.unplannedLink("models", "Role"),
+    );
+    assert.deepEqual(result.missing, [notPlanned]);
     assert.deepEqual(strays(result), ["added model Role (src/role.ts)"]);
 
     const extraUse = seen("role:2", "model", "Role", "added", "role");
     const extraLink = { from: "create:0", relation: "models", to: extraUse.key };
     const withExtra = judge(knots, [...nodes, extraUse], [extraLink, ...links], before);
-    assert.deepEqual(withExtra.missing, []);
+    assert.deepEqual(withExtra.missing, [notPlanned]);
     assert.deepEqual(strays(withExtra), ["added model Role (src/role.ts)"]);
   }
 });
@@ -440,7 +445,10 @@ test("a link that names Role by the knot of it ends at the use of Role that the 
   );
   assert.deepEqual(missing.knots[1]?.missing, ["a change of the node"]);
   assert.equal(missing.knots[0]?.status, "missing");
-  assert.equal(missing.knots[0]?.missing.length, 1);
+  assert.deepEqual(missing.knots[0]?.missing, [
+    texts.architecture.missingLink("models", "Role"),
+    texts.architecture.unplannedLink("models", "Role"),
+  ]);
 });
 
 test("a changed line of a declaration that a modify knot covers is covered, though the patch adds a use of it that has its span", async (t) => {
@@ -566,16 +574,17 @@ test("knots name the nodes by the identity that the caller gives, which a graph 
   const { location: _location, ...declared } = model(1, "role.ts", "Role");
   const event: GraphNode = { ...declared, kind: "event", names: ["RoleEvent"] };
   const graph = graphOf([event]);
-  const knot: KnotInput = {
-    action: "modify",
+  const knot = {
+    action: "modify" as const,
     kind: "event",
     name: "RoleEvent",
     description: "d",
     target: { identity: "event:RoleEvent" },
+    links: [],
   };
   assert.equal(nodeIdentity(event, graph.root), undefined);
 
-  const unnamed = resolveKnots(graph, [knot]);
+  const unnamed = resolveIn(graph, [knot]);
   assert.ok("errors" in unnamed);
   const named = resolveKnots(graph, [knot], noReferences, () => "event:RoleEvent");
   assert.ok("knots" in named, JSON.stringify(named));
@@ -586,17 +595,20 @@ test("a model that nothing connects is a node: a knot that adds it exists, a kno
   const { graph, references, model } = await unconnectedModel(t);
   const identity = nodeIdentity(model, graph.root)!;
   const indexed = indexReferences(references);
-  const add = (kind: string): KnotInput => ({ action: "add", kind, name: "Organization", description: "d", links: [] });
-  const messages = (result: ReturnType<typeof resolveKnots>) =>
+  const add = (kind: string): AskedKnot => ({ action: "add", kind, name: "Organization", description: "d", links: [] });
+  const messages = (result: ReturnType<typeof resolveIn>) =>
     "errors" in result ? result.errors.flatMap((error) => ("message" in error ? [error.message] : [])) : [];
 
-  assert.deepEqual(messages(resolveKnots(graph, [add("model")], indexed)), [
+  assert.deepEqual(messages(resolveIn(graph, [add("model")], indexed)), [
     texts.architecture.exists("model", "Organization"),
   ]);
-  const modified = resolveKnots(graph, [{ ...add("model"), action: "modify", target: { identity } }], indexed);
+  const modified = resolveIn(graph, [{ ...add("model"), action: "modify", target: { identity } }], indexed);
   assert.ok("knots" in modified);
   assert.equal(modified.knots[0]?.target?.identity, identity);
-  assert.deepEqual(messages(resolveKnots(graph, [add("unit")], indexed)), [
-    texts.architecture.referenced("Organization"),
-  ]);
+  assert.deepEqual(messages(resolveIn(graph, [add("unit")], indexed)), [texts.architecture.referenced("Organization")]);
+  // The name is free once the plan takes it from the model.
+  for (const leaving of [{ action: "remove" }, { action: "modify", renamed: "Company" }] as const) {
+    const left = resolveIn(graph, [{ ...add("model"), ...leaving, target: { identity } }, add("unit")], indexed);
+    assert.deepEqual(messages(left), []);
+  }
 });

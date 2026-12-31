@@ -1,6 +1,6 @@
 import { valueKinds } from "../../graph.ts";
 import { texts } from "../../texts/index.ts";
-import type { Unwired, Vector } from "./types.ts";
+import type { Unwired } from "./types.ts";
 
 /** The icon of a knot, by the kind of its node. */
 export const icons: Record<string, string> = {
@@ -41,4 +41,3 @@ export const noOperationId = "group:no-operation";
 
 export const kindName = (kind: string) => texts.blueprint.kinds[kind] ?? kind.replace(/^./, (c) => c.toUpperCase());
 export const identify = (id: number) => `n${id}`;
-export const vector = (x: number, y: number, z: number): Vector => ({ x, y, z });

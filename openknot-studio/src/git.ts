@@ -60,6 +60,8 @@ export function git(
         }
       },
     );
+    // Git may end before it has read its input, and the pipe says so. What Git ended with says the rest.
+    child.stdin?.on("error", () => {});
     child.stdin?.end(options.input);
   });
 }
@@ -68,7 +70,7 @@ export function git(
  * What a checkout's effective settings say of a key (its own, the user's and the system's), or nothing where none does.
  * Git exits with 1 for a key that is not set, and for nothing else.
  */
-export async function configured(root: string, key: string, type?: "path" | "bool"): Promise<string | undefined> {
+export async function configured(root: string, key: string, type?: "path"): Promise<string | undefined> {
   try {
     return await gitText(root, ["config", ...(type ? ["--type", type] : []), "--get", key]);
   } catch (error) {
@@ -77,11 +79,6 @@ export async function configured(root: string, key: string, type?: "path" | "boo
     }
     throw error;
   }
-}
-
-/** What a checkout's settings say of a boolean, as Git reads it (`yes`, `on`, `1` and `True` are true), or its default. */
-export async function configuredBoolean(root: string, key: string, byDefault: boolean): Promise<boolean> {
-  return ((await configured(root, key, "bool")) ?? String(byDefault)) === "true";
 }
 
 /** What Git wrote, as one line of text. */

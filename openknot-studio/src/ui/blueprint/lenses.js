@@ -1,5 +1,5 @@
 import { bindingKeys } from "./edges.js";
-import { knotType, graphKey, hierarchy, isHandler, isReference, join, outsideView } from "./model.js";
+import { graphKey, hierarchy, isReference, join, outsideView } from "./model.js";
 import { architectureKey, select } from "./navigation.js";
 import { S } from "./state.js";
 
@@ -88,8 +88,9 @@ export function registerSaid(mode, known) {
 
 export function behaviorView(focus) {
   for (let o = focus; o; o = o.parent ? hierarchy.get(o.parent) : null) {
-    const d = S.N[o.id];
-    if (d.type === knotType.operation || (isHandler(d) && d.children.some((c) => S.N[c].type === knotType.operation))) {
+    const { kind, children } = S.N[o.id];
+    const runs = kind === "command" || kind === "query";
+    if (kind === "operation" || (runs && children.some((id) => S.N[id].kind === "operation"))) {
       return true;
     }
   }
@@ -128,7 +129,7 @@ export function pairedExposure(focus) {
     return null;
   }
   const port = hierarchy.get(bindings[0].portKey);
-  return port && S.N[port.id].type === knotType.expose ? port : null;
+  return port && S.N[port.id].kind === "expose" ? port : null;
 }
 
 export function openImplementation(key) {

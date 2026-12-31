@@ -6,6 +6,7 @@ import {
   commonJsExportTypes,
   declarationOf,
   moduleManifest,
+  packageManifest,
   staticTargets,
 } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
@@ -14,6 +15,38 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+test("a CommonJS file of JavaScript is read as one whatever its name and the module detection of the compiler are", async (t) => {
+  for (const [module, moduleResolution] of [
+    ["nodenext", "nodenext"],
+    ["esnext", "bundler"],
+  ]) {
+    for (const moduleDetection of ["auto", "force"]) {
+      for (const [manifest, lib] of [
+        [packageManifest({ type: "commonjs" }), "lib.js"],
+        [packageManifest(), "lib.js"],
+        [packageManifest({ type: "commonjs" }), "lib.cjs"],
+      ] as const) {
+        const root = await workspace(t, "studio-commonjs-detection-");
+        await files(root, {
+          "package.json": manifest,
+          "tsconfig.json": JSON.stringify({
+            compilerOptions: { module, moduleResolution, moduleDetection, allowJs: true, types: [] },
+            include: ["*"],
+          }),
+          [lib]: `const flow = ${commonJsApi("flow")};\nexports.cmd = flow.command;\n`,
+          "main.ts": `import { cmd } from "./${lib}";\nexport const c = cmd({ run() {} });\n`,
+        });
+        const [target] = await staticTargets(root);
+        assert.deepEqual(
+          target?.graph.definitions.filter(({ kind }) => kind === "command").map(({ names }) => names[0]),
+          ["c"],
+          `${lib}, ${manifest}, ${module}, ${moduleDetection}`,
+        );
+      }
+    }
+  }
+});
 
 test("composeModule provider namespaces select the active input", async (t) => {
   const root = await workspace(t, "studio-provider-namespaces-");
@@ -58,7 +91,7 @@ export const app = defineApplication({ modules: [composeModule(${options})] });`
       );
       assertUnconnected(graph, "inactive");
       if (unresolved) {
-        assert.ok(graph.problems.some((problem) => problem.includes("get providers")));
+        assert.ok(graph.problems.some(({ message }) => message.includes("get providers")));
       }
     });
   }
@@ -90,7 +123,7 @@ export const app = defineApplication({ modules: [provideFlow([source])] });`,
       await assert.rejects(run(process.execPath, ["run.mts"], { cwd: root }), /invalid export 'default'/);
       const { graph } = await pick(root, "static:app:", "main.mts");
       assert.deepEqual(graph.inputs, []);
-      assert.ok(graph.problems.some((problem) => problem.includes("invalid export 'default'")));
+      assert.ok(graph.problems.some(({ message }) => message.includes("invalid export 'default'")));
     });
   }
 });
@@ -617,7 +650,7 @@ runApplication(defineApplication({ modules: [provideFlow([ports])] }));`,
         form === "object" ? [] : ["kept"],
       );
       if (form === "object") {
-        assert.ok(graph.problems.some((problem) => problem.includes("invalid export 'endpoint'")));
+        assert.ok(graph.problems.some(({ message }) => message.includes("invalid export 'endpoint'")));
       }
     });
   }
@@ -669,7 +702,7 @@ import { default as shared } from "./dist/ports.cjs"; const [alias] = [shared]; 
         JSON.stringify(graph),
       );
       assert.equal(
-        graph.problems.some((problem) => problem.includes("cannot be resolved")),
+        graph.problems.some(({ message }) => message.includes("cannot be resolved")),
         uncertain,
       );
       if (description === "replacement") {
@@ -814,7 +847,7 @@ runApplication(defineApplication({ modules: [provideFlow([ports])] }));`,
       assert.deepEqual(JSON.parse(stdout), ["kept"]);
       const { graph } = await pick(root, "static:app:", "main.mts");
       assert.equal(
-        graph.problems.some((problem) => problem.includes("cannot be resolved")),
+        graph.problems.some(({ message }) => message.includes("cannot be resolved")),
         uncertain,
       );
       assert.deepEqual(
@@ -881,7 +914,7 @@ console.log(graph.definitions.filter(node => node.roles.includes("root")).length
       }
       const { graph } = await pick(root, "static:app:", "main.mts");
       assert.equal(
-        graph.problems.some((problem) => problem.includes("alias.endpoint")),
+        graph.problems.some(({ message }) => message.includes("alias.endpoint")),
         uncertain,
       );
     });
@@ -1024,4 +1057,27 @@ console.log(JSON.stringify(Object.keys(ports)));`,
     graph.definitions.filter(({ id }) => graph.inputs?.includes(id)).flatMap(({ names }) => names),
     JSON.parse(stdout),
   );
+});
+
+test("a constant is what it is for the runtime, also as a minifier writes it", async (t) => {
+  const flow = commonJsApi("flow");
+  for (const barrel of [
+    `Object.defineProperty(exports,"__esModule",{value:!0});var f=${flow};Object.defineProperty(exports,"expose",{enumerable:!0,get:function(){return f.expose}});`,
+    `exports.expose=${flow}.expose;if(!1)exports.expose=null;`,
+    `if(!0)exports.expose=${flow}.expose;`,
+  ]) {
+    const root = await workspace(t, "studio-minified-");
+    await files(root, {
+      "node_modules/barrel/package.json": '{ "name": "barrel", "main": "index.js" }',
+      "node_modules/barrel/index.js": barrel,
+      "app.cts": 'const { expose } = require("barrel"); exports.endpoint = expose({ run() {} });',
+    });
+    assert.equal(commonJsExportTypes(join(root, "app.cts")).endpoint, "object");
+    const targets = await staticTargets(root);
+    assert.deepEqual(
+      targets.flatMap(({ graph }) => graph.definitions.map(({ kind, names }) => `${kind} ${names}`)),
+      ["expose endpoint"],
+      barrel,
+    );
+  }
 });

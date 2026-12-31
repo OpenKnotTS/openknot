@@ -128,7 +128,7 @@ export function projectLinks(records, knots, frames) {
       continue;
     }
     const active = Math.min(a.now.form, b.now.form);
-    const label = edge.kind === "implementation" ? texts.engine.implements : texts.graph.relation(edge.label);
+    const label = edge.kind === "implementation" ? texts.engine.implements : texts.graph.relation(edge.relation);
     const link = {
       edge,
       points,

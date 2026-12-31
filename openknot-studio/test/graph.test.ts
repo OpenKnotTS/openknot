@@ -1,11 +1,4 @@
-import {
-  compositionGroups,
-  declaredRelations,
-  refreshedDeclaration,
-  selectionArguments,
-  selectionKey,
-  targetKinds,
-} from "../src/graph.ts";
+import { compositionGroups, declaredRelations, selectionKey, targetKinds } from "../src/graph.ts";
 import type { Graph, GraphNode } from "../src/graph.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -56,21 +49,6 @@ test("deep composition is bounded", () => {
     branch = branch.children[0]!;
   }
   assert.equal(branch.truncated, true);
-});
-
-test("refresh tracks declarations through line moves and rejects missing or ambiguous identities", () => {
-  const first = {
-    ...node(1, "command"),
-    names: ["same"],
-    location: { file: "/a.ts", line: 1, uri: "file:///a.ts#L1", declaration: "first", body: "command(one)" },
-  };
-  const other = { ...first, id: 2, location: { ...first.location, line: 2, declaration: "second" } };
-  const moved = { ...first, id: 3, location: { ...first.location, line: 9 } };
-  const graph = (definitions: GraphNode[]): Graph => ({ definitions, problems: [] });
-  assert.equal(refreshedDeclaration(first, graph([other, moved])), moved);
-  assert.equal(refreshedDeclaration(first, graph([other])), undefined);
-  assert.equal(refreshedDeclaration(first, graph([moved]), graph([first, { ...first, id: 7 }])), undefined);
-  assert.equal(refreshedDeclaration(first, graph([moved, { ...moved, id: 4 }])), undefined);
 });
 
 test("composition uses only declared edges, keeps shared nodes and terminates cycles", () => {
@@ -148,9 +126,4 @@ test("a selection is the target, and the container of a Flow when it has one", (
     selectionKey({ applicationId: flow, container }),
     selectionKey({ applicationId: flow, container: `${container}2` }),
   );
-  assert.deepEqual(selectionArguments({ applicationId: flow }), { applicationId: flow });
-  assert.deepEqual(selectionArguments({ applicationId: flow, container }), { applicationId: flow, container });
-  // What the page selects carries a label, which the tools do not take.
-  const labelled = { applicationId: flow, container, label: "flow" };
-  assert.deepEqual(selectionArguments(labelled), { applicationId: flow, container });
 });

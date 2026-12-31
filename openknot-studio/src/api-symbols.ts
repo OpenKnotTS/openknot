@@ -1,25 +1,33 @@
 import {
   commonjsModule,
+  declarationOf,
+  importedPath,
+  isPath,
   moduleSource,
-  relativeRuntime,
-  resolveRequire,
-  resolveRuntime,
   runtimeProject,
-  runtimeRequire,
-  staticImportMode,
+  requiredFile,
+  runtimeOf,
 } from "./commonjs-snapshot.ts";
-import { readManifest } from "./manifest.ts";
-import { forEachWriteTarget, isPrototypeSetter, singleReturn, staticString, writeTarget } from "./syntax.ts";
-import { findPackageJSON } from "node:module";
-import { dirname, join, parse, resolve as resolvePath } from "node:path";
-import { pathToFileURL } from "node:url";
+import { keepsImports } from "./project-config.ts";
 import {
-  isAsExpression,
+  constant,
+  forEachWriteTarget,
+  hasModuleSyntax,
+  isConst,
+  isPrototypeSetter,
+  literalKey,
+  memberKey,
+  nameKey,
+  requireCall,
+  singleReturn,
+  staticString,
+  unwrapExpression,
+  writeTarget,
+} from "./syntax.ts";
+import { dirname, resolve as resolvePath } from "node:path";
+import {
   isArrayBindingPattern,
   isArrayLiteralExpression,
-  isBigIntLiteral,
-  isPrefixUnaryExpression,
-  isVoidExpression,
   isBindingElement,
   isCallExpression,
   isClassLikeDeclaration,
@@ -29,6 +37,7 @@ import {
   isElementAccessExpression,
   isIdentifier,
   isIfStatement,
+  isInterfaceDeclaration,
   isJsxElement,
   isJsxFragment,
   isJsxSelfClosingElement,
@@ -47,10 +56,8 @@ import {
   isExportDeclaration,
   isExportSpecifier,
   isFunctionLikeDeclaration,
-  isNonNullExpression,
   isObjectBindingPattern,
   isObjectLiteralExpression,
-  isParenthesizedExpression,
   isParameterDeclaration,
   isPropertyAccessExpression,
   isPropertyAssignment,
@@ -59,8 +66,6 @@ import {
   isShorthandPropertyAssignment,
   isStringLiteral,
   isSpreadAssignment,
-  isSatisfiesExpression,
-  isTypeAssertion,
   isTypeLiteralNode,
   isTypeNode,
   isTypeReferenceNode,
@@ -77,7 +82,6 @@ import {
   isGetAccessorDeclaration,
   isSetAccessorDeclaration,
   isMethodDeclaration,
-  isNumericLiteral,
   isReturnStatement,
   isSpreadElement,
   isThrowStatement,
@@ -236,6 +240,13 @@ export function aliasTarget(project: Project, symbol: TypeScriptSymbol): TypeScr
   return target;
 }
 
+/** The symbol that a name is in the end: what an import or an export names, or the symbol itself. */
+export function finalSymbol(project: Project, symbol: TypeScriptSymbol): TypeScriptSymbol;
+export function finalSymbol(project: Project, symbol: TypeScriptSymbol | undefined): TypeScriptSymbol | undefined;
+export function finalSymbol(project: Project, symbol: TypeScriptSymbol | undefined) {
+  return symbol && symbol.flags & SymbolFlags.Alias ? aliasTarget(project, symbol) : symbol;
+}
+
 export function moduleExports(project: Project, symbol: TypeScriptSymbol): readonly TypeScriptSymbol[] {
   let cache = exportCache.get(project);
   if (!cache) {
@@ -260,17 +271,11 @@ export function isCommonJs(project: Project, file: SourceFile): boolean {
   }
   let commonJs = project.program.getSourceFileMetadata(file.fileName)?.impliedNodeFormat === ModuleKind.CommonJS;
   if (!/\.[cm][jt]s$/.test(file.fileName)) {
-    // Without a package scope, the compiler's module format stands.
-    const manifest = findPackageJSON(pathToFileURL(file.fileName));
-    if (manifest && readManifest(manifest)?.type === "module") {
+    // Where the package says no type, the compiler's module format stands.
+    if (runtimeOf(project).packageType(file.fileName) === "module") {
       commonJs = false;
     }
-    const module = project.compilerOptions.module;
-    if (
-      file.externalModuleIndicator &&
-      module !== undefined &&
-      ((module >= ModuleKind.ES2015 && module <= ModuleKind.ESNext) || module === ModuleKind.Preserve)
-    ) {
+    if (hasModuleSyntax(file) && keepsImports(project.compilerOptions)) {
       commonJs = false;
     }
   }
@@ -396,18 +401,14 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
       isIdentifier(node) && isShorthandPropertyAssignment(node.parent) && node.parent.name === node
         ? shorthandValue(project, node.parent)
         : symbolAt(project, node);
-    const declaration = symbol?.valueDeclaration?.resolve() ?? symbol?.declarations[0]?.resolve();
+    const declaration = declarationOf(symbol);
     // TypeScript binds JavaScript's synthetic CommonJS wrappers to the source file itself.
     return declaration !== file && declaration?.getSourceFile() === file ? declaration : undefined;
   };
   const wrapperBinding = (node: Node, name: string): boolean =>
     commonJs && isIdentifier(node) && node.text === name && !binding(node);
-  const propertyKey = (node: Node): string | undefined =>
-    isPropertyAccessExpression(node)
-      ? node.name.text
-      : isElementAccessExpression(node)
-        ? literalKey(node.argumentExpression)
-        : undefined;
+  const capturedKey = (key: Node): string | undefined => literalKey(capturedExpression(key));
+  const propertyKey = (node: Node): string | undefined => memberKey(node, capturedKey);
   const isModuleObject = (node: Node): boolean => {
     if (!isIdentifier(node)) {
       return false;
@@ -446,16 +447,7 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
   };
   const objectMethod = (node: CallExpression, name: string): boolean => {
     const callee = unwrapExpression(node.expression);
-    if (
-      (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) ||
-      !isIdentifier(callee.expression) ||
-      callee.expression.text !== "Object" ||
-      propertyKey(callee) !== name
-    ) {
-      return false;
-    }
-    const declaration = symbolAt(project, callee.expression)?.valueDeclaration?.resolve();
-    return !!declaration && /(?:^|[/\\])lib\.es5\.d\.ts$/.test(declaration.getSourceFile().fileName);
+    return propertyKey(callee) === name && isObjectConstructor(project, callee);
   };
   const forget = (target: ObjectValue): void => {
     state.written ||= published.has(target);
@@ -475,11 +467,12 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
       inspect(node);
     }
     const decl = isIdentifier(node) && binding(node);
+    const known = isIdentifier(node) && node.text === "undefined" ? { value: undefined } : constant(node);
     const undefinedValue = decl
       ? bindingValues.get(decl)
-      : isVoidExpression(node) || (isIdentifier(node) && node.text === "undefined")
-        ? true
-        : object || literalTruthiness(node) !== undefined
+      : known
+        ? known.value === undefined
+        : object || truthiness(node)
           ? false
           : undefined;
     const possible = decl ? possibleAliases.get(decl) : undefined;
@@ -511,10 +504,6 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
     entryObjects.set(entry, captured);
     return entry;
   }
-  function literalKey(name: Node): string | undefined {
-    const node = capturedExpression(name);
-    return isNumericLiteral(node) ? String(Number(node.text.replaceAll("_", ""))) : staticString(node);
-  }
   function readObject(target: ObjectValue, node: ObjectLiteralExpression, uncertain: boolean): void {
     for (const property of node.properties) {
       if (isPrototypeSetter(property) && isPropertyAssignment(property)) {
@@ -539,9 +528,7 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
         }
         continue;
       }
-      const name = "name" in property ? property.name : undefined;
-      const key =
-        name && (isIdentifier(name) ? name.text : literalKey(isComputedPropertyName(name) ? name.expression : name));
+      const key = property.name && nameKey(property.name, capturedKey);
       if (key === undefined) {
         forget(target);
         continue;
@@ -581,7 +568,8 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
       reference && (reference.member === undefined || reference.member === "default")
         ? reference.source.fileName
         : specifier &&
-          (resolveRequire(file.fileName, specifier) ?? commonjsModule(project, file.fileName, specifier)?.runtime);
+          (runtimeOf(project).resolve(file.fileName, specifier, "require") ??
+            commonjsModule(project, file.fileName, specifier)?.runtime);
     if (!resolved) {
       return undefined;
     }
@@ -626,7 +614,7 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
       delete target.unknownPrototype;
     } else if (
       isFunctionLikeDeclaration(node) ||
-      (literalTruthiness(node) === undefined && !(isIdentifier(node) && node.text === "undefined" && !binding(node)))
+      (truthiness(node) === undefined && !(isIdentifier(node) && node.text === "undefined" && !binding(node)))
     ) {
       target.unknownPrototype = true;
     } else {
@@ -905,13 +893,7 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
           : isPropertyAssignment(property) || isShorthandPropertyAssignment(property)
             ? property.name
             : undefined;
-        const key =
-          name &&
-          (isIdentifier(name)
-            ? name.text
-            : isComputedPropertyName(name)
-              ? literalKey(name.expression)
-              : literalKey(name));
+        const key = name && nameKey(name, capturedKey);
         const { entry, missing } =
           key !== undefined && record ? bindingProperty(record, key) : { entry: undefined, missing: false };
         if (isBindingElement(property) && property.name && !property.dotDotDotToken) {
@@ -1234,6 +1216,8 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
     const setter = fields.get("set");
     const data = fields.get("value");
     const accessor = getter !== undefined || setter !== undefined;
+    /** The marker that TypeScript emits is given the value that it has. */
+    const repeated = !!previous?.emittedMarker && !!data && constant(data)?.value === true;
     if (accessor && (data || fields.has("writable"))) {
       failed = true;
       return true;
@@ -1241,14 +1225,11 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
     const attributes: { configurable?: boolean; enumerable?: boolean; writable?: boolean } = {};
     for (const name of ["configurable", "enumerable", "writable"] as const) {
       const attribute = fields.get(name);
-      if (attribute && attribute.kind !== SyntaxKind.TrueKeyword && attribute.kind !== SyntaxKind.FalseKeyword) {
+      const value = attribute ? truthiness(attribute) : previous ? previous[name] !== false : false;
+      if (value === undefined) {
         return false;
       }
-      attributes[name] = attribute
-        ? attribute.kind === SyntaxKind.TrueKeyword
-        : previous
-          ? previous[name] !== false
-          : false;
+      attributes[name] = value;
     }
     if (
       previous?.configurable === false &&
@@ -1256,8 +1237,7 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
         attributes.enumerable !== (previous.enumerable !== false) ||
         (accessor && (!previous.getter || getter || setter)) ||
         (!accessor && previous.getter && (data || fields.has("writable"))) ||
-        (previous.writable === false &&
-          (attributes.writable || (data && !(previous.emittedMarker && data.kind === SyntaxKind.TrueKeyword)))))
+        (previous.writable === false && (attributes.writable || (data && !repeated))))
     ) {
       failed = true;
       return true;
@@ -1275,7 +1255,7 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
         ...(!setter && previous?.getter && previous.setter && { setter: previous.setter }),
         ...(!returned && (!priorGetter || priorGetter.unreadable) && { unreadable: true }),
       };
-    } else if (data && !(previous?.emittedMarker && data.kind === SyntaxKind.TrueKeyword)) {
+    } else if (data && !repeated) {
       entry = dataEntry(call, data);
     }
     state.written ||= published.has(target);
@@ -1298,16 +1278,16 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
     const specifier = moduleRequireSpecifier(project, node);
     if (specifier !== undefined) {
       dependency =
-        resolveRequire(file.fileName, specifier) ?? commonjsModule(project, file.fileName, specifier)?.runtime;
+        runtimeOf(project).resolve(file.fileName, specifier, "require") ??
+        commonjsModule(project, file.fileName, specifier)?.runtime;
     } else if (
       isImportEqualsDeclaration(node) &&
       isExternalModuleReference(node.moduleReference) &&
       runtimeModuleEdge(project, node)
     ) {
       const literal = node.moduleReference.expression;
-      const symbol = literal && symbolAt(project, literal);
       if (literal && isStringLiteral(literal)) {
-        dependency = symbol ? runtimeRequire(literal, symbol) : resolveRequire(file.fileName, literal.text);
+        dependency = requiredFile(project, literal, symbolAt(project, literal));
       }
     } else {
       dependency = staticDependency(project, node);
@@ -1327,11 +1307,11 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
     }
     recordLoad(statement, false);
     if (isIfStatement(statement)) {
-      const condition = unwrapExpression(statement.expression);
-      if (condition.kind === SyntaxKind.TrueKeyword) {
+      const taken = truthiness(statement.expression);
+      if (taken) {
         return execute(statement.thenStatement);
       }
-      if (condition.kind === SyntaxKind.FalseKeyword) {
+      if (taken === false) {
         return !!statement.elseStatement && execute(statement.elseStatement);
       }
     }
@@ -1351,7 +1331,7 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
           if (decl.initializer && isModuleObject(unwrapExpression(decl.initializer))) {
             moduleAliases.add(decl);
           }
-          if (decl.initializer && statement.declarationList.flags & NodeFlags.Const) {
+          if (decl.initializer && isConst(decl)) {
             const member = requiredMember(decl.initializer);
             if (member) {
               capturedMembers.set(decl, member);
@@ -1369,20 +1349,20 @@ export function commonJsState(source: Node, project: Project, before?: Node): Co
             const receiver = unwrapExpression(decl.initializer);
             const target = owner(receiver);
             for (const element of decl.name.elements) {
-              const key = element.propertyName ?? element.name;
+              const name = element.propertyName ?? element.name;
+              const key = name && nameKey(name, capturedKey);
               if (
                 !element.dotDotDotToken &&
                 !element.initializer &&
                 element.name &&
                 isIdentifier(element.name) &&
-                key &&
-                (isIdentifier(key) || isStringLiteral(key))
+                key !== undefined
               ) {
-                if (key.text === "exports" && isModuleObject(receiver)) {
+                if (key === "exports" && isModuleObject(receiver)) {
                   aliases.set(element, moduleValue);
                 }
-                const member = requiredProperty(target, key.text);
-                if (member && statement.declarationList.flags & NodeFlags.Const) {
+                const member = requiredProperty(target, key);
+                if (member && isConst(decl)) {
                   capturedMembers.set(element, member);
                 }
               }
@@ -1572,7 +1552,7 @@ export function commonJsEntryValue(project: Project, entry: CommonJsEntry | unde
 /** The declaration of the binding that a name written to is, which is not what the compiler aims an alias of it at. */
 export function writtenBinding(project: Project, target: Node): Node | undefined {
   const symbol = isShorthandPropertyAssignment(target) ? shorthandValue(project, target) : symbolAt(project, target);
-  return (symbol?.valueDeclaration ?? symbol?.declarations[0])?.resolve();
+  return declarationOf(symbol);
 }
 
 /** Whether a lexical binding retains its initializer. */
@@ -1610,7 +1590,7 @@ function emitsCommonJsMarker(source: SourceFile): boolean {
   );
 }
 
-type CommonJsReference = {
+export type CommonJsReference = {
   source: SourceFile;
   module: TypeScriptSymbol;
   project: Project;
@@ -1622,38 +1602,14 @@ export function commonJsObjectKey(file: string, member?: string): string {
   return member === undefined ? file : `${file}\0${member}`;
 }
 
-function literalTruthiness(input: Node): boolean | undefined {
+/** Whether a condition takes a value for true, where the expression says it by itself. */
+function truthiness(input: Node): boolean | undefined {
   const node = unwrapExpression(input);
-  if (node.kind === SyntaxKind.TrueKeyword) {
-    return true;
-  }
-  if (node.kind === SyntaxKind.FalseKeyword || node.kind === SyntaxKind.NullKeyword || isVoidExpression(node)) {
-    return false;
-  }
-  const string = staticString(node);
-  if (string !== undefined) {
-    return string.length > 0;
-  }
-  if (isNumericLiteral(node) || isBigIntLiteral(node)) {
-    return Number(node.text.replaceAll("_", "").replace(/n$/, "")) !== 0;
-  }
   if (isObjectLiteralExpression(node) || isArrayLiteralExpression(node) || isFunctionLikeDeclaration(node)) {
     return true;
   }
-  if (isPrefixUnaryExpression(node)) {
-    const operand = unwrapExpression(node.operand);
-    if (node.operator === SyntaxKind.ExclamationToken) {
-      const truthy = literalTruthiness(operand);
-      return truthy === undefined ? undefined : !truthy;
-    }
-    if (
-      (node.operator === SyntaxKind.MinusToken || node.operator === SyntaxKind.PlusToken) &&
-      isNumericLiteral(operand)
-    ) {
-      return literalTruthiness(operand);
-    }
-  }
-  return undefined;
+  const known = constant(node);
+  return known && Boolean(known.value);
 }
 
 function staticDependency(project: Project, node: Node): string | undefined {
@@ -1665,7 +1621,7 @@ function staticDependency(project: Project, node: Node): string | undefined {
     return undefined;
   }
   const symbol = symbolAt(project, literal);
-  return relativeRuntime(node.getSourceFile().fileName, literal.text) ?? (symbol && moduleSource(symbol)?.fileName);
+  return importedPath(project, literal) ?? (symbol && moduleSource(symbol)?.fileName);
 }
 
 /** Resolve the value supplied by Node's default import or the compiler's CommonJS default helper. */
@@ -1693,7 +1649,7 @@ export function commonJsReference(
   }
   if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
     const receiver = commonJsReference(project, node.expression, undefined, entry);
-    const name = isPropertyAccessExpression(node) ? node.name.text : staticString(node.argumentExpression);
+    const name = memberKey(node);
     if (receiver && receiver.member === undefined && name !== undefined) {
       const state = commonJsState(receiver.source, receiver.project);
       if (commonJsShadowsExport(state, commonJsObjectExports(receiver.source, receiver.project), name)) {
@@ -1766,7 +1722,7 @@ export function commonJsReference(
       if (!target || !moduleExports(owner, target).includes(exported)) {
         continue;
       }
-      const runtime = relativeRuntime(literal.getSourceFile().fileName, literal.text);
+      const runtime = importedPath(owner, literal);
       const object = moduleObject(owner, target, runtime, owner);
       const resolved = object
         ? namedObject(object, exported.name, !isCommonJs(owner, literal.getSourceFile()))
@@ -1790,7 +1746,7 @@ export function commonJsReference(
       if (value?.undefinedValue) {
         return false;
       }
-      return value && literalTruthiness(value.captured ?? value.value);
+      return value && truthiness(value.captured ?? value.value);
     };
     const state = commonJsState(object.source, object.project);
     const marker = commonJsObjectExports(object.source, object.project).get("__esModule");
@@ -1896,7 +1852,7 @@ export function commonJsReference(
         return undefined;
       }
       if (
-        !(declaration.parent.flags & NodeFlags.Const) &&
+        !isConst(declaration) &&
         !bindingIsUnchanged(declaration, declaration.name.text, (target) => writtenBinding(owner, target))
       ) {
         return undefined;
@@ -1911,7 +1867,7 @@ export function commonJsReference(
       const literal = declaration.moduleReference.expression;
       const module = literal && symbolAt(owner, literal);
       return literal && isStringLiteral(literal) && module
-        ? moduleObject(owner, module, runtimeRequire(literal, module), owner)
+        ? moduleObject(owner, module, requiredFile(owner, literal, module), owner)
         : undefined;
     }
     let statement: Node | undefined;
@@ -1941,7 +1897,7 @@ export function commonJsReference(
       return undefined;
     }
     const module = symbolAt(owner, literal);
-    const runtime = relativeRuntime(literal.getSourceFile().fileName, literal.text);
+    const runtime = importedPath(owner, literal);
     const object = moduleObject(owner, module, runtime, owner);
     if (object) {
       if (name === "default") {
@@ -1971,16 +1927,8 @@ function calledFunction(project: Project, call: Node): Node | undefined {
     return expression;
   }
   const symbol = symbolAt(project, expression);
-  let declaration = (
-    symbol && symbol.flags & SymbolFlags.Alias ? aliasTarget(project, symbol) : symbol
-  )?.valueDeclaration?.resolve();
-  if (
-    declaration &&
-    isVariableDeclaration(declaration) &&
-    declaration.initializer &&
-    isVariableDeclarationList(declaration.parent) &&
-    declaration.parent.flags & NodeFlags.Const
-  ) {
+  let declaration = finalSymbol(project, symbol)?.valueDeclaration?.resolve();
+  if (isConst(declaration) && declaration.initializer) {
     declaration = unwrapExpression(declaration.initializer);
   }
   return declaration && isFunctionLikeDeclaration(declaration) ? declaration : undefined;
@@ -2101,7 +2049,7 @@ function hasRuntimeImportUse(project: Project, name: Node, symbol: TypeScriptSym
 }
 
 function emitsValue(project: Project, symbol: TypeScriptSymbol, seen?: Set<TypeScriptSymbol>): boolean {
-  const target = symbol.flags & SymbolFlags.Alias ? aliasTarget(project, symbol) : symbol;
+  const target = finalSymbol(project, symbol);
   return (!target.declarations.length || !!(target.flags & SymbolFlags.Value)) && runtimeBinding(project, symbol, seen);
 }
 
@@ -2174,8 +2122,7 @@ export function runtimeExport(
     return false;
   }
   seen.add(module);
-  const file =
-    module.valueDeclaration?.resolve()?.getSourceFile() ?? module.declarations[0]?.resolve()?.getSourceFile();
+  const file = moduleSource(module);
   if (!file) {
     return true;
   }
@@ -2254,7 +2201,7 @@ function importEqualsModule(project: Project, expression: Node | undefined): Typ
     return undefined;
   }
   const symbol = symbolAt(project, expression);
-  return symbol && runtimeRequire(expression, symbol) ? symbol : undefined;
+  return symbol && requiredFile(project, expression, symbol) ? symbol : undefined;
 }
 
 /** Source modules that can be evaluated from an entry point, cached for this project snapshot. */
@@ -2287,13 +2234,7 @@ export function reachableModules(project: Project, entry: Node): Set<string> {
       }
       if (isIfStatement(node)) {
         inspect(node.expression);
-        const condition = unwrapExpression(node.expression);
-        const state =
-          condition.kind === SyntaxKind.TrueKeyword
-            ? true
-            : condition.kind === SyntaxKind.FalseKeyword
-              ? false
-              : undefined;
+        const state = truthiness(node.expression);
         if (state !== false) {
           inspect(node.thenStatement);
         }
@@ -2315,25 +2256,18 @@ export function reachableModules(project: Project, entry: Node): Set<string> {
         runtimeModuleEdge(owner, node)
       ) {
         const symbol = importEqualsModule(owner, node.moduleReference.expression);
-        const target = symbol?.valueDeclaration?.resolve() ?? symbol?.declarations[0]?.resolve();
+        const target = declarationOf(symbol);
         if (target && !target.getSourceFile().fileName.includes("/node_modules/")) {
           visit(target, owner);
         }
       }
-      if (
-        isCallExpression(node) &&
-        isIdentifier(node.expression) &&
-        node.expression.text === "require" &&
-        isModuleRequire(owner, node.expression)
-      ) {
-        const specifier = staticString(node.arguments[0]);
-        if (specifier !== undefined) {
-          const required = commonjsModule(owner, file.fileName, specifier);
-          const target = required?.symbol.valueDeclaration?.resolve() ?? required?.symbol.declarations[0]?.resolve();
-          if (required && target && !target.getSourceFile().fileName.includes("/node_modules/")) {
-            // The require probe can own declarations that the caller's project never loaded.
-            visit(target, required.project);
-          }
+      const specifier = isCallExpression(node) ? moduleRequireSpecifier(owner, node) : undefined;
+      if (specifier !== undefined) {
+        const required = commonjsModule(owner, file.fileName, specifier);
+        const target = declarationOf(required?.symbol);
+        if (required && target && !target.getSourceFile().fileName.includes("/node_modules/")) {
+          // The require probe can own declarations that the caller's project never loaded.
+          visit(target, required.project);
         }
       }
       if (isCallExpression(node)) {
@@ -2369,71 +2303,44 @@ export const rootApis = new Set([
   "model",
 ]);
 
-export function unwrapExpression(node: Node): Node {
-  while (
-    isParenthesizedExpression(node) ||
-    isAsExpression(node) ||
-    isSatisfiesExpression(node) ||
-    isNonNullExpression(node) ||
-    isTypeAssertion(node)
-  ) {
-    node = node.expression;
+/** Whether a member is read from the `Object` of the standard library, by whatever name the source has it. */
+function isObjectConstructor(project: Project, access: Node): boolean {
+  if (!isPropertyAccessExpression(access) && !isElementAccessExpression(access)) {
+    return false;
   }
-  return node;
+  const declaration = project.checker.getTypeAtLocation(access.expression)?.getSymbol()?.declarations[0]?.resolve();
+  return (
+    !!declaration &&
+    isInterfaceDeclaration(declaration) &&
+    declaration.name.text === "ObjectConstructor" &&
+    /(?:^|[/\\])lib\.es5\.d\.ts$/.test(declaration.getSourceFile().fileName)
+  );
 }
 
 /** Object.keys only reads its argument when it resolves to the standard library method. */
 export function isObjectKeysRead(project: Project, node: Node): boolean {
-  if (!isCallExpression(node) || !isPropertyAccessExpression(node.expression) || node.expression.name.text !== "keys") {
-    return false;
-  }
-  const symbol = symbolAt(project, node.expression.name);
-  const declaration = symbol?.valueDeclaration?.resolve();
-  return !!declaration && /(?:^|[/\\])lib\.es5\.d\.ts$/.test(declaration.getSourceFile().fileName);
+  const callee = isCallExpression(node) ? unwrapExpression(node.expression) : undefined;
+  return !!callee && memberKey(callee) === "keys" && isObjectConstructor(project, callee);
 }
 
-/** The name of the package whose directory contains the directory, if it has one. */
-function owningPackage(start: string): string | undefined {
-  let directory = start;
-  for (;;) {
-    const metadata = readManifest(join(directory, "package.json"));
-    if (metadata && "name" in metadata) {
-      return typeof metadata.name === "string" ? metadata.name : undefined;
-    }
-    if (directory === parse(directory).root) {
-      return undefined;
-    }
-    directory = dirname(directory);
-  }
-}
+/** The name of the package that a file is of. */
+const packageOf = (project: Project, file: string) => runtimeOf(project).packages.name(dirname(file));
 
 /** Verify the actual public Wire export, rather than trusting a same-named internal symbol. */
 function isWireRunExport(project: Project, declaration: Node): boolean {
-  let directory = dirname(declaration.getSourceFile().fileName);
-  for (;;) {
-    const pkg = readManifest(join(directory, "package.json"));
-    if (pkg?.name === "@openknot-ts/wire") {
-      const entry = pkg.exports?.["."]?.types ?? pkg.types;
-      if (typeof entry !== "string") {
-        return false;
-      }
-      const source = project.program.getSourceFile(resolvePath(directory, entry));
-      const module = source && symbolAt(project, source);
-      const exported = module && moduleExports(project, module).find((item) => item.name === "runApplication");
-      const symbol = exported && (exported.flags & SymbolFlags.Alias ? aliasTarget(project, exported) : exported);
-      const actual = symbol?.valueDeclaration?.resolve();
-      return (
-        !!actual &&
-        actual.getSourceFile().fileName === declaration.getSourceFile().fileName &&
-        actual.pos === declaration.pos
-      );
-    }
-    const parent = dirname(directory);
-    if (parent === directory) {
-      return false;
-    }
-    directory = parent;
+  const { fileName } = declaration.getSourceFile();
+  const manifests = runtimeOf(project).packages;
+  const directory = manifests.owner(dirname(fileName));
+  const pkg = directory === undefined ? undefined : manifests.manifest(directory);
+  const entry = pkg?.exports?.["."]?.types ?? pkg?.types;
+  if (directory === undefined || typeof entry !== "string") {
+    return false;
   }
+  const source = project.program.getSourceFile(resolvePath(directory, entry));
+  const module = source && symbolAt(project, source);
+  const exported = module && moduleExports(project, module).find((item) => item.name === "runApplication");
+  const actual = finalSymbol(project, exported)?.valueDeclaration?.resolve();
+  return !!actual && actual.getSourceFile().fileName === fileName && actual.pos === declaration.pos;
 }
 
 /** Whether the identifier names the module system's `require`, not a binding that the program declares itself. */
@@ -2454,13 +2361,9 @@ function isModuleRequire(project: Project, identifier: Node): boolean {
 
 /** The literal specifier of the native CommonJS loader, with its lexical binding checked. */
 export function moduleRequireSpecifier(project: Project, input: Node): string | undefined {
-  const node = unwrapExpression(input);
-  if (!isCallExpression(node) || node.arguments.length !== 1 || !node.arguments[0]) {
-    return undefined;
-  }
-  const callee = unwrapExpression(node.expression);
-  return isIdentifier(callee) && callee.text === "require" && isModuleRequire(project, callee)
-    ? staticString(unwrapExpression(node.arguments[0]))
+  const call = requireCall(input);
+  return call && isModuleRequire(project, unwrapExpression(call.expression))
+    ? staticString(unwrapExpression(call.arguments[0]!))
     : undefined;
 }
 
@@ -2513,7 +2416,7 @@ function runtimeExportOrigin(
   }
   seen.add(key);
   const forwarded = (literal: Node, path: readonly string[]) => {
-    const target = isStringLiteral(literal) && resolveRuntime(project, file, literal.text, staticImportMode(file));
+    const target = isStringLiteral(literal) && runtimeOf(project).imported(file, literal.text);
     return target ? runtimeExportOrigin(project, target, path, new Set(seen)) : undefined;
   };
   const value = (input: Node, visited = new Set<Node>()): RuntimeExport | undefined => {
@@ -2541,20 +2444,19 @@ function runtimeExportOrigin(
       return node.body ? { declaration: node, name } : undefined;
     }
     if (isVariableDeclaration(node)) {
-      if (!node.initializer || !(node.parent.flags & NodeFlags.Const)) {
+      if (!node.initializer || !isConst(node)) {
         return undefined;
       }
       const initial = unwrapExpression(node.initializer);
       return isIdentifier(initial) ? value(initial, visited) : { declaration: node, name };
     }
     if (isIdentifier(node)) {
-      const symbol = symbolAt(owner, node);
-      const declaration = symbol?.valueDeclaration?.resolve() ?? symbol?.declarations[0]?.resolve();
+      const declaration = declarationOf(symbolAt(owner, node));
       return declaration?.getSourceFile() === source ? value(declaration, visited) : undefined;
     }
     return undefined;
   };
-  if (isCommonJs(owner, source) && (!source.externalModuleIndicator || file.endsWith(".cjs"))) {
+  if (isCommonJs(owner, source) && !hasModuleSyntax(source)) {
     const { exports, forwarded } = commonJsState(source, owner);
     const entry = exports.get(name);
     if (entry) {
@@ -2584,8 +2486,7 @@ function runtimeExportOrigin(
       if (load?.literal) {
         return forwarded(load.literal, [load.name, ...members]);
       }
-      const local = owner.checker.getExportSpecifierLocalTargetSymbol(explicit);
-      const declaration = local?.valueDeclaration?.resolve() ?? local?.declarations[0]?.resolve();
+      const declaration = declarationOf(owner.checker.getExportSpecifierLocalTargetSymbol(explicit));
       return declaration?.getSourceFile() === source ? value(declaration) : undefined;
     }
     return value(explicit);
@@ -2621,15 +2522,15 @@ function runtimeApi(project: Project, file: string, path: readonly string[]): Ap
     return undefined;
   }
   const implementation = origin.declaration.getSourceFile().fileName;
-  const pkg = owningPackage(dirname(implementation));
+  const pkg = packageOf(project, implementation);
   if (!pkg || !packages.has(pkg)) {
     return undefined;
   }
   if (pkg === "@openknot-ts/wire" && origin.name === "runApplication") {
     // Membership in Wire's public API is independent of how this call reached the implementation.
     const publicEntries = new Set([
-      resolveRuntime(project, implementation, pkg, "import"),
-      resolveRuntime(project, implementation, pkg, "require"),
+      runtimeOf(project).resolve(implementation, pkg, "import"),
+      runtimeOf(project).resolve(implementation, pkg, "require"),
     ]);
     if (
       ![...publicEntries].some(
@@ -2652,9 +2553,9 @@ function sourcePathAlias(
   return source &&
     !source.isDeclarationFile &&
     /\.[cm]?tsx?$/.test(source.fileName) &&
-    !/^(?:\.{1,2}\/|\/)/.test(specifier) &&
+    !isPath(specifier) &&
     project.compilerOptions.paths &&
-    (!runtime || owningPackage(dirname(source.fileName)) !== owningPackage(dirname(runtime)))
+    (!runtime || packageOf(project, source.fileName) !== packageOf(project, runtime))
     ? source
     : undefined;
 }
@@ -2672,7 +2573,7 @@ function runtimeApiBinding(
     return false;
   }
   const file = literal.getSourceFile().fileName;
-  const runtime = resolveRuntime(project, file, literal.text, staticImportMode(file));
+  const runtime = runtimeOf(project).imported(file, literal.text);
   const module = symbolAt(project, literal);
   const source = module && moduleSource(module);
   // TypeScript source imports can reference sources that have not been emitted yet.
@@ -2715,7 +2616,7 @@ function runtimeApiBinding(
   return namespace
     ? runtimeApiBinding(project, namespace, members, api, seen)
     : !members.length &&
-        owningPackage(dirname(source.fileName)) === api.package &&
+        packageOf(project, source.fileName) === api.package &&
         publicSourceApi(project, declaration, api);
 }
 
@@ -2733,8 +2634,8 @@ export function declaredApi(project: Project, call: CallExpression): DeclaredApi
 }
 
 // Wire, Flow and Behavior calls require a proven runtime binding. Source functions are followed directly.
-function externalDeclaration(file: SourceFile): boolean {
-  return file.isDeclarationFile && !packages.has(owningPackage(dirname(file.fileName)) ?? "");
+function externalDeclaration(project: Project, file: SourceFile): boolean {
+  return file.isDeclarationFile && !packages.has(packageOf(project, file.fileName) ?? "");
 }
 
 /** Only infer arguments when a call signature can return a definition. Class and interface members
@@ -2754,7 +2655,7 @@ function mayDeclareApi(project: Project, type: Type): boolean {
       if (!file) {
         return true;
       }
-      if (!externalDeclaration(file)) {
+      if (!externalDeclaration(project, file)) {
         return false;
       }
       const result = checker.getReturnTypeOfSignature(signature);
@@ -2772,7 +2673,7 @@ function literalMember(project: Project, type: Type, name: string) {
   const value = property && checker.getTypeOfSymbol(property);
   const declared = property?.declarations[0]?.resolve();
   return value?.isStringLiteralType()
-    ? { value: value.value, package: declared && owningPackage(dirname(declared.getSourceFile().fileName)) }
+    ? { value: value.value, package: declared && packageOf(project, declared.getSourceFile().fileName) }
     : undefined;
 }
 
@@ -2818,7 +2719,7 @@ function resolveDeclaredApi(project: Project, call: CallExpression): DeclaredApi
   }
   const signature = checker.getResolvedSignature(call);
   const declaration = signature?.declaration?.resolve();
-  if (!signature || !declaration || !externalDeclaration(declaration.getSourceFile())) {
+  if (!signature || !declaration || !externalDeclaration(project, declaration.getSourceFile())) {
     return undefined;
   }
   const returned = checker.getReturnTypeOfSignature(signature);
@@ -2838,15 +2739,15 @@ function resolveDeclaredApi(project: Project, call: CallExpression): DeclaredApi
 }
 
 /** Whether a symbol is declared by a package: the declaration is in a file that the package owns, whatever the symbol is named. */
-export function isDeclaredBy(symbol: TypeScriptSymbol | undefined, pkg: string): boolean {
+export function isDeclaredBy(project: Project, symbol: TypeScriptSymbol | undefined, pkg: string): boolean {
   return (symbol?.declarations ?? []).some(
-    (handle) => owningPackage(dirname(handle.resolve()?.getSourceFile().fileName ?? "")) === pkg,
+    (handle) => packageOf(project, handle.resolve()?.getSourceFile().fileName ?? "") === pkg,
   );
 }
 
 /** Classify a declaration before verifying its runtime import route. */
-function apiDeclaration(declaration: Node, name: string): Api | undefined {
-  const pkg = owningPackage(dirname(declaration.getSourceFile().fileName));
+function apiDeclaration(project: Project, declaration: Node, name: string): Api | undefined {
+  const pkg = packageOf(project, declaration.getSourceFile().fileName);
   return pkg && packages.has(pkg) ? { package: pkg, name } : undefined;
 }
 
@@ -2907,7 +2808,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
     if (!isVariableDeclaration(decl) || !isVariableDeclarationList(decl.parent)) {
       return false;
     }
-    if (decl.parent.flags & NodeFlags.Const) {
+    if (isConst(decl)) {
       return true;
     }
     // A variable that is declared after its use is not what it is declared as when it is used.
@@ -2926,7 +2827,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
           : node;
       if (
         shorthand?.valueDeclaration?.resolve() === decl ||
-        ((isIdentifier(token) || isStringLiteral(token)) &&
+        ((isIdentifier(token) || literalKey(token) !== undefined) &&
           symbolAt(project, token)?.valueDeclaration?.resolve() === decl)
       ) {
         changed = true;
@@ -2967,21 +2868,16 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
     if (!name || element.dotDotDotToken) {
       return undefined;
     }
-    if (!isComputedPropertyName(name)) {
-      return isIdentifier(name) || isStringLiteral(name) || isNumericLiteral(name) ? name.text : undefined;
+    const written = nameKey(name);
+    if (written !== undefined || !isComputedPropertyName(name)) {
+      return written;
     }
     const key = unwrapExpression(name.expression);
-    if (isStringLiteral(key) || isNumericLiteral(key)) {
-      return key.text;
-    }
     const type = isIdentifier(key) ? project.checker.getTypeAtLocation(key) : undefined;
     const declaration = isIdentifier(key) ? symbolAt(project, key)?.valueDeclaration?.resolve() : undefined;
-    const constant =
-      !!declaration &&
-      isVariableDeclaration(declaration) &&
-      isVariableDeclarationList(declaration.parent) &&
-      !!(declaration.parent.flags & NodeFlags.Const);
-    return constant && (type?.isStringLiteralType() || type?.isNumberLiteralType()) ? String(type.value) : undefined;
+    return isConst(declaration) && (type?.isStringLiteralType() || type?.isNumberLiteralType())
+      ? String(type.value)
+      : undefined;
   };
   /**
    * Whether a member that a class or a type declares is what it declares wherever it is read: it is written nowhere in
@@ -2996,10 +2892,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
     const fixed =
       (isPropertyDeclaration(decl) && !!decl.initializer) ||
       !!decl.modifiers?.some((modifier: Node) => modifier.kind === SyntaxKind.ReadonlyKeyword) ||
-      (!!owner &&
-        isVariableDeclaration(owner) &&
-        isVariableDeclarationList(owner.parent) &&
-        !!(owner.parent.flags & NodeFlags.Const));
+      isConst(owner);
     return fixed && !memberChanged(decl, owner);
   };
   /**
@@ -3012,9 +2905,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
       : isBindingElement(decl)
         ? !decl.initializer &&
           isObjectBindingPattern(decl.parent) &&
-          isVariableDeclaration(decl.parent.parent) &&
-          isVariableDeclarationList(decl.parent.parent.parent) &&
-          !!(decl.parent.parent.parent.flags & NodeFlags.Const) &&
+          isConst(decl.parent.parent) &&
           bindingKey(decl) !== undefined
         : isVariableDeclaration(decl)
           ? stableBeforeUse(decl)
@@ -3033,7 +2924,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
       return stableOwner(owner.expression);
     }
     const symbol = isIdentifier(owner) ? symbolAt(project, owner) : undefined;
-    const target = symbol && symbol.flags & SymbolFlags.Alias ? aliasTarget(project, symbol) : symbol;
+    const target = finalSymbol(project, symbol);
     if (!target) {
       uncertain = true;
       return false;
@@ -3050,12 +2941,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
         return undefined;
       }
       seen.add(node);
-      if (
-        isCallExpression(node) &&
-        isIdentifier(node.expression) &&
-        node.expression.text === "require" &&
-        staticString(node.arguments[0]) !== undefined
-      ) {
+      if (requireCall(node)) {
         return node;
       }
       if (isIdentifier(node)) {
@@ -3064,9 +2950,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
         if (imported && isImportEqualsDeclaration(imported) && isExternalModuleReference(imported.moduleReference)) {
           return imported;
         }
-        const decl = (
-          symbol && symbol.flags & SymbolFlags.Alias ? aliasTarget(project, symbol) : symbol
-        )?.valueDeclaration?.resolve();
+        const decl = finalSymbol(project, symbol)?.valueDeclaration?.resolve();
         if (decl && isVariableDeclaration(decl) && decl.initializer) {
           if (checkBinding && !stableBeforeUse(decl)) {
             changing = true;
@@ -3076,16 +2960,12 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
       }
       return undefined;
     };
-    const moduleSpecifier = (load: Node | undefined) => {
-      const argument =
-        load &&
-        (isCallExpression(load)
-          ? load.arguments[0]
-          : isImportEqualsDeclaration(load) && !load.isTypeOnly && isExternalModuleReference(load.moduleReference)
-            ? load.moduleReference.expression
-            : undefined);
-      return staticString(argument);
-    };
+    const moduleSpecifier = (load: Node) =>
+      isImportEqualsDeclaration(load)
+        ? !load.isTypeOnly && isExternalModuleReference(load.moduleReference)
+          ? staticString(load.moduleReference.expression)
+          : undefined
+        : moduleRequireSpecifier(project, load);
     const load = namespace(input, new Set(), true);
     if (!load) {
       return undefined;
@@ -3094,28 +2974,19 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
     if (changing) {
       return unstable() ?? null;
     }
-    if (specifier === undefined || (isCallExpression(load) && !isModuleRequire(project, load.expression))) {
+    if (specifier === undefined) {
       return null;
     }
     const file = load.getSourceFile().fileName;
     const belongs = (node: Node): boolean => {
       const other = namespace(node);
-      return (
-        !!other &&
-        (!isCallExpression(other) || isModuleRequire(project, other.expression)) &&
-        other.getSourceFile().fileName === file &&
-        moduleSpecifier(other) === specifier
-      );
+      return !!other && other.getSourceFile().fileName === file && moduleSpecifier(other) === specifier;
     };
     let changed = false;
     const checkWrite = (node: Node): void => {
       const value = unwrapExpression(node);
       if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
-        const key = isPropertyAccessExpression(value)
-          ? value.name.text
-          : isStringLiteral(value.argumentExpression)
-            ? value.argumentExpression.text
-            : undefined;
+        const key = memberKey(value);
         if (belongs(value.expression) && (key === undefined || key === name)) {
           changed = true;
         }
@@ -3165,14 +3036,14 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
     const required = symbol ? undefined : commonjsModule(project, file, specifier);
     const typed = symbol || required?.symbol;
     const source = typed && moduleSource(typed);
-    const runtime = resolveRuntime(project, file, specifier, "require");
+    const runtime = runtimeOf(project).resolve(file, specifier, "require");
     const alias = sourcePathAlias(required?.project ?? project, specifier, source, runtime);
     if (alias) {
       return runtimeApi(project, alias.fileName, [name]) ?? null;
     }
     const implementation =
       runtime ??
-      (symbol && argument && isStringLiteral(argument) ? runtimeRequire(argument, symbol) : required?.runtime);
+      (symbol && argument && isStringLiteral(argument) ? requiredFile(project, argument, symbol) : required?.runtime);
     return (implementation && runtimeApi(project, implementation, [name])) || null;
   };
   let typeOnlyCache = typeOnlyResolutions.get(project);
@@ -3246,10 +3117,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
           : isElementAccessExpression(current)
             ? current.argumentExpression
             : current;
-        const found = symbolAt(project, token);
-        const target = (
-          found && found.flags & SymbolFlags.Alias ? aliasTarget(project, found) : found
-        )?.valueDeclaration?.resolve();
+        const target = finalSymbol(project, symbolAt(project, token))?.valueDeclaration?.resolve();
         if (target && (target === ownerDecl || target === spreadOwner)) {
           return true;
         }
@@ -3287,14 +3155,8 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
           if (isPropertyAccessExpression(current) || isElementAccessExpression(current)) {
             const token = isPropertyAccessExpression(current) ? current.name : current.argumentExpression;
             const written = symbolAt(project, token)?.valueDeclaration?.resolve();
-            const key =
-              isIdentifier(token) && isPropertyAccessExpression(current)
-                ? token.text
-                : isStringLiteral(token)
-                  ? token.text
-                  : undefined;
-            const original =
-              isIdentifier(declaration.name) || isStringLiteral(declaration.name) ? declaration.name.text : undefined;
+            const key = memberKey(current);
+            const original = nameKey(declaration.name);
             if (
               written === declaration ||
               (sameOwner(current.expression) && (key === undefined || original === undefined || key === original))
@@ -3316,18 +3178,6 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
           inCalledFunction = prior;
         }
       }
-      if (
-        mayPrecede &&
-        isCallExpression(node) &&
-        isPropertyAccessExpression(node.expression) &&
-        isIdentifier(node.expression.expression) &&
-        node.expression.expression.text === "Object" &&
-        node.expression.name.text === "assign" &&
-        node.arguments[0] &&
-        sameOwner(node.arguments[0])
-      ) {
-        changed = true;
-      }
       if (mayPrecede && isCallExpression(node) && !isObjectKeysRead(project, node) && node.arguments.some(sameOwner)) {
         changed = true;
       }
@@ -3348,13 +3198,13 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
     if (typeOnly(input)) {
       return undefined;
     }
-    const symbol = input.flags & SymbolFlags.Alias ? aliasTarget(project, input) : input;
+    const symbol = finalSymbol(project, input);
     const declaration = symbol.valueDeclaration?.resolve();
     if (!declaration || visited.has(declaration)) {
       return undefined;
     }
     visited.add(declaration);
-    const api = apiDeclaration(declaration, symbol.name);
+    const api = apiDeclaration(project, declaration, symbol.name);
     if (api) {
       const alias = input.declarations[0]?.resolve();
       const load = alias && aliasLoad(alias);
@@ -3380,10 +3230,8 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
     if (
       isBindingElement(declaration) &&
       isObjectBindingPattern(declaration.parent) &&
-      isVariableDeclaration(declaration.parent.parent) &&
-      declaration.parent.parent.initializer &&
-      isVariableDeclarationList(declaration.parent.parent.parent) &&
-      declaration.parent.parent.parent.flags & NodeFlags.Const
+      isConst(declaration.parent.parent) &&
+      declaration.parent.parent.initializer
     ) {
       const key = bindingKey(declaration);
       if (key !== undefined) {
@@ -3425,14 +3273,11 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
       while (isObjectLiteralExpression(owner) && isPropertyAssignment(owner.parent)) {
         owner = owner.parent.parent;
       }
-      if (isObjectLiteralExpression(owner) && isVariableDeclaration(owner.parent)) {
-        const list = owner.parent.parent;
-        if (!isVariableDeclarationList(list) || !(list.flags & NodeFlags.Const)) {
-          return unstable();
-        }
-      }
       const ownerDecl =
         isObjectLiteralExpression(owner) && isVariableDeclaration(owner.parent) ? owner.parent : undefined;
+      if (ownerDecl && !isConst(ownerDecl)) {
+        return unstable();
+      }
       const changed = memberChanged(declaration, ownerDecl);
       return changed ? unstable() : value;
     }
@@ -3444,24 +3289,18 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
       return undefined;
     }
     visited.add(node);
-    if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
-      const key = isPropertyAccessExpression(node)
-        ? node.name.text
-        : isStringLiteral(node.argumentExpression)
-          ? node.argumentExpression.text
-          : undefined;
-      if (key !== undefined) {
-        const required = requiredMember(node.expression, key);
-        if (required !== undefined) {
-          return required ?? undefined;
-        }
+    const key = memberKey(node);
+    if (key !== undefined && (isPropertyAccessExpression(node) || isElementAccessExpression(node))) {
+      const required = requiredMember(node.expression, key);
+      if (required !== undefined) {
+        return required ?? undefined;
       }
     }
     // A member is read from an object by its key, and from a binding that does not change.
     if (
       strict &&
       (isPropertyAccessExpression(node) || isElementAccessExpression(node)) &&
-      ((isElementAccessExpression(node) && !isStringLiteral(node.argumentExpression)) || !stableOwner(node.expression))
+      (key === undefined || !stableOwner(node.expression))
     ) {
       return unstable();
     }
@@ -3470,14 +3309,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
       if (typeOnly(ownerSymbol)) {
         return undefined;
       }
-      const owner = (
-        ownerSymbol && ownerSymbol.flags & SymbolFlags.Alias ? aliasTarget(project, ownerSymbol) : ownerSymbol
-      )?.valueDeclaration?.resolve();
-      const key = isPropertyAccessExpression(node)
-        ? node.name.text
-        : isStringLiteral(node.argumentExpression)
-          ? node.argumentExpression.text
-          : undefined;
+      const owner = finalSymbol(project, ownerSymbol)?.valueDeclaration?.resolve();
       if (owner && isVariableDeclaration(owner) && owner.initializer && key !== undefined) {
         const initial = unwrapExpression(owner.initializer);
         if (isObjectLiteralExpression(initial)) {
@@ -3491,16 +3323,7 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
             if (isIdentifier(value)) {
               const symbol = symbolAt(project, value);
               const decl = symbol?.valueDeclaration?.resolve();
-              if (
-                !decl ||
-                !isVariableDeclaration(decl) ||
-                !decl.initializer ||
-                !isVariableDeclarationList(decl.parent) ||
-                !(decl.parent.flags & NodeFlags.Const)
-              ) {
-                return undefined;
-              }
-              return propertyIn(decl.initializer);
+              return isConst(decl) && decl.initializer ? propertyIn(decl.initializer) : undefined;
             }
             if (!isObjectLiteralExpression(value)) {
               return undefined;
@@ -3512,10 +3335,11 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
                   return found;
                 }
               } else if (isPropertyAssignment(item) || isShorthandPropertyAssignment(item)) {
-                if (!isIdentifier(item.name) && !isStringLiteral(item.name)) {
+                const name = nameKey(item.name);
+                if (name === undefined) {
                   return undefined;
                 }
-                if (item.name.text === key) {
+                if (name === key) {
                   return item;
                 }
               } else {
@@ -3538,30 +3362,6 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
           }
         }
       }
-      if (owner && isVariableDeclaration(owner) && owner.type && owner.initializer && key !== undefined) {
-        const initial = unwrapExpression(owner.initializer);
-        if (
-          isObjectLiteralExpression(initial) &&
-          initial.properties.every(
-            (item) =>
-              (isPropertyAssignment(item) || isShorthandPropertyAssignment(item)) &&
-              (isIdentifier(item.name) || isStringLiteral(item.name)),
-          )
-        ) {
-          const property = [...initial.properties]
-            .reverse()
-            .find(
-              (item) =>
-                (isPropertyAssignment(item) || isShorthandPropertyAssignment(item)) &&
-                (isIdentifier(item.name) || isStringLiteral(item.name)) &&
-                item.name.text === key,
-            );
-          if (property && (isPropertyAssignment(property) || isShorthandPropertyAssignment(property))) {
-            const value = symbolAt(project, property.name);
-            return value && resolveSymbol(value);
-          }
-        }
-      }
     }
     const token = isPropertyAccessExpression(node)
       ? node.name
@@ -3571,12 +3371,11 @@ function resolveOpenKnotApi(project: Project, expression: Node, invocation: Node
     const symbol = symbolAt(project, token);
     const namespace =
       (isPropertyAccessExpression(node) || isElementAccessExpression(node)) && namespaceImport(node.expression);
-    const name = namespace && (isIdentifier(token) || isStringLiteral(token)) ? token.text : undefined;
     return (
       symbol &&
       resolveSymbol(
         symbol,
-        namespace && name !== undefined ? { literal: namespace.literal, path: [...namespace.path, name] } : undefined,
+        namespace && key !== undefined ? { literal: namespace.literal, path: [...namespace.path, key] } : undefined,
       )
     );
   };

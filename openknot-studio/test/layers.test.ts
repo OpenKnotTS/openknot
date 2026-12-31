@@ -1,5 +1,6 @@
 import type { Graph, GraphNode } from "../src/graph.ts";
-import { layersOf, openLayer } from "../src/layers.ts";
+import { internalDeclarationIdentity } from "../src/identity.ts";
+import { layerOf, layersOf } from "../src/layers.ts";
 import type { Question } from "../src/layers.ts";
 import type { PlanKnot } from "../src/plan-knot.ts";
 import { planContext } from "../src/plan.ts";
@@ -54,6 +55,54 @@ suite("The layers of a plan", () => {
     assert.deepEqual(statesOf(wired, []), { behavior: ["none"], flow: ["none"], plugs: ["none"], container: ["none"] });
   });
 
+  test("a composition that the plan adds is of the layer of what it groups, which is there or is new", () => {
+    const members = (to: string) => ({ links: [{ rel: "members", to }] });
+    const context = planContext(flow);
+    const [endpoint] = [...context.byIdentity].find(([, { kind }]) => kind === "expose")!;
+    assert.deepEqual(statesOf(flow, [knot("composition", "roles", members(endpoint))]), {
+      behavior: ["none"],
+      flow: ["done"],
+      plugs: ["none"],
+      container: ["none"],
+    });
+    const reading = [knot("composition", "outer", members("inner")), knot("composition", "inner", members("readRole"))];
+    const plan = [...reading, knot("reader", "readRole", { contract: typed })];
+    assert.deepEqual(
+      plan.map((one) => layerOf(context, one, plan)),
+      ["behavior", "behavior", "behavior"],
+    );
+  });
+
+  test("a composition that exists is of the layer of what it composes, and an internal declaration of the first that reads it", () => {
+    const operations = node(4, "composition", "roleOperations", { composition: "operation" });
+    const routes = node(5, "composition", "roleRoutes", { composition: "expose" });
+    const plug = node(6, "plug", "rolePlug");
+    const graph: Graph = { ...wired, definitions: [...wired.definitions, operations, routes, plug] };
+    const declaration = (name: string, readers: number[]) => ({
+      identity: internalDeclarationIdentity("app.ts", ["[]", name]),
+      name,
+      spans: [],
+      readers,
+      lexicalNames: [name],
+      usedOutsideNodes: false,
+      typeOnly: true,
+    });
+    const settings = declaration("PlugSettings", [plug.id]);
+    const shared = declaration("RoleName", [plug.id, 1]);
+    const unread = declaration("Nothing", []);
+    const context = planContext(graph, { reserved: [], declarations: [settings, shared, unread] });
+    const layerOfExisting = (kind: string, identity: string) =>
+      layerOf(context, knot(kind, "", { status: "modify", identity }));
+    assert.deepEqual(
+      [operations, routes].map((one) => layerOfExisting("composition", context.identityOf(one))),
+      ["behavior", "flow"],
+    );
+    assert.deepEqual(
+      [settings, shared, unread].map(({ identity }) => layerOfExisting("declaration", identity)),
+      ["plugs", "flow", undefined],
+    );
+  });
+
   test("a layer is open for the contract that a new knot does not say, and a later one waits for it", () => {
     const [operation, ...rest] = served;
     const { contract: _, ...bare } = operation!;
@@ -67,7 +116,6 @@ suite("The layers of a plan", () => {
       layers.slice(1).map(({ state }) => state),
       ["done", "waiting", "waiting"],
     );
-    assert.equal(openLayer(layers), "behavior");
   });
 
   test("what the Flow does not use lacks its use, in the Flow", () => {
@@ -77,10 +125,10 @@ suite("The layers of a plan", () => {
     ]);
   });
 
-  test("a new port wants a plug, and the application its input and its plug", () => {
+  test("a new port wants what serves it, and the application its input and its plug", () => {
     const states = statesOf(wired, served);
     assert.deepEqual([states.behavior, states.flow], [["done"], ["done"]]);
-    assert.deepEqual(states.plugs, ["open", texts.layers.unplugged(["closeEndpoint"])]);
+    assert.deepEqual(states.plugs, ["open", texts.layers.unserved(["closeEndpoint"])]);
     assert.deepEqual(states.container, ["waiting", texts.layers.unlisted(["closeEndpoint"])]);
 
     const plugged = [...served, knot("plug", "closePlug", { links: [{ rel: "port", to: "closeEndpoint" }] })];
@@ -109,7 +157,72 @@ suite("The layers of a plan", () => {
       plugs: ["done"],
       container: ["done"],
     });
-    assert.equal(openLayer(layersOf(planContext(wired), whole)), undefined);
+  });
+
+  test("an input port is served by what requires it in the Plugs, which the application provides", () => {
+    for (const port of ["expose", "listener", "scheduler"]) {
+      const input = knot(port, "input", { contract: { message: "Id" } });
+      const router = knot("unit", "router", { links: [{ rel: "requirements", to: "input" }] });
+      const states = statesOf(wired, [input, router]);
+      assert.deepEqual(states.plugs, ["done"], port);
+      assert.deepEqual(states.container, [
+        "open",
+        texts.layers.unlisted(["input"]),
+        texts.layers.unprovided(["router"]),
+      ]);
+    }
+    const inside = knot("guard", "caller", { links: [{ rel: "requirements", to: "closeEndpoint" }] });
+    assert.deepEqual(statesOf(wired, [...served, inside]).plugs!.slice(1), [texts.layers.unserved(["closeEndpoint"])]);
+  });
+
+  test("a port that the Flow calls is only used by what requires it, and wants its plug", () => {
+    for (const port of ["reader", "writer", "publisher", "topic", "broadcast", "unit-of-work"]) {
+      const user = knot("unit", "user", { links: [{ rel: "requirements", to: "output" }] });
+      const { plugs } = statesOf(wired, [knot(port, "output"), user]);
+      assert.deepEqual(plugs!.slice(1), [texts.layers.unserved(["output"])], port);
+    }
+  });
+
+  test("a router that another one merges is provided with it", () => {
+    const plan = (provided: string) => [
+      ...served,
+      knot("unit", "roleRouter", { links: [{ rel: "requirements", to: "closeEndpoint" }] }),
+      knot("unit", "appRouter", { links: [{ rel: "requirements", to: "roleRouter" }] }),
+      knot("app", "App", {
+        status: "modify",
+        identity: planContext(wired).identityOf(wired.app!),
+        links: [
+          { rel: "inputs", to: "closeEndpoint" },
+          { rel: "providers", to: provided },
+        ],
+      }),
+    ];
+    assert.deepEqual(statesOf(wired, plan("appRouter")).container, ["done"]);
+    assert.deepEqual(statesOf(wired, plan("renameEndpoint")).container, [
+      "open",
+      texts.layers.unprovided(["roleRouter"]),
+    ]);
+  });
+
+  test("a router that exists serves the port that it gets, and leaves open the one that it loses", () => {
+    const router = node(4, "unit", "router", {
+      references: [2],
+      sections: [{ name: "requirements", entries: [{ name: "renameEndpoint", id: 2 }] }],
+    });
+    const graph: Graph = { ...wired, definitions: [...wired.definitions, router] };
+    const { identityOf } = planContext(graph);
+    const rename = identityOf(graph.definitions[1]!);
+    const routing = (...to: string[]) =>
+      knot("unit", "router", {
+        status: "modify",
+        identity: identityOf(router),
+        links: to.map((port) => ({ rel: "requirements", to: port })),
+      });
+    assert.deepEqual(statesOf(graph, [...served, routing(rename, "closeEndpoint")]).plugs, ["done"]);
+    assert.deepEqual(statesOf(graph, [...served, routing("closeEndpoint")]).plugs, [
+      "open",
+      texts.layers.unserved(["renameEndpoint"]),
+    ]);
   });
 
   test("a member of a composition that the application lists is listed", () => {

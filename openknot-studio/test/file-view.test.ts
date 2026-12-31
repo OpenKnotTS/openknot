@@ -149,7 +149,7 @@ describe("A snippet of code that is clicked opens the whole file", { skip }, () 
     assert.equal(await lines.first().innerText(), source.split("\n")[0]);
     assert.match(await lines.last().innerText(), /The last line of the file/);
     // Only the lines of the snippet are marked, and they are the declaration that was clicked.
-    const marked = studio.locator("#file-view-code .file-view-hit");
+    const marked = studio.locator("#file-view-code .source-line-hit");
     assert.equal(await marked.count(), 1);
     assert.equal(await marked.getAttribute("data-line"), String(snippetLine));
     assert.match(await marked.innerText(), /const endpoint = expose/);
@@ -158,7 +158,7 @@ describe("A snippet of code that is clicked opens the whole file", { skip }, () 
     assert.ok((await studio.locator("#file-view-code .source-keyword").count()) > 0);
     // The marked lines are in view: inside the box that scrolls the file.
     const inside = await studio.locator("#file-view-pre").evaluate((pre) => {
-      const hit = pre.querySelector(".file-view-hit")!.getBoundingClientRect();
+      const hit = pre.querySelector(".source-line-hit")!.getBoundingClientRect();
       const box = pre.getBoundingClientRect();
       return hit.top >= box.top - 1 && hit.bottom <= box.bottom + 1;
     });

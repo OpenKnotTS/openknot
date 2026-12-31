@@ -94,8 +94,7 @@ export function withContract(node: GraphNode, contract: Contract = {}): GraphNod
 export const signalRelations = ["publishes", "listens", "raises"] as const;
 export type SignalRelation = (typeof signalRelations)[number];
 /** The events and errors that a node leads to by each of those relations, by their names. */
-export const signalsSchema = z.partialRecord(z.enum(signalRelations), z.array(z.string()));
-export type Signals = z.infer<typeof signalsSchema>;
+export type Signals = Partial<Record<SignalRelation, string[]>>;
 
 const signalFields = { publishes: "events", listens: "listens", raises: "raises" } as const;
 
@@ -173,7 +172,7 @@ export function sameType(text: string): string {
 }
 
 /** What is said where nothing is: a function that takes nothing has no input, and one that gives nothing has no output. */
-const nothing = new Set(["void", "undefined", "never", "()", "{ }"]);
+const nothing = new Set(["void", "undefined", "never", "()", "{}"].map(sameType));
 const typeOf = (text: string | undefined) => {
   const type = text === undefined ? "void" : sameType(text);
   return nothing.has(type) ? "void" : type;

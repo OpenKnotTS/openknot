@@ -25,6 +25,3 @@
 #refresh {
   margin-right: auto;
 }
-#fullscreen[hidden] {
-  display: none !important;
-}

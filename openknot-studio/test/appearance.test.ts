@@ -21,7 +21,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 import type { Browser, Frame } from "playwright-core";
 
@@ -166,7 +166,10 @@ describe("Appearance in a host", { skip }, () => {
         // The whole file that a snippet opens, as the server reads it: the path from the workspace, and the text.
         if (call.name === "studio_source_file") {
           const path = join(root, call.arguments?.path ?? "");
-          return { content: [], structuredContent: { path, text: await readFile(path, "utf8") } };
+          return {
+            content: [],
+            structuredContent: { path, uri: pathToFileURL(path).href, text: await readFile(path, "utf8") },
+          };
         }
         // The containers of a Flow, as the server lists them: each with no graph, which is asked for by itself.
         if (call.name === "studio_containers") {
@@ -215,14 +218,14 @@ describe("Appearance in a host", { skip }, () => {
   }
   const light = { ...defaultSettings.appearance, syncWithHost: false, mode: "light" } as const;
 
-  const reviewStatuses = ["new", "change", "remove"] as const;
+  const reviewStatuses = ["new", "modify", "remove"] as const;
 
   function assertReviewHue(status: (typeof reviewStatuses)[number], colour: string) {
     const [red = 0, green = 0, blue = 0] = colour.match(/\d+/g)!.map(Number);
     // For red-to-yellow hues, green above a quarter of the chroma marks the orange range.
     const matches = {
       new: blue > green && green > red,
-      change: red > green && green >= blue && 4 * (green - blue) >= red - blue,
+      modify: red > green && green >= blue && 4 * (green - blue) >= red - blue,
       rename: blue > red && red > green,
       remove: red > green && green >= blue && 4 * (green - blue) < red - blue,
     };
@@ -242,14 +245,11 @@ describe("Appearance in a host", { skip }, () => {
           statuses
             .map(
               (status) =>
-                `<button class="node selected review-${status}">
+                `<button class="node selected reviewed review-${status}">
                    <span class="node-type">Kind <span class="review-state">${status}</span></span>
                    <span class="node-icon"></span><span class="node-name">${status} knot</span>
                  </button>
-                 <label class="review-filter-label">
-                   <span><span class="filter-dot review-${status}"></span>${status}</span>
-                 </label>
-                 <button class="plan-knot review-${status}"><strong>${status} knot</strong></button>`,
+                 <section class="plan-knots review-${status}"><h3>${status}</h3></section>`,
             )
             .join("");
         document.body.append(review);
@@ -259,12 +259,14 @@ describe("Appearance in a host", { skip }, () => {
           knots: statuses.map((status) => {
             const knot = `.node.review-${status}`;
             return {
-              dot: style(`.filter-dot.review-${status}`).backgroundColor,
+              dot: getComputedStyle(
+                document.querySelector(`.review-filter-label:has([data-review-status="${status}"]) .filter-dot`)!,
+              ).backgroundColor,
               marker: style(`${knot} .node-icon`, "::before").backgroundColor,
               name: style(`${knot} .node-name`).color,
               status: style(`${knot} .review-state`).color,
               kind: style(`${knot} .node-type`).color,
-              listed: style(`.plan-knot.review-${status} strong`).color,
+              listed: style(`.plan-knots.review-${status} h3`).color,
             };
           }),
         };
@@ -742,9 +744,11 @@ describe("Appearance in a host", { skip }, () => {
 
   /** The contrast of the text of every element that shows some, against what is behind it. */
   async function contrasts(frame: Frame, bayText: string) {
-    // The theme changes by a transition: what is measured is what it ends at, and not a color on the way.
+    // The theme changes by a transition: what is measured is what it ends at, and not a color on the way. A ring that turns for as
+    // long as its step goes on ends at nothing, and is not awaited.
     await frame.evaluate(async () => {
-      await Promise.allSettled(document.getAnimations().map(({ finished }) => finished));
+      const ending = document.getAnimations().filter(({ effect }) => effect?.getComputedTiming().endTime !== Infinity);
+      await Promise.allSettled(ending.map(({ finished }) => finished));
     });
     return frame.evaluate((bay) => {
       const parse = (css: string) => {
@@ -875,11 +879,11 @@ describe("Appearance in a host", { skip }, () => {
     await frame.evaluate(() => {
       document.querySelector<HTMLElement>("#nodes")!.insertAdjacentHTML(
         "beforeend",
-        `<div class="node review-ok" style="position:static"><div class="node-type"><span>kind</span><span class="review-state">✓ Unchanged</span></div><div class="node-copy"><div class="node-name">ok</div><div class="node-detail">path</div></div></div>
-         <div class="node review-change" style="position:static"><div class="node-type"><span>kind</span><span class="review-state">! Modified</span></div><div class="node-copy"><div class="node-name">change</div><div class="node-detail">path</div></div></div>
-         <div class="node review-rename" style="position:static"><div class="node-type"><span>kind</span><span class="review-state">→ Renamed</span></div><div class="node-copy"><div class="node-name">old</div><div class="node-name node-renamed">→ new</div><div class="node-detail">path</div></div></div>
-         <div class="node review-new" style="position:static"><div class="node-type"><span>kind</span><span class="review-state">+ New</span></div><div class="node-copy"><div class="node-name">new</div><div class="node-detail">path</div></div></div>
-         <div class="node review-remove" style="position:static"><div class="node-type"><span>kind</span><span class="review-state">− Removed</span></div><div class="node-copy"><div class="node-name">removed</div><div class="node-detail">path</div></div></div>
+        `<div class="node reviewed review-ok" style="position:static"><div class="node-type"><span>kind</span><span class="review-state">✓ Unchanged</span></div><div class="node-copy"><div class="node-name">ok</div><div class="node-detail">path</div></div></div>
+         <div class="node reviewed review-modify" style="position:static"><div class="node-type"><span>kind</span><span class="review-state">! Modified</span></div><div class="node-copy"><div class="node-name">change</div><div class="node-detail">path</div></div></div>
+         <div class="node reviewed review-rename" style="position:static"><div class="node-type"><span>kind</span><span class="review-state">→ Renamed</span></div><div class="node-copy"><div class="node-name">old</div><div class="node-name node-renamed">→ new</div><div class="node-detail">path</div></div></div>
+         <div class="node reviewed review-new" style="position:static"><div class="node-type"><span>kind</span><span class="review-state">+ New</span></div><div class="node-copy"><div class="node-name">new</div><div class="node-detail">path</div></div></div>
+         <div class="node reviewed review-remove" style="position:static"><div class="node-type"><span>kind</span><span class="review-state">− Removed</span></div><div class="node-copy"><div class="node-name">removed</div><div class="node-detail">path</div></div></div>
          <div class="node template-reference" style="position:static"><span class="node-name">ref</span></div>
          <p class="notice error">error</p><p class="notice">notice</p>`,
       );
@@ -887,23 +891,28 @@ describe("Appearance in a host", { skip }, () => {
         .querySelector<HTMLElement>("#source-preview")!
         .insertAdjacentHTML(
           "beforeend",
-          `<pre><code><span class="source-keyword">const</span> <span class="source-string">"s"</span> <span class="source-comment">// c</span></code></pre>`,
+          `<pre class="code-view"><code><span class="source-keyword">const</span> <span class="source-string">"s"</span> <span class="source-comment">// c</span></code></pre>`,
         );
       document.querySelector<HTMLElement>("#plan-dock")!.hidden = false;
       document.querySelector<HTMLElement>("#plan-body")!.insertAdjacentHTML(
         "beforeend",
-        `<p class="plan-status">status</p>
-         <ol class="plan-layers">
-           <li data-state="done"><strong>Behavior</strong><span class="plan-layer-state">done</span></li>
-           <li data-state="open"><strong>Plugs</strong><span class="plan-layer-state">open</span><ul class="plan-entries"><li>lacks</li></ul></li>
-         </ol>
-         ${["ok", "change", "rename", "new", "remove"]
-           .map(
-             (status) =>
-               `<button class="plan-knot review-${status}"><strong>${status}</strong><small>kind</small><span>why</span></button>`,
-           )
-           .join("")}
-         <section class="plan-difference"><h3>Missing</h3><ul class="plan-entries"><li>entry</li></ul></section>`,
+        `${["working", "different", "done"].map((state) => `<section class="plan-progress" data-state="${state}"><ol class="plan-steps">${["done", "current", "todo"].map((step) => `<li data-state="${step}"><i class="plan-step-marker"></i><span>step</span></li>`).join("")}</ol><p class="plan-status">status</p></section>`).join("")}
+         <ul class="plan-card plan-layers">
+           <li data-state="done"><strong>Behavior</strong><small>done</small></li>
+           <li data-state="open"><strong>Plugs</strong><small>open</small><ul class="plan-entries"><li>lacks</li></ul></li>
+           <li data-state="waiting"><strong>Composition</strong><small>waiting</small></li>
+         </ul>
+         <details class="plan-card" open>
+           <summary class="plan-line plan-changes"><strong>Changes</strong><small>5</small><span class="plan-counts">${["modify", "rename", "new", "remove"].map((status) => `<span class="review-${status}">+1</span>`).join("")}</span></summary>
+           <div class="plan-detail">${["ok", "modify", "rename", "new", "remove"]
+             .map(
+               (status) =>
+                 `<section class="plan-knots review-${status}"><h3>${status}</h3><details open><summary class="plan-line plan-knot"><span>knot</span></summary><div class="plan-detail"><small class="plan-kind">kind</small><p class="plan-renames">old → new</p><p>why</p></div></details><details><summary class="plan-line plan-knot"><span>closed</span></summary></details></section>`,
+             )
+             .join("")}</div>
+         </details>
+         <section class="plan-card">${["missing", "guards"].map((kind) => `<details class="plan-difference plan-${kind}" open><summary class="plan-line"><h3>${kind}</h3><small>1</small></summary><div class="plan-detail"><ul class="plan-entries"><li>entry</li><li><button class="plan-link">link</button></li></ul></div></details>`).join("")}</section>
+         <div class="view-switch"><button aria-pressed="true">plan</button><button aria-pressed="false">flow</button></div>`,
       );
       document.querySelector<HTMLElement>("#node-menu")!.hidden = false;
       document.querySelector<HTMLDialogElement>("#settings")!.show();

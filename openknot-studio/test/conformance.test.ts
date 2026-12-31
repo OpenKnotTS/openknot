@@ -1,9 +1,10 @@
-import { resolveKnots } from "../src/architecture.ts";
 import type { Graph } from "../src/graph.ts";
+import { texts } from "../src/texts/index.ts";
 import { appInputs, checkout, knots, patchApp, rename, source, wire } from "./fixtures/app.ts";
-import { git, judge, strays } from "./fixtures/conformance.ts";
+import { checkout as checkoutOf, git, judge, patchOf, strays } from "./fixtures/conformance.ts";
 import { applicationGraph, containerSelections } from "./fixtures/containers.ts";
-import { policyKnot } from "./fixtures/plan.ts";
+import { policyKnot, resolveIn } from "./fixtures/plan.ts";
+import type { PlannedKnot } from "./fixtures/plan.ts";
 import assert from "node:assert/strict";
 import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -19,15 +20,15 @@ const graphOf = async (root: string, applicationId: string) => {
   return structuredContent.descriptionGraph as Graph;
 };
 
-test("the architecture resolver reports invalid knots by field", async (t) => {
+test("the architecture resolver reports invalid knots by their place", async (t) => {
   const { root, selection } = await checkout(t);
   const graph = await graphOf(root, selection.applicationId);
   const handler = { kind: "command", name: "handler" };
-  const invalid = (list: Record<string, unknown>[], field: string, message: RegExp) => {
-    const result = resolveKnots(graph, list as never);
-    assert.ok("errors" in result, field);
+  const invalid = (list: Record<string, unknown>[], knot: number, message: RegExp) => {
+    const result = resolveIn(graph, list as never);
+    assert.ok("errors" in result, String(message));
     assert.ok(
-      result.errors.some((error) => error.field === field && "message" in error && message.test(error.message)),
+      result.errors.some((error) => error.knot === knot && "message" in error && message.test(error.message)),
       JSON.stringify(result.errors),
     );
   };
@@ -40,51 +41,30 @@ test("the architecture resolver reports invalid knots by field", async (t) => {
     target: { kind: "guard", name: "policy" },
   };
 
-  invalid([{ ...add, kind: "widget" }], "knots[0].kind", /Unknown kind widget/);
-  invalid([{ ...add, kind: "app" }], "knots[0].kind", /not a node that a patch adds/);
-  invalid(
-    [{ ...add, links: [{ to: handler, relation: "frobnicates" }] }],
-    "knots[0].links[0].relation",
-    /Unknown relation/,
-  );
-  invalid([{ ...add, links: [{ to: "ghost", relation: "handler" }] }], "knots[0].links[0].to", /No other knot/);
-  invalid(
-    [{ ...add, links: [{ to: { kind: "command", name: "ghost" }, relation: "handler" }] }],
-    "knots[0].links[0].to",
-    /No such node/,
-  );
-  invalid([{ ...add, name: "handler" }], "knots[0].name", /already has command handler/);
-  invalid([{ ...add, name: "not a name" }], "knots[0].name", /declaration in code/);
-  invalid([{ ...add, target: handler }], "knots[0].target", /no target/);
+  invalid([{ ...add, kind: "widget" }], 0, /Unknown kind widget/);
+  invalid([{ ...add, kind: "app" }], 0, /not a node that a patch adds/);
+  invalid([{ ...add, links: [{ to: handler, relation: "frobnicates" }] }], 0, /Unknown relation/);
+  invalid([{ ...add, links: [{ to: "ghost", relation: "handler" }] }], 0, /No other knot/);
+  invalid([{ ...add, links: [{ to: { kind: "command", name: "ghost" }, relation: "handler" }] }], 0, /No such node/);
+  invalid([{ ...add, name: "handler" }], 0, /already has command handler/);
+  invalid([{ ...add, name: "not a name" }], 0, /declaration in code/);
+  invalid([{ ...add, target: handler }], 0, /no target/);
   invalid(
     [{ ...remove, kind: "command", name: "ghost", target: { kind: "command", name: "ghost" } }],
-    "knots[0].target",
+    0,
     /No such node/,
   );
-  invalid([{ ...remove, action: "modify", target: undefined }], "knots[0].target", /existing node/);
-  invalid([{ ...remove, name: "handler", target: handler }], "knots[0].kind", /of kind command/);
-  invalid([add, add], "knots[1].name", /Another knot is named audit/);
+  invalid([{ ...remove, action: "modify", target: undefined }], 0, /existing node/);
+  invalid([{ ...remove, name: "handler", target: handler }], 0, /of kind command/);
+  invalid([add, add], 1, /Another knot is named audit/);
   // A relation that the graph does not make between these kinds can never be seen in a patch's graph.
   invalid(
     [{ ...add, links: [{ to: { kind: "guard", name: "policy" }, relation: "handler" }] }],
-    "knots[0].links[0].relation",
+    0,
     /does not link a command to a guard by handler/,
   );
-  // A node that has no identity cannot be named by a knot: nothing could tell it from another in the patch's graph.
-  invalid(
-    [
-      {
-        ...remove,
-        kind: "unit-of-work",
-        name: "defaultUnitOfWork",
-        target: { kind: "unit-of-work", name: "defaultUnitOfWork" },
-      },
-    ],
-    "knots[0].target",
-    /no identity/,
-  );
   // Two knots of one node, and a link to a node that another knot removes.
-  invalid([remove, { ...remove, action: "modify" }], "knots[1].target", /Another knot has this node/);
+  invalid([remove, { ...remove, action: "modify" }], 1, /Another knot has this node/);
   invalid(
     [
       remove,
@@ -96,42 +76,9 @@ test("the architecture resolver reports invalid knots by field", async (t) => {
         links: [{ to: { kind: "guard", name: "policy" }, relation: "guards" }],
       },
     ],
-    "knots[1].links[0].to",
+    1,
     /A knot removes this node/,
   );
-});
-
-test("a target that the graph has twice is ambiguous", async (t) => {
-  const { root, selection } = await checkout(t);
-  // Two guards of one name, which two files declare.
-  await writeFile(
-    join(root, "other.ts"),
-    'import { guard } from "@openknot-ts/flow";\nexport const policy = guard()({ run() { return true; } });\n',
-  );
-  await writeFile(
-    join(root, "app.ts"),
-    source
-      .replace("const receiver", "const second = expose({ guards: { access: other }, handler });\nconst receiver")
-      .replace("import { command", 'import { policy as other } from "./other.ts";\nimport { command')
-      .replace("inputs: [endpoint, receiver]", "inputs: [endpoint, second, receiver]"),
-  );
-  git(root, "add", ".");
-  git(root, "commit", "--quiet", "-m", "Two guards of one name");
-  const ambiguous = {
-    action: "remove",
-    kind: "guard",
-    name: "policy",
-    description: "d",
-    target: { kind: "guard", name: "policy" },
-  };
-
-  const result = resolveKnots(await graphOf(root, selection.applicationId), [ambiguous as never]);
-
-  assert.ok("errors" in result);
-  const [error] = result.errors;
-  assert.ok(error && "message" in error);
-  assert.equal(error.field, "knots[0].target");
-  assert.match(error.message, /2 nodes .* match/);
 });
 
 test("a patch that makes the knots conforms", async (t) => {
@@ -167,7 +114,7 @@ test("a patch with a command that no knot has is told by its name", async (t) =>
   const report = await judge(root, selection, patch, knots);
 
   assert.deepEqual(report.conformance.missing, [
-    "modify app app.ts · (module): The application lists the unapproved input extraListener.",
+    "modify app app.ts · (module) (app.ts): inputs extraListener, which is not in the plan",
   ]);
   assert.ok(strays(report.conformance).includes("added command extra (app.ts)"));
   assert.ok(strays(report.conformance).includes("added listener extraListener (app.ts)"));
@@ -187,6 +134,7 @@ test("a patch that leaves out a knot says so", async (t) => {
   assert.deepEqual(report.conformance.missing, [
     "add command rename: the node",
     "add expose renameEndpoint: handler rename",
+    "add expose renameEndpoint: handler handler, which is not in the plan",
   ]);
   assert.deepEqual(strays(report.conformance), []);
   assert.deepEqual(
@@ -232,7 +180,6 @@ test("a modify knot is realised by a change of the code of its node", async (t) 
 
   const report = await judge(root, selection, patch, [handlerKnot]);
 
-  assert.deepEqual(report.changes, []);
   assert.deepEqual(report.conformance.missing, []);
   assert.deepEqual(strays(report.conformance), []);
   assert.deepEqual(report.conformance.knots[0]?.status, "realised");
@@ -252,7 +199,7 @@ test("a knot that the plan renames is realised by its new name, and what uses it
   const other = await judge(root, selection, await patchApp(root, (text) => text.replace("return 1;", "return 2;")), [
     renaming,
   ]);
-  assert.deepEqual(other.conformance.missing, ["modify command handler: its new name answerCommand"]);
+  assert.deepEqual(other.conformance.missing, ["modify command handler (app.ts): its new name answerCommand"]);
 
   const patch = await patchApp(root, (text) =>
     text
@@ -263,6 +210,66 @@ test("a knot that the plan renames is realised by its new name, and what uses it
   assert.deepEqual(report.conformance.missing, []);
   assert.deepEqual(report.conformance.unexpected, []);
   assert.deepEqual(report.guards, []);
+});
+
+test("a knot that its tag names is renamed in the code, where its tag stays as it is", async (t) => {
+  const tagged = `import { defineApplication, runApplication } from "@openknot-ts/wire";
+import { command, expose } from "@openknot-ts/flow";
+const defineAccess = (tag: string) => {
+  const assign = command()({ tag: \`\${tag}.assign\`, run() { return 1; } });
+  return { commands: { assign } };
+};
+const access = defineAccess("access");
+const nightly = command()({ requirements: { assign: access.commands.assign }, run() { return 2; } });
+const endpoint = expose({ handler: nightly });
+runApplication(defineApplication({ inputs: [endpoint] }));
+`;
+  const { root, selection } = await checkoutOf(t, {}, tagged);
+  const renaming = {
+    action: "modify",
+    kind: "command",
+    name: "access.assign",
+    renamed: "assignCommand",
+    description: "Its name says what it is.",
+    target: { kind: "command", name: "access.assign" },
+  };
+  const patch = await patchOf(root, (text) => text.replaceAll(/\bassign\b(?!`)/g, "assignCommand"), tagged);
+  const report = await judge(root, selection, patch, [renaming]);
+  assert.deepEqual(report.conformance.missing, []);
+  assert.deepEqual(report.conformance.unexpected, []);
+
+  const kept = await patchOf(root, (text) => text.replace("return 1;", "return 3;"), tagged);
+  const other = await judge(root, selection, kept, [renaming]);
+  assert.deepEqual(other.conformance.missing, ["modify command access.assign (app.ts): its new name assignCommand"]);
+});
+
+test("a link that the plan drops and the code keeps is told, and so is one that the code has besides the plan", async (t) => {
+  const { root, selection } = await checkout(t);
+  const answers = (links?: PlannedKnot["links"]): PlannedKnot => ({
+    action: "modify",
+    kind: "command",
+    name: "handler",
+    description: "Answers with another number.",
+    target: { kind: "command", name: "handler" },
+    ...(links ? { links } : {}),
+  });
+  const other = (text: string) => text.replace("return 1;", "return 2;");
+  const { missing, unplannedLink } = texts.architecture;
+  const told = [missing("modify", "command", "handler", unplannedLink("requirements", "outgoing"), "app.ts")];
+
+  const kept = await judge(root, selection, await patchApp(root, other), [answers([])]);
+  assert.deepEqual(kept.conformance.missing, told);
+  const dropped = await patchApp(root, (text) => other(text).replace("requirements: { outgoing }, ", ""));
+  assert.deepEqual((await judge(root, selection, dropped, [answers([])])).conformance.missing, []);
+
+  const added = await patchApp(root, (text) =>
+    other(text)
+      .replace("requirements: { outgoing }", "requirements: { outgoing, more }")
+      .replace("const handler", "const more = publisher<string>();\nconst handler"),
+  );
+  assert.deepEqual((await judge(root, selection, added, [answers()])).conformance.missing, [
+    missing("modify", "command", "handler", unplannedLink("requirements", "more"), "app.ts"),
+  ]);
 });
 
 test("a modify knot whose node is not changed is missing", async (t) => {
@@ -277,7 +284,7 @@ test("a modify knot whose node is not changed is missing", async (t) => {
   // Only the guard changes, which no knot says.
   const report = await judge(root, selection, await patchApp(root, flipPolicy), [handlerKnot]);
 
-  assert.deepEqual(report.conformance.missing, ["modify command handler: a change of the node"]);
+  assert.deepEqual(report.conformance.missing, ["modify command handler (app.ts): a change of the node"]);
   assert.deepEqual(strays(report.conformance), ["app.ts:3 (removed)", "app.ts:3"]);
 });
 
@@ -382,7 +389,10 @@ test("a link is made to the node that the knot names, and not to another node of
       ["app.ts · (module)", "realised"],
     ],
   );
-  assert.deepEqual(report.conformance.missing, ["add expose ep: handler handler"]);
+  assert.deepEqual(report.conformance.missing, [
+    "add expose ep: handler handler",
+    "add expose ep: handler handler, which is not in the plan",
+  ]);
   assert.ok(strays(report.conformance).includes("added command handler (b.ts)"));
 });
 

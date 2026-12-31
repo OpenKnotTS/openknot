@@ -4,6 +4,7 @@ import { texts } from "../src/texts/index.ts";
 import type { LensRef } from "../src/ui/blueprint-data/types.ts";
 import { declaring, definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
 import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
+import { chooseKnot } from "./fixtures/blueprint-search.ts";
 import { plannedKnot, planOf, shownFlow } from "./fixtures/chat.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
@@ -12,7 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 type Row = { id: string; text: string };
 type Knot = {
   name: string;
-  type: string;
+  kind: string;
   identity: string;
   children: string[];
   after?: Record<string, string>;
@@ -27,9 +28,9 @@ const told = reached as (N: Record<string, Knot>, layouts: Layouts, steps: FlowS
 const numbers = toldAt as (narration: { steps: FlowStep[]; at: number }, id: string) => number[];
 const on = goesOn as (N: Record<string, Knot>, layouts: Layouts, id: string) => boolean;
 
-const knot = (kind: keyof typeof texts.blueprint.kinds, name: string, says: Record<string, string[]> = {}): Knot => ({
+const knot = (kind: string, name: string, says: Record<string, string[]> = {}): Knot => ({
   name,
-  type: texts.blueprint.kinds[kind]!,
+  kind,
   identity: kind === "event" ? sharedIdentity(kind, name) : JSON.stringify([kind, "app.ts", `["${name}","()"]`, null]),
   children: [],
   sections: Object.entries(says).map(([key, ids]) => ({
@@ -236,6 +237,46 @@ describe("A flow that the chat shows is narrated on the graph", { skip }, () => 
     assert.equal(await studio.locator(".node.selected").count(), 0);
   });
 
+  test("a key that is held with Ctrl, Alt or Command is not of the page: no step is gone to, and the graph is not zoomed", async (t) => {
+    const { page, studio } = await open(t, { plan: flow() });
+    await start(studio, 3);
+    await studio.locator("#plus").click();
+    await sceneAtRest(studio);
+    const zoom = studio.locator("#zoom");
+    const nearer = await zoom.innerText();
+    assert.notEqual(nearer, "100%");
+    for (const shortcut of ["Alt+ArrowRight", "Meta+ArrowRight", "Control+f", "Control+-", "Control+="]) {
+      await page.keyboard.press(shortcut);
+    }
+    await sceneAtRest(studio);
+    assert.equal(await zoom.innerText(), nearer);
+    assert.equal(await studio.locator("#narration-step").innerText(), "1 / 3");
+
+    await page.keyboard.press("f");
+    await zoom.filter({ hasText: "100%" }).waitFor();
+    await page.keyboard.press("ArrowRight");
+    await at(studio, "2 / 3");
+  });
+
+  test("Escape closes what is over the narration first: the settings, and the search", async (t) => {
+    const { page, studio, state } = await open(t);
+    state.chat.show(flow());
+    await start(studio, 3);
+
+    await studio.locator("#settings-toggle").click();
+    await page.keyboard.press("Escape");
+    await studio.locator("#settings").waitFor({ state: "hidden" });
+    assert.equal(await panel(studio).isVisible(), true);
+
+    await studio.locator("#search-query").fill("end");
+    await page.keyboard.press("Escape");
+    assert.equal(await studio.locator("#search-query").inputValue(), "");
+    assert.equal(await panel(studio).isVisible(), true);
+
+    await page.keyboard.press("Escape");
+    await panel(studio).waitFor({ state: "hidden" });
+  });
+
   test("the flow is shown whole until it starts, and then each knot comes into focus with its number as it is told", async (t) => {
     const { page, studio } = await open(t, {
       plan: flow("Back again", [{ knot: identityOf("access"), text: "Again." }]),
@@ -310,16 +351,46 @@ describe("A flow that the chat shows is narrated on the graph", { skip }, () => 
   test("the panel of the plan tells the flow again, and a flow that is shown again is told by itself", async (t) => {
     const { page, studio, state } = await open(t, { plan: flow() });
     await start(studio, 3);
+    // The panel of the plan says which of the two the graph shows, and is where the user chooses the other.
+    const shows = (what: string) => studio.locator("#plan-shows").getByRole("button", { name: what, exact: true });
+    const { plan: planShown, flow: flowShown } = texts.planPanel.shows;
+    const pressed = async () =>
+      Promise.all([planShown, flowShown].map((what) => shows(what).getAttribute("aria-pressed")));
+    assert.deepEqual(await pressed(), ["false", "true"]);
     await studio.locator("#narration-close").click();
     await panel(studio).waitFor({ state: "hidden" });
-    await studio.locator("#plan-flow").click();
+    assert.deepEqual(await pressed(), ["true", "false"]);
+    await shows(flowShown).click();
     await start(studio, 3);
     await page.keyboard.press("ArrowRight");
     await at(studio, "2 / 3");
+    await shows(planShown).click();
+    await panel(studio).waitFor({ state: "hidden" });
+    assert.deepEqual(await pressed(), ["true", "false"]);
+    await shows(flowShown).click();
+    await start(studio, 3);
 
     const again = flow();
     state.chat.show({ ...again, flow: { ...again.flow!, shown: "later" } });
     await at(studio, "0 / 3");
+  });
+
+  test("the panel of the plan tells the flow on the graph that it is of, whichever one the user went to", async (t) => {
+    const [app, other] = ["app", "other"].map((name) => ({
+      id: `static:flow:${name}.ts`,
+      name,
+      kind: "flow" as const,
+      file: `${name}.ts`,
+      line: 1,
+    }));
+    const { studio } = await open(t, { applications: [app!, other!], plan: flow() });
+    await start(studio, 3);
+    await studio.locator("#application").selectOption(other!.id);
+    await panel(studio).waitFor({ state: "hidden" });
+    await studio.locator('#stage[aria-busy="false"]').waitFor();
+    await studio.locator("#plan-shows").getByRole("button", { name: texts.planPanel.shows.flow, exact: true }).click();
+    await start(studio, 3);
+    assert.equal(await studio.locator("#application").inputValue(), app!.id);
   });
 
   test("a flow goes through the knots that the plan adds, by their names", async (t) => {
@@ -350,9 +421,21 @@ describe("A flow that the chat shows is narrated on the graph", { skip }, () => 
     await panel(studio).waitFor({ state: "hidden" });
     assert.equal(await studio.locator("#graph-view").inputValue(), "flow");
 
-    await studio.locator("#plan-flow").click();
+    await studio.locator("#plan-shows").getByRole("button", { name: texts.planPanel.shows.flow, exact: true }).click();
     await start(studio, 3);
     await studio.locator("#refresh").click();
     await panel(studio).waitFor({ state: "hidden" });
+  });
+
+  test("a graph that is read again during a flow has the knot open that was open before it", async (t) => {
+    const { studio, state } = await open(t);
+    await chooseKnot(studio, "nested");
+    await sceneAtRest(studio);
+    state.chat.show(flow());
+    await start(studio, 3);
+    await studio.locator("#refresh").click();
+    await panel(studio).waitFor({ state: "hidden" });
+    await studio.locator('#stage[aria-busy="false"]').waitFor();
+    assert.equal(await openKnot(studio), "nested");
   });
 });

@@ -4,15 +4,18 @@ import type { Graph, GraphNode } from "../src/graph.ts";
 import { internalDeclarationIdentity, nodeIdentity, parseIdentity, sharedIdentity } from "../src/identity.ts";
 import type { PlanKnot } from "../src/plan-knot.ts";
 import {
+  codedOf,
   decide,
   decisionSchema,
   graphLines,
   mergePlan,
   planContext,
   resolveStored,
+  standingPlan,
   validatePlan,
 } from "../src/plan.ts";
-import type { PlanContext } from "../src/plan.ts";
+import type { PlanContext, Planned } from "../src/plan.ts";
+import { knotKinds } from "../src/relations.ts";
 import { texts } from "../src/texts/index.ts";
 import { unconnectedModel } from "./fixtures/declared.ts";
 import { judge, seen } from "./fixtures/observed.ts";
@@ -544,6 +547,10 @@ test("the last member requires removing the composition and changing every decla
   assert.deepEqual(findingsOf(check([removed(memberRef, unneeded), empty], { current })), [
     texts.plan.finding("group", texts.plan.emptyComposition),
   ]);
+  // A new one groups something too: what it groups is what it is of.
+  assert.deepEqual(findingsOf(check([created("composition", "others")], { current })), [
+    texts.plan.finding("others", texts.plan.emptyComposition),
+  ]);
   // The App is unlinked from what goes, since it keeps its other input.
   const unlinked = planOf(check([removed(memberRef, unneeded), removed(groupRef, unneeded)], { current }));
   assert.deepEqual(unlinked.knots.at(-1)?.links, [{ rel: "inputs", to: identity(other) }]);
@@ -785,7 +792,14 @@ test("Plan moves changeEmail from User to Account and links its caller to the ne
     );
     assert.deepEqual(
       judged.knots,
-      result.architecture.map(({ action, kind, name }) => ({ action, kind, name, status: "realised", missing: [] })),
+      result.architecture.map(({ action, kind, name, target }) => ({
+        action,
+        kind,
+        name,
+        ...(target ? { identity: target.identity } : {}),
+        status: "realised",
+        missing: [],
+      })),
     );
     assert.deepEqual(judged.unexpected, []);
   }
@@ -1121,6 +1135,52 @@ test("every identity that the graph gives a node is read back by the codec, whic
   for (const name of ["renameRole", "role:created", "0123456789ab", "[1,2]", '["guard"]', "a@1:2"]) {
     assert.equal(parseIdentity(name), undefined, name);
   }
+});
+
+test("of the links that a stored knot has, what was decided stays, and the rest is as the code has it now", () => {
+  const context = planContext(graph);
+  const decided = planOf(
+    decide(
+      context,
+      [],
+      said(
+        modified(exposure, { add: [{ rel: "guards", to: "canEdit" }], drop: [{ rel: "guards", to: ref(legacy) }] }),
+        created("guard", "canEdit"),
+      ),
+    ),
+  );
+  const coded = codedOf(context, decided.knots);
+  // The code guards the exposure by another one, in place of one that the plan left as it was, and has another handler.
+  const audited = node(6, "guard", "audited");
+  const other = node(7, "command", "other");
+  const current = {
+    ...graph,
+    definitions: [
+      legacy,
+      node(3, "expose", "roleExposure", [
+        ["guards", legacy.id],
+        ["guards", audited.id],
+        ["handler", other.id],
+      ]),
+      command,
+      operation,
+      audited,
+      other,
+    ],
+  };
+  const now = planContext(current);
+  const { knots } = standingPlan(now, { ...decided, coded });
+  assert.deepEqual(
+    linkSet(knots.find(({ name }) => name === "roleExposure")!.links),
+    linkSet([
+      { rel: "guards", to: "canEdit" },
+      { rel: "guards", to: identity(audited) },
+      { rel: "handler", to: identity(other) },
+    ]),
+  );
+  assert.ok("knots" in validatePlan(now, knots));
+  // Nothing changed: the plan is as it was.
+  assert.deepEqual(standingPlan(context, { ...decided, coded }).knots, decided.knots);
 });
 
 test("a stored link to an event or an error that the graph no longer has ends at the name of its knot, or at no node, and is stale", async () => {
@@ -1591,42 +1651,94 @@ test("a removed knot that is modified comes back as it is in the code, and a mod
   });
 });
 
-test("a change or a removal that the user takes back leaves the plan, and the knot is as in the code", () => {
+test("a change or a removal that the user takes back leaves the plan, with all that followed from it", () => {
   const { general, exposures, at, reply, named } = guarded();
   const [canRead, canWrite] = general;
+  /** What the next decision is made on. */
+  const after = ({ knots, decided = knots }: Planned) => decided;
+  const statuses = ({ knots }: Planned) => knots.map(({ status, name }) => `${status} ${name}`).sort();
   const first = planOf(reply([{ status: "remove", identities: general.map(at), does: "Not needed." }]));
-  // Only one removal is taken back: its knot is no change any more, and the exposure is given its link again.
-  const second = planOf(
-    reply(
-      [
-        { status: "keep", identities: [at(canRead!)] },
-        {
-          ...modified(exposures[0]!, { add: [{ rel: "guards", to: at(canRead!) }] }, at(exposures[0]!)),
-          restates: true,
-        },
-      ],
-      first.knots,
-    ),
+  assert.deepEqual(
+    after(first).map(({ name }) => name),
+    ["canRead", "canWrite"],
   );
-  assert.deepEqual(second.knots.map(({ status, name }) => `${status} ${name}`).sort(), [
-    "modify readRole",
-    "modify writeRole",
-    "remove canWrite",
-  ]);
+  // Only one removal is taken back: its knot is no change any more, and the exposure has its guard again.
+  const second = planOf(reply([{ status: "keep", identities: [at(canRead!)] }], after(first)));
+  assert.deepEqual(statuses(second), ["modify writeRole", "remove canWrite"]);
   assert.deepEqual(named(second.knots, "writeRole"), named(first.knots, "writeRole"));
-  // All of it is taken back for the exposure too, which says nothing of a change that is not there.
-  const third = planOf(reply([{ status: "keep", identities: [at(exposures[0]!)] }], second.knots));
-  assert.deepEqual(third.knots.map(({ name }) => name).sort(), ["canWrite", "writeRole"]);
   // What the plan still removes is still unlinked from a knot that is as in the code: it stays a change.
-  const fourth = planOf(reply([{ status: "keep", identities: [at(exposures[1]!)] }], third.knots));
-  assert.equal(named(fourth.knots, "writeRole").description, texts.plan.lostLink("guards", "canWrite", "Not needed."));
+  const third = planOf(reply([{ status: "keep", identities: [at(exposures[1]!)] }], after(second)));
+  assert.deepEqual(third.knots, second.knots);
+  // What was decided of the exposure itself stays when the removal is taken back, without what followed from the removal.
+  const changed = planOf(
+    reply([{ ...modified(exposures[1]!, {}, at(exposures[1]!)), does: "Is audited." }], after(second)),
+  );
+  const { description, links } = named(changed.knots, "writeRole");
+  assert.equal(description, `Is audited.\n${texts.plan.lostLink("guards", "canWrite", "Not needed.")}`);
+  assert.equal(links.length, 2);
+  const back = planOf(reply([{ status: "keep", identities: [at(canWrite!)] }], after(changed)));
+  assert.deepEqual(statuses(back), ["modify writeRole"]);
+  assert.equal(back.decided, undefined);
+  assert.equal(named(back.knots, "writeRole").description, "Is audited.");
+  assert.equal(named(back.knots, "writeRole").links.length, 3);
   // All of the plan may be taken back.
-  assert.deepEqual(planOf(reply([{ status: "keep", identities: [at(canWrite!), at(exposures[1]!)] }], third.knots)), {
+  assert.deepEqual(planOf(reply([{ status: "keep", identities: [at(canWrite!)] }], after(second))), {
     knots: [],
     architecture: [],
   });
-  assert.deepEqual(findingsOf(reply([{ status: "keep", identities: ["ghost"] }], third.knots)), [
+  assert.deepEqual(findingsOf(reply([{ status: "keep", identities: ["ghost"] }], after(third))), [
     texts.plan.finding("ghost", texts.plan.unknownIdentity("ghost")),
+  ]);
+});
+
+test("a change of an internal declaration that the user takes back leaves the plan", () => {
+  const reader = node(21, "operation", "readLedger");
+  const ledger = {
+    identity: internalDeclarationIdentity("ledger.ts", ["[]", "Ledger"]),
+    name: "Ledger",
+    spans: [],
+    readers: [reader.id],
+    lexicalNames: ["Ledger"],
+    usedOutsideNodes: false,
+    typeOnly: true,
+  };
+  const context = planContext(
+    { ...graph, definitions: [...graph.definitions, reader] },
+    { reserved: [], declarations: [ledger] },
+  );
+  const change = { status: "modify", identities: [ledger.identity], does: "Changes the amount." };
+  const planned = planOf(decide(context, [], said(change)));
+  const kept = decide(context, planned.knots, said({ status: "keep", identities: [ledger.identity] }));
+  assert.deepEqual(planOf(kept).knots, []);
+});
+
+test("a node that a factory returns is called what the page calls it, on its line and where the chat asks for it", () => {
+  const made = { ...node(9, "query", "repository", [["requirements", 5]]), made: "repository.findRole" };
+  const context = planContext({ ...graph, definitions: [...graph.definitions, made] });
+  const line = graphLines(context, []).find((line) => nodeOf(line).ref === refIn(context, made))!;
+  assert.equal(nodeOf(line).name, "repository.findRole");
+  assert.deepEqual(
+    graphLines(context, [], ["repository.findRole"]).map((line) => nodeOf(line).name),
+    ["repository.findRole", "renameRoleOperation"],
+  );
+});
+
+test("a plan can have the first composition of an application, and one in another, and no kind that is not of OpenKnot", () => {
+  const plan = planOf(
+    check([
+      created("composition", "roleExposures", [{ rel: "members", to: ref(exposure) }]),
+      created("composition", "allExposures", [{ rel: "members", to: "roleExposures" }]),
+    ]),
+  );
+  assert.deepEqual(
+    plan.architecture.map(({ kind, name }) => [kind, name]),
+    [
+      ["composition", "roleExposures"],
+      ["composition", "allExposures"],
+    ],
+  );
+  assert.deepEqual(findingsOf(check([created("group", "roles")])), [
+    texts.plan.finding("roles", texts.architecture.unknownKind("group", [...knotKinds])),
   ]);
 });
 

@@ -90,7 +90,13 @@ test("a comment on the composition cannot realise removing a member", async (t) 
     text.replace("expose.compose({ one, two })", "expose.compose({ one, two /* old */ })");
   const report = await judge(root, selection, await patchOf(root, comment, app), [compositionKnot("one")]);
   assert.deepEqual(report.conformance.missing, [
-    texts.architecture.missing("modify", "composition", "group", texts.architecture.unapprovedMember("two")),
+    texts.architecture.missing(
+      "modify",
+      "composition",
+      "group",
+      texts.architecture.unplannedLink("members", "two"),
+      "app.ts",
+    ),
   ]);
 });
 
@@ -100,7 +106,13 @@ test("a comment cannot realise adding an existing declaration to the composition
   const comment = (text: string) => text.replace("expose.compose({ one })", "expose.compose({ one /* kept */ })");
   const report = await judge(root, selection, await patchOf(root, comment, before), [compositionKnot("one", "two")]);
   assert.deepEqual(report.conformance.missing, [
-    texts.architecture.missing("modify", "composition", "group", texts.architecture.missingLink("members", "two")),
+    texts.architecture.missing(
+      "modify",
+      "composition",
+      "group",
+      texts.architecture.missingLink("members", "two"),
+      "app.ts",
+    ),
   ]);
 });
 
@@ -210,6 +222,6 @@ test("an App knot that removes a group does not approve retaining its declared i
   const comment = (text: string) => text.replace("inputs: [group, two]", "inputs: [group, two /* kept */]");
   const report = await judge(root, selection, await patchOf(root, comment, before), knots);
   assert.ok(
-    report.conformance.missing.some((message) => message.includes(texts.architecture.unapprovedInput("group"))),
+    report.conformance.missing.some((message) => message.includes(texts.architecture.unplannedLink("inputs", "group"))),
   );
 });

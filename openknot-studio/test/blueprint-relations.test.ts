@@ -217,6 +217,27 @@ describe(
       assert.equal(await importRole.locator(".node-list-row").count(), 1);
     });
 
+    test("a knot that a plug serves and that publishes says the keys of both, and each opens what it says", async (t) => {
+      const opened = await openPage(started, t, {
+        definitions: [
+          definition(1, "publisher", "roleEvents"),
+          definition(2, "listener", "onRole", [1]),
+          { ...definition(3, "plug", "broker"), references: [2] },
+        ],
+      });
+      const listener = named(opened, "onRole");
+      await listener.waitFor();
+      assert.equal(await listener.getAttribute("aria-keyshortcuts"), "Alt+Enter Alt+E");
+      await listener.press("Alt+e");
+      await opens(opened, "roleEvents");
+      await opened.studio.locator("#back").click();
+      await sceneAtRest(opened.studio);
+      await opened.studio.locator("#overview").click();
+      await sceneAtRest(opened.studio);
+      await named(opened, "onRole").press("Alt+Enter");
+      await opened.studio.locator("#headline").filter({ hasText: "broker" }).waitFor();
+    });
+
     test("the errors of an operation are one knot that counts them, which lists them in place, and one error is a knot of its own", async (t) => {
       const opened = await openPage(started, t, { definitions: definitions(5) });
       const scene = await behavior(opened, ["Role", "save"]);
@@ -278,7 +299,7 @@ describe(
         { kind: "app", name: "app", file: "app.ts", line: 1 },
       );
       const [used] = data.graphLayouts["behavior:operation"]!.roots[0]!.children;
-      assert.deepEqual([used!.section, used!.relation], ["usedBy", "used by"]);
+      assert.equal(used!.section, "usedBy");
     });
 
     test("an operation that is used by no one, and has no model, says no more than it has", async (t) => {

@@ -23,7 +23,7 @@ import type { TestContext } from "node:test";
 export const strays = (
   { unexpected, outside }: Pick<Conformance, "unexpected" | "outside"> = { unexpected: [], outside: [] },
 ) => [
-  ...unexpected.map((entry) => texts.architecture.said(entry)),
+  ...unexpected.map(({ text }) => text),
   ...outside.flatMap(({ path, lines }) =>
     (lines.length ? lines.map((line) => [line]) : [[]]).map((each) =>
       texts.architecture.outside({ path, lines: each }),
@@ -248,6 +248,10 @@ export async function uncoveredBy(
         knots: (side: "base" | "preview") => [knotSpan(side === "base" ? before : after)],
         inspection,
       };
+      for (const side of ["base", "preview"] as const) {
+        const { root, inspect } = inspection(side);
+        assert.ok(inspect.sourceFile(join(root, file)), `the ${side} side reads ${file}`);
+      }
       uncovered = uncoveredLines(
         changedCharacters({ runs: [], pairs: [{ base: file, preview: file }] }, inspection),
         world,

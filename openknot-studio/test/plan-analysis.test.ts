@@ -4,6 +4,7 @@ import {
   analyseInChild,
   containerInChild,
   containersInChild,
+  graphInChild,
   graphProblem,
   inspectSelection,
 } from "../src/plan-analysis.ts";
@@ -11,6 +12,7 @@ import { texts } from "../src/texts/index.ts";
 import { checkout } from "./fixtures/app.ts";
 import { base, checkout as repository } from "./fixtures/conformance.ts";
 import { applicationGraph } from "./fixtures/containers.ts";
+import { files } from "./fixtures/discovery.ts";
 import { declarationOf, temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -102,6 +104,46 @@ test("the Plans of a workspace are read by the one process that is held for it, 
   assert.notDeepEqual(again, first);
   assert.deepEqual(again, JSON.parse(JSON.stringify(await inspectSelection(root, selection))));
   assert.deepEqual(analysing(root), [child]);
+});
+
+test("an import is followed to where it leads now, in a process that has followed it before", async (t) => {
+  const root = await temporaryWorkspace(t, "plan-redirected-");
+  const barrel = (entry: string) =>
+    files(root, {
+      "node_modules/barrel/package.json": JSON.stringify({
+        name: "barrel",
+        type: "module",
+        exports: { types: "./index.d.ts", import: entry },
+      }),
+    });
+  await files(root, {
+    "node_modules/barrel/none.js": "export const command = undefined, expose = undefined;",
+    "node_modules/barrel/flow.js": 'export { command, expose } from "@openknot-ts/flow";',
+    "node_modules/barrel/index.d.ts": 'export { command, expose } from "@openknot-ts/flow";',
+    "app.mts": `import { command, expose } from "barrel";
+import "later";
+const handler = command()({ run() {} });
+export const endpoint = expose({ handler });`,
+  });
+  const kinds = async () => {
+    const { structuredContent } = await graphInChild(root, undefined, new AbortController().signal);
+    return "descriptionGraph" in structuredContent
+      ? structuredContent.descriptionGraph.definitions.map(({ kind }) => kind).sort()
+      : [];
+  };
+  const read = ["command", "expose", "unit-of-work"];
+  await barrel("./none.js");
+  assert.deepEqual(await kinds(), []);
+  await barrel("./flow.js");
+  assert.deepEqual(await kinds(), read);
+
+  // What a read that failed has followed is not known, so the next one does not go on from it.
+  await barrel("./none.js");
+  await files(root, { "node_modules/later/package.json": "{" });
+  await assert.rejects(kinds(), /later/);
+  await barrel("./flow.js");
+  await files(root, { "node_modules/later/package.json": "{}" });
+  assert.deepEqual(await kinds(), read);
 });
 
 test("a target is read as the same graph whether or not the containers of another Flow were found first, and a container as its own", async (t) => {

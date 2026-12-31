@@ -1,10 +1,7 @@
 import { linksOf } from "./focus.js";
-import { kindOfType } from "./model.js";
 
 // The flows that can be narrated, as the steps that they go through. A step is a knot, and the knot before it that it is reached
 // `from`, when the graph links the two. Nothing here touches the page.
-
-const kindOf = (N, id) => kindOfType(N[id].type);
 
 /**
  * The steps from a knot on, each knot once, in depth: what a knot runs, in the order that it runs it, and then who is told of what it
@@ -15,10 +12,7 @@ export function flowFrom(N, layouts, start) {
   const next = Map.groupBy(
     linksOf(N, layouts).filter(
       ({ from, to, flow, removed }) =>
-        flow &&
-        !removed &&
-        kindOf(N, to) !== "error" &&
-        !(kindOf(N, from) === "publisher" && kindOf(N, to) === "event"),
+        flow && !removed && N[to].kind !== "error" && !(N[from].kind === "publisher" && N[to].kind === "event"),
     ),
     ({ from }) => from,
   );

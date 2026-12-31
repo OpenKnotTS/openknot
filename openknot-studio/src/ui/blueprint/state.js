@@ -9,7 +9,9 @@ export const S = {
   plugByPort: {},
   bindingByUnit: {},
   publications: {},
-  rootLayout: { nodes: [], edges: [], labels: [], columns: [], members: {} },
+  rootLayout: { edges: [], labels: [], columns: [], members: {} },
+  // Where the knots and the labels of the overview lie in a view of the aspect that this one has.
+  overview: { nodes: [], labels: [] },
   graphLayouts: {},
   // What the picker of each category lists, which is nothing before the graph is read.
   pickers: Object.fromEntries(categories.map((category) => [category, []])),
@@ -34,6 +36,8 @@ export const S = {
   violations: [],
   target: { kind: "", name: "", summary: "" },
   graphMode: "architecture",
+  // Whether the operations are shown by the models that they work on: the choice of the user, which holds when they are shown again.
+  groupByModel: false,
   // The Application state survives a picker visit to another view; step views instead describe the navigation path.
   savedArchitecture: null,
   W: 0,
@@ -54,13 +58,13 @@ export const S = {
   sprites: new Map(),
   detailsRect: null,
   sourceVisible: false,
-  sourceOpenUri: null,
+  // The identity of the knot whose code a link showed, while the user has not asked for the code themselves.
+  sourceFor: null,
   sourceRenderKey: null,
   // The panel of the plan is open, in whatever view is shown.
   planOpen: false,
   // What the plan says of the knots of the graph that is drawn, by their ids: the status of each, and the reason. Nothing without one.
   plan: null,
-  reviewVisibility: "blur",
   // How a plan is looked at, `focused` or `normal`: the choice of the user, which is kept for every plan that comes after, and for a
   // target that is drawn again.
   planView: "focused",

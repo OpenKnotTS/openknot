@@ -1,21 +1,27 @@
 import type { Making } from "../../making.ts";
+import type { PlanKnot } from "../../plan-knot.ts";
+import type { Hunk } from "../../snapshots.ts";
 import type { BlueprintData } from "../blueprint-data.ts";
 import type { Said } from "../chat.ts";
 
+/**
+ * The whole text of a file of the workspace, its absolute path, the `file:` URL that the host opens it by and what the plan changed in
+ * it, or what is to be told of why it is not read.
+ */
+export type FileRead =
+  | { file: { path: string; uri: string; text: string; changes: Hunk[] }; error?: never }
+  | { error: string; file?: never };
+
 /** What the Blueprint asks of the page that hosts it. */
 type BlueprintHost = {
-  /** Open a source location (`file:` URI with `#L…`) in the IDE. */
+  /** Ask the host to open a link, as the `file:` URL of a source location with its line: why it is not opened is told in the status line. */
   openLink(uri: string): void;
-  /** Whether the host opens links, which a source location is when it is one. */
-  canOpen(): boolean;
-  /** Why the host cannot be asked to open a file now, or nothing when it can: the same as for a link, said as the menu says what it cannot send. */
+  /** Whether the host opens links, whatever the page is doing now. */
+  opensLinks(): boolean;
+  /** Why the host cannot be asked to open a link now, or nothing when it can, said as the menu says what it cannot send. */
   unopenable(): string;
-  /** Ask the host to open the file at the `file:` URL, which may name a line: a refusal is told in the status line. */
-  openFile(url: string): Promise<void>;
-  /** The whole text of a file of the workspace and its absolute path, or what is to be told of why it is not read: the status line is not touched. */
-  readFile(
-    path: string,
-  ): Promise<{ file: { path: string; text: string }; error?: never } | { error: string; file?: never }>;
+  /** Read a file of the workspace; the status line is not touched. */
+  readFile(path: string): Promise<FileRead>;
   /** Tell something in the status line, as an error or not; an empty message clears it. */
   report(message: string, error?: boolean): void;
   /** Why nothing can be said in the chat now, or nothing when it can. */
@@ -30,6 +36,8 @@ type BlueprintHost = {
   mountPlan(panel: HTMLElement): void;
   /** The panel of the plan was opened or closed. */
   planOpened(on: boolean): void;
+  /** A flow is told on the graph, or is not any more. */
+  narrating(on: boolean): void;
   /** Ask the host for the full screen, or for the page inline again when it has the full screen. */
   toggleFullscreen(): void;
 };
@@ -38,7 +46,7 @@ type BlueprintHost = {
 export type PlanItems = Record<
   string,
   {
-    status: "change" | "rename" | "new" | "remove";
+    status: PlanKnot["status"];
     /** The name that the knot has in the code and the one that the plan gives it, whatever else of it changes. */
     renamed: { from: string; to: string } | null;
     reason: string;
@@ -48,15 +56,12 @@ export type PlanItems = Record<
   }
 >;
 
-/** The two views of a plan: the changes on the graph of the application, or only its knots and the links between them. */
-export type PlanView = "normal" | "focused";
-
 export type Blueprint = {
-  /** Draw the graph of a target, keeping the selected knot when it still exists. */
-  load(data: BlueprintData, keep?: string): void;
+  /** Draw the graph of a target with the plan that is of it (see `plan`), in the view that is shown, with the knot `keep` open when that view has it. */
+  load(data: BlueprintData, items: PlanItems | null, keep?: string): void;
   /**
    * Set the plan, whose knots are marked on the graph as new, modified, renamed and removed while its panel is open, or take it away. It is
-   * shown in the view that `view` says, which is the Focused view until the user chooses another; the view that was shown before is
+   * shown in the view that the user chose last for a plan, which is the Focused view until they choose another; the view that was shown before is
    * given back when the plan is taken away, or the panel is closed. `data` is the graph with the plan in it, when that is another.
    */
   plan(items: PlanItems | null, data?: BlueprintData): void;
@@ -64,19 +69,20 @@ export type Blueprint = {
   openPlan(on: boolean): void;
   /** Tell a flow on the graph, step by step, over what is shown. Whether any of its knots is one that is drawn by itself. */
   narrate(title: string, steps: { id: string; text: string }[]): boolean;
+  /** End the flow that is told, if one is: the graph shows what it showed before it. */
+  endNarration(): void;
   /**
    * Select a knot, which may be several knots that are one subject, where the user is: the one that the view that is shown has,
-   * else the first that the Application has, else the first that another view has.
+   * else the first that the Application has, else the first that another view has. With `code`, its code is shown too, for as long
+   * as the knot is open. A file that is open over the graph is closed. Whether a view has any of them.
    */
-  select(ids: string[]): void;
+  select(ids: string[], code?: boolean): boolean;
+  /** Show a whole file of the workspace over the graph, at a line of it. */
+  openFile(path: string, line: number): void;
+  /** The knot that the user has open, which is the one that was open before a flow that is being told. */
   selected(): string | null;
   /** Close the menu of a knot, with what it was opened on: the graph that it was opened on is not the one that is shown. */
   closeMenu(): void;
-  /**
-   * Choose how a plan is looked at, as the switch does: the choice holds for every plan that comes after, and for the graph being
-   * drawn again. A narration has no other view than Focused, so that nothing changes while one is shown.
-   */
-  view(view: PlanView): void;
   /** Show the button of the full screen when the host has one. */
   offerFullscreen(offered: boolean): void;
   /** The settings were applied or the host's theme changed: the colours are read again. */

@@ -13,7 +13,7 @@ import { regroup } from "../regroup.js";
 import { marking, reviewLine, reviewStatus } from "../review-status.js";
 import { reviewState } from "../review.js";
 import { refreshSearch } from "../search.js";
-import { syncSourcePreview } from "../source.js";
+import { settleSource, syncSourcePreview } from "../source.js";
 import { S } from "../state.js";
 import { measureViewTop } from "../view-margin.js";
 import { aim, axesOf, cameraAt, projectFrom } from "./camera.js";
@@ -190,6 +190,7 @@ export function applyFilter() {
 }
 
 export function applyScene({ preserveCamera = false, turn, view = describeView() } = {}) {
+  settleSource();
   peek = null;
   document.body.classList.toggle("review-has-plan", marking());
   layout = layoutScene(view);

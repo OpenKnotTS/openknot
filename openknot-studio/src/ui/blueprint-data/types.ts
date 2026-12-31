@@ -1,7 +1,6 @@
 import type { Field, GraphNode } from "../../graph.ts";
-import type { Category } from "../categories.ts";
+import type { Category, Kinded } from "../categories.ts";
 
-export type Vector = { x: number; y: number; z: number };
 /** The sections of what nothing wires: the models and errors that are unused, and the rest, which is not wired. */
 export type Unwired = "unused" | "notWired";
 /**
@@ -11,6 +10,7 @@ export type Unwired = "unused" | "notWired";
 export type LensRef = {
   id: string;
   children: LensRef[];
+  /** The relation that the knot above has to it, by the name that the graph gives it, when no section says it. */
   relation?: string;
   members?: LensRef[];
   section?: SectionKey;
@@ -22,7 +22,8 @@ export type LensRef = {
 
 /**
  * A line of a section of a knot: what it names, where that is, and the knot that it leads to: `id` is a knot of the view, and
- * `event` is a knot that is opened in Flow, as the publisher of a message and the listener of an event are. A row that is
+ * `event` is a knot that is opened in Flow, as the publisher of a message and the listener of an event are. A row that leads to none
+ * only says its text.
  */
 export type KnotRow = { text: string; detail?: string; title?: string; id?: string; event?: string };
 /**
@@ -65,9 +66,10 @@ export type KnotSection = {
 };
 
 /** A knot of the Blueprint: what the prototype draws of a unit. */
-export type BlueprintKnot = {
+export type BlueprintKnot = Kinded & {
   name: string;
   output?: string;
+  /** What the knot says that it is: the name of its kind, or what it is when it is of no node. */
   type: string;
   icon: string;
   /** Where the knot is, by its short path, or else what it is. It is shown under the name, but where a plug serves the knot. */
@@ -94,7 +96,7 @@ export type BlueprintKnot = {
    */
   expandable?: { text: string; id: string }[];
   /** The relations that the node had and a Plan takes away, which the open knot lists: what each led to, and which relation it was. */
-  removed?: KnotRow[];
+  removed?: { text: string; relation: string; id?: string }[];
   /**
    * The knot is no subject: it says what its owner says as one knot, which is its errors or its metadata, and is
    * there only while its owner is open. It has the look of what it says, which `style` names.
@@ -108,7 +110,7 @@ export type BlueprintKnot = {
   ambiguous?: true;
 };
 
-/** The data the Blueprint draws, in the shape of the prototype's own: knots, their layout and the layers of its lenses. */
+/** The data the Blueprint draws, which says what there is and not where it lies: the knots, the overview and the layers of the categories. */
 export type BlueprintData = {
   target: { kind: string; name: string; summary: string; title?: string };
   N: Record<string, BlueprintKnot>;
@@ -121,11 +123,13 @@ export type BlueprintData = {
   /** What a knot publishes through its publishers: the type of the message, and the publisher. */
   publications: Record<string, { message: string; publisher: string }[]>;
   rootLayout: {
-    nodes: { id: string; p: Vector }[];
     edges: [string, string][];
-    /** The label of a column of the overview has its number; that of a bay has none. */
-    labels: { text: string; count: string; p: Vector; column?: number }[];
-    /** The knots of the left column, the Units of Work in the middle, and the right column: the page lays them out. */
+    /** The label of a column of the overview has its number, and that of a bay of plugs its side. */
+    labels: ({ text: string; count: string } & (
+      | { column: number; side?: never }
+      | { side: "input" | "output"; column?: never }
+    ))[];
+    /** The knots of each column of the overview: what receives input first, then the Units of Work, then the other kinds of inputs. */
     columns: string[][];
     /** What each composition holds, by its knot: the knots that lie below it when it is open. */
     members: Record<string, string[]>;

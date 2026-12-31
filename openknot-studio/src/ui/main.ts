@@ -1,26 +1,29 @@
 import packageJson from "../../package.json" with { type: "json" };
 import type { Selection } from "../application-graph.ts";
-import { refreshedDeclaration, selectionKey } from "../graph.ts";
-import type { ContainerEntry, Graph, GraphNode, TargetKind } from "../graph.ts";
+import { selectionKey } from "../graph.ts";
+import type { ContainerEntry, Graph, TargetKind } from "../graph.ts";
 import type { Progress } from "../making.ts";
 import type { KeptSelection } from "../plan-analysis.ts";
 import type { PlanKnot } from "../plan-knot.ts";
-import type { PlanRecord } from "../plans.ts";
+import type { Place, PlanRecord } from "../plans.ts";
 import type { Project } from "../projects.ts";
 import { reasonOf } from "../reason.ts";
 import { pathText } from "../short-path.ts";
+import type { Hunk } from "../snapshots.ts";
 import type { Opened } from "../studio.ts";
 import { texts } from "../texts/index.ts";
 import { blueprintData, drawnOf, planIdentity, proposedGraph, settled } from "./blueprint-data.ts";
 import type { BlueprintData } from "./blueprint-data.ts";
 import { mountBlueprint } from "./blueprint/index.js";
-import type { PlanItems } from "./blueprint/index.js";
+import type { FileRead, PlanItems } from "./blueprint/index.js";
 import { askOf, hostChat } from "./chat.ts";
+import { mountEscape } from "./keys.ts";
 import { knotIndex } from "./knot-index.ts";
 import { planMarks, planPanel } from "./plan-panel.ts";
 import { followPlan } from "./presentation.ts";
 import type { Presented } from "./presentation.ts";
 import { settingsView } from "./settings.ts";
+import { toolError } from "./tool-error.ts";
 import { App } from "@modelcontextprotocol/ext-apps";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
@@ -115,15 +118,17 @@ const page: {
 /** The page is reading from the start: until it has asked for the graph itself, it has only the replay of the host. */
 const startup = newRead(texts.studio.readingWorkspace, true);
 page.read = startup;
-/** The graph nodes and the knots of the Blueprint, by the ID that it knows them by. */
-let nodes = new Map<string, GraphNode>();
+/** The knots of the Blueprint, by the ID that it knows them by. */
 let knots: BlueprintData["N"] = {};
 /** The plan of the chat, with the flow that it shows, as it was told last. */
 let plan: PlanRecord | undefined;
 /** How far its implementation is, while there is one. */
 let progress: Progress | undefined;
-/** The knots of the plan as they are drawn on the graph, and what they are of, by which it is known whether they are drawn already. */
-let planned: { of: string; knots: PlanKnot[] } | undefined;
+/**
+ * The knots of the plan (`from`), each with the one that is drawn for it on the graph (`knots`), and what they are of, by which it is
+ * known whether they are drawn already.
+ */
+let planned: ({ of: string; from: PlanKnot[] } & Pick<PlanRecord, "knots" | "coded">) | undefined;
 /** Whether the panel of the plan is open: the graph is as it is when it is not. */
 let planOpen = false;
 
@@ -138,8 +143,17 @@ const shown = () =>
     ? page.shown
     : undefined;
 
+/** Whether the host opens links, which a source location is one of. */
+const opensLinks = () => !!app.getHostCapabilities()?.openLinks;
+
+/** Why the host cannot be asked to open a link now, or nothing when it can: it must open them, and the page must have read the graph. */
+const unopenable = () => (!opensLinks() ? texts.fileView.noOpenLinks : !shown() ? texts.studio.notReady : "");
+
+/** Ask the host to open a link; why it is not opened is told in the status line. */
 async function open(uri: string) {
-  if (!shown() || !app.getHostCapabilities()?.openLinks) {
+  const unopened = unopenable();
+  if (unopened) {
+    report(unopened, true);
     return;
   }
   try {
@@ -150,41 +164,29 @@ async function open(uri: string) {
   }
 }
 
-/** Why the host cannot be asked to open a link now, or nothing when it can: it says whether it opens them, and this page must have read the graph. */
-const unopenable = () =>
-  !app.getHostCapabilities()?.openLinks ? texts.fileView.noOpenLinks : !shown() ? texts.studio.notReady : "";
-
-/** The host is asked to open a file, as it is for a source location; a refusal is told in the status line, and is not dropped. */
-async function openFile(url: string) {
-  const unopened = unopenable();
-  if (unopened) {
-    report(unopened, true);
-    return;
-  }
-  await open(url);
-}
-
 /**
- * The whole text of a file of the workspace and its absolute path, read by the tool of the server that is for this page: the
- * file, or what is to be told of why it is not. The status line is not touched here: the answer may be to a request that is not
- * wanted any more, and whoever asked decides whether it is told.
+ * Read a file of the workspace by the tool of the server that is for this page. The status line is not touched here: the answer may be
+ * to a request that is not wanted any more, and whoever asked decides whether it is told.
  */
-async function readFile(
-  path: string,
-): Promise<{ file: { path: string; text: string }; error?: never } | { error: string; file?: never }> {
+async function readFile(path: string): Promise<FileRead> {
   if (!tools()) {
     return { error: texts.problems.noServerTools };
   }
   try {
-    const result = await app.callServerTool({ name: "studio_source_file", arguments: ofProject({ path }) });
+    const result = await app.callServerTool({
+      name: "studio_source_file",
+      arguments: ofProject({ path, ...(plan?.work ? { planId: plan.id } : {}) }),
+    });
     if (result.isError) {
-      throw new Error(result.content.find((block) => block.type === "text")?.text ?? texts.fileView.unreadable);
+      throw toolError(result);
     }
-    const file = result.structuredContent as { path?: unknown; text?: unknown } | undefined;
-    if (typeof file?.path !== "string" || typeof file.text !== "string") {
+    const file = result.structuredContent as
+      | { path?: unknown; uri?: unknown; text?: unknown; changes?: Hunk[] }
+      | undefined;
+    if (typeof file?.path !== "string" || typeof file.uri !== "string" || typeof file.text !== "string") {
       throw new Error(texts.fileView.unreadable);
     }
-    return { file: { path: file.path, text: file.text } };
+    return { file: { path: file.path, uri: file.uri, text: file.text, changes: file.changes ?? [] } };
   } catch (error) {
     return { error: texts.fileView.notRead(reasonOf(error)) };
   }
@@ -224,8 +226,9 @@ const unsendable = () => (!chat.listens() ? texts.problems.noMessages : !shown()
 
 const panel = planPanel({
   focus: (knot) => void focusPlanned(knot),
-  replay: () => tellFlow(),
-  close: () => blueprint.openPlan(false),
+  open: (place) => void openPlace(place),
+  plan: () => blueprint.endNarration(),
+  flow: () => void showFlow(),
 });
 
 const blueprint = mountBlueprint({
@@ -236,9 +239,8 @@ const blueprint = mountBlueprint({
     }
   },
   openLink: (uri) => void open(uri),
-  canOpen: () => !!app.getHostCapabilities()?.openLinks,
+  opensLinks,
   unopenable,
-  openFile,
   readFile,
   report,
   unsendable,
@@ -253,14 +255,16 @@ const blueprint = mountBlueprint({
   knotsOf,
   selected: (id) => chat.select(id === null ? undefined : knots[id]),
   mountPlan: panel.mount,
+  narrating: (on) => panel.narrating(on),
   planOpened: (on) => {
     planOpen = on;
     drawPlan();
   },
 });
 
-/** Whether the plan of the chat is of what is drawn. */
-const planShown = () => !!plan && !!page.shown && selectionKey(plan.selection) === selectionKey(page.shown.selection);
+/** Whether a graph is the one that is drawn. */
+const isShown = (selection: Selection) =>
+  !!page.shown && selectionKey(selection) === selectionKey(page.shown.selection);
 
 /**
  * The plan as it is drawn on a graph, while its panel is open: nothing when it is of another graph. Once it is implemented its knots
@@ -270,8 +274,9 @@ function plannedOn({ graph, selection }: Shown): typeof planned {
   if (!planOpen || !plan?.knots.length || selectionKey(plan.selection) !== selectionKey(selection)) {
     return undefined;
   }
-  const wanted = plan.work ? settled(graph, plan.knots) : plan.knots;
-  return { of: JSON.stringify([selectionKey(selection), isWritten(graph), wanted]), knots: wanted };
+  // Until then what the code gets or loses is not of the plan, and from then on all of it is what the plan is compared with.
+  const wanted = plan.work ? { knots: settled(graph, plan.knots) } : { knots: plan.knots, coded: plan.coded };
+  return { of: JSON.stringify([selectionKey(selection), isWritten(graph), wanted]), from: plan.knots, ...wanted };
 }
 /** Whether the graph is that of the code that the plan was done in: there is nothing of the plan to draw over it. */
 const isWritten = (graph: Graph) => !!plan?.done && plan.work?.directory === graph.root;
@@ -283,16 +288,28 @@ function drawPlan() {
   }
   const next = plannedOn(page.shown);
   const data = next?.of === planned?.of ? undefined : projectGraph(page.shown);
-  markPlan(data);
+  blueprint.plan(planItems(), data);
 }
-function markPlan(data?: BlueprintData) {
+/** What the plan that is drawn says of the knots of the graph: nothing when none is. */
+function planItems(): PlanItems | null {
+  if (!planned) {
+    return null;
+  }
   const items: PlanItems = {};
-  for (const { identity, item } of planMarks(planned?.knots ?? [], progress, !!plan?.done)) {
+  for (const { identity, item } of planMarks(planned.knots, progress, !!plan?.done)) {
     for (const id of knotsOf(identity)) {
       items[id] = item;
     }
   }
-  blueprint.plan(planned ? items : null, data);
+  return items;
+}
+
+/** What the plan calls a knot, by which its links, its comparison and its flow name it: its identity, or the name of one that it adds. */
+const calledIn = ({ identity, name }: PlanKnot) => identity ?? name;
+/** The knots that are drawn for what the plan calls one, which the code may have by another identity by now. */
+function drawnFor(called: string) {
+  const drawn = planned?.knots[planned.from.findIndex((knot) => calledIn(knot) === called)];
+  return knotsOf(drawn ? planIdentity(drawn) : called);
 }
 
 /** Open a knot of the plan on the graph that the plan is of. */
@@ -301,8 +318,7 @@ async function focusPlanned(knot: PlanKnot) {
     return;
   }
   await choose(plan.selection);
-  const at = plan.knots.indexOf(knot);
-  const ids = knotsOf(planIdentity(planned?.knots[at] ?? knot));
+  const ids = drawnFor(calledIn(knot));
   if (ids.length) {
     blueprint.select(ids);
   } else {
@@ -310,16 +326,39 @@ async function focusPlanned(knot: PlanKnot) {
   }
 }
 
-/** Tell the flow that the chat shows, on the graph that it is of. A knot that the plan adds is called by its name. */
-function tellFlow() {
-  if (!plan?.flow || !planShown()) {
+/**
+ * Go to what an entry of the comparison is of, on the graph that the plan is of: its knot, with its code shown, and else its file at
+ * its line.
+ */
+async function openPlace({ knot, path, line = 1 }: Place) {
+  if (!plan) {
     return;
   }
-  const now = new Map(
-    (planned?.knots ?? []).map((knot, at) => [plan!.knots[at]!.identity ?? plan!.knots[at]!.name, planIdentity(knot)]),
-  );
+  await choose(plan.selection);
+  if (blueprint.select(knot === undefined ? [] : drawnFor(knot), true)) {
+    return;
+  }
+  if (path !== undefined) {
+    blueprint.openFile(path, line);
+  } else {
+    report(texts.attachments.gone, true);
+  }
+}
+
+/** Go to the graph that the flow of the chat is of, and tell the flow there. */
+async function showFlow() {
+  if (plan?.flow) {
+    await choose(plan.flow.selection ?? plan.selection);
+    tellFlow();
+  }
+}
+/** Tell the flow that the chat shows, when the graph that it is of is the one that is drawn. */
+function tellFlow() {
+  if (!plan?.flow || !isShown(plan.flow.selection ?? plan.selection)) {
+    return;
+  }
   const steps = plan.flow.steps.flatMap(({ knot, text }) => {
-    const [id] = knotsOf(now.get(knot) ?? knot);
+    const [id] = drawnFor(knot);
     return id === undefined ? [] : [{ id, text }];
   });
   const told = blueprint.narrate(plan.flow.title, steps);
@@ -350,6 +389,7 @@ async function present(shownNow: Presented) {
   panel.progress(next, far);
   const compared = JSON.stringify(next?.comparison) !== JSON.stringify(before?.comparison);
   const flows = !!next?.flow && !toldFlows.has(next.flow.shown);
+  planToggle.hidden = !next;
   // The panel does not wait for the graph, which takes the plan when it is drawn.
   if (!next) {
     blueprint.openPlan(false);
@@ -430,6 +470,7 @@ const settings = settingsView(app, {
   report: reportSettings,
   tools: () => tools(),
 });
+mountEscape();
 // The page has its themes from the first moment, and again when the settings or the host's theme say otherwise.
 settings.apply();
 
@@ -467,9 +508,6 @@ function dataOf(result: CallToolResult): ResultData {
   }
   return data;
 }
-function toolError(result: CallToolResult): Error {
-  return new Error(result.content.find((block) => block.type === "text")?.text ?? texts.problems.noKnot);
-}
 /** A frame has been painted: the callback of the first runs before its paint, so the one that it asks for runs after it. */
 const painted = () =>
   new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -481,10 +519,10 @@ function graphOf(data: ResultData): Graph {
   return data.descriptionGraph;
 }
 
-/** The current drawing before its selection or graph is replaced. */
+/** The knot that is open, and the selection that it is drawn for, before the graph is replaced. */
 function snapshot() {
-  const node = nodes.get(blueprint.selected() ?? "");
-  return page.shown && node ? { key: selectionKey(page.shown.selection), graph: page.shown.graph, node } : undefined;
+  const knot = knots[blueprint.selected() ?? ""];
+  return page.shown && knot ? { key: selectionKey(page.shown.selection), identity: knot.identity } : undefined;
 }
 
 /** The chooser of containers: what is being found, or the containers of the Flow and the one that is selected. */
@@ -508,11 +546,8 @@ function projectGraph({ graph, entry, selection }: Shown) {
   // The nodes of the knots of a plan are drawn with the graph of the target that they are of.
   const view =
     planned && !isWritten(graph)
-      ? proposedGraph(graph, planned.knots)
+      ? proposedGraph(graph, planned.knots, planned.coded)
       : { graph, descriptions: undefined, removed: undefined };
-  nodes = new Map(
-    [...view.graph.definitions, ...(view.graph.app ? [view.graph.app] : [])].map((node) => [`n${node.id}`, node]),
-  );
   const data = blueprintData(view.graph, entry, view.descriptions, view.removed);
   knots = data.N;
   idsOf = knotIndex(knots);
@@ -521,28 +556,25 @@ function projectGraph({ graph, entry, selection }: Shown) {
 
 /** Draw the graph of a selection, keeping the knot that was selected when the same selection is drawn again. */
 function show(next: Shown, previous?: ReturnType<typeof snapshot>) {
-  const { entry, graph, selection } = next;
-  const key = selectionKey(selection);
-  const kept = previous?.key === key ? refreshedDeclaration(previous.node, graph, previous.graph) : undefined;
+  const { entry, selection } = next;
   renderContainers();
   select.value = entry.id;
   select.title = select.selectedOptions[0]?.title || entry.name;
   const data = projectGraph(next);
-  blueprint.load(data, kept ? `n${kept.id}` : undefined);
-  markPlan();
+  const [kept] = previous?.key === selectionKey(selection) ? knotsOf(previous.identity) : [];
+  blueprint.load(data, planItems(), kept);
 }
 
 /** Draw nothing: what was drawn is of another folder than the one that the page says that it is of. */
 function clearDrawing() {
   planned = undefined;
-  nodes = new Map();
   const data = {
     ...drawnOf({ definitions: [], problems: [] }),
     target: { kind: "", name: "", summary: "", title: "" },
   };
   knots = data.N;
   idsOf = knotIndex(knots);
-  blueprint.load(data);
+  blueprint.load(data, null);
 }
 
 /** What a tool that reads the project is asked with. */
@@ -707,8 +739,13 @@ async function drawKept(read: Read, wanted: { [Name in keyof Selection]?: string
   page.containers = kept.containers
     ? { status: "ready", entries: kept.containers }
     : { status: "loading", entries: [] };
-  page.selection = { applicationId: id, ...(kept.container ? { container: wanted.container } : {}) };
-  page.shown = { entry: flow.entry, graph: kept.container ?? flow.graph, selection: page.selection };
+  // A container that was not kept is drawn when it is read, and its Flow until then.
+  page.selection = { applicationId: id, ...(wanted.container ? { container: wanted.container } : {}) };
+  page.shown = {
+    entry: flow.entry,
+    graph: kept.container ?? flow.graph,
+    selection: kept.container ? page.selection : { applicationId: id },
+  };
   show(page.shown);
   if (kept.current) {
     report("");
@@ -915,7 +952,7 @@ async function follow(opened: Opened) {
       progress = next;
       panel.progress(plan, next);
       if (planned) {
-        markPlan();
+        blueprint.plan(planItems());
       }
     },
     async changed(shown) {

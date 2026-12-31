@@ -11,7 +11,7 @@
     <span class="file-view-lines" id="file-view-lines"></span>
     <button type="button" class="file-view-close" id="file-view-close"></button>
   </div>
-  <pre class="file-view-pre" id="file-view-pre" tabindex="0"><code id="file-view-code"></code></pre>
+  <pre class="code-view" id="file-view-pre" tabindex="0"><code id="file-view-code"></code></pre>
 </section>
 <section class="narration" id="narration" role="dialog" aria-modal="false" aria-labelledby="narration-title" hidden>
   <div class="narration-head">
@@ -39,7 +39,7 @@
         <path d="m6 9 6 6 6-6" />
       </svg>
     </button>
-    <div class="leaf-info" id="leaf-info"></div>
+    <div class="leaf-info" id="leaf-info" hidden></div>
   </div>
   <div class="hud-right">
     <label id="containers-control" hidden
@@ -65,11 +65,19 @@
       </div>
     </div>
     <label id="operation-grouping" hidden><input type="checkbox" id="group-by-model" /><span></span></label>
+    <button id="overview" class="btn" title="Return to overview">
+      <svg viewBox="0 0 24 24">
+        <rect x="3" y="3" width="7" height="7" />
+        <rect x="14" y="3" width="7" height="7" />
+        <rect x="3" y="14" width="7" height="7" />
+        <rect x="14" y="14" width="7" height="7" /></svg
+      >Overview
+    </button>
     <button class="btn" id="review-options-toggle" popovertarget="review-options">Filters</button>
     <div id="review-options" hidden>
       <select id="review-visibility" aria-label="Review visibility" title="Choose how to display unrelated knots">
         <option value="all">Show all</option>
-        <option value="blur" selected>Blur others</option>
+        <option value="blur">Blur others</option>
         <option value="hide">Hide others</option>
       </select>
       <div id="review-status-filters" role="group" aria-label="Review status visibility"></div>

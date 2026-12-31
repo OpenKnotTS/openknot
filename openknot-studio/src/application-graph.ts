@@ -5,7 +5,7 @@ import type { Knot } from "./knot.ts";
 import { pairLayers } from "./pairing.ts";
 import type { Pair } from "./pairing.ts";
 import type { ContainerMatch, SourceInspection, Target } from "./static-graph.ts";
-import { targetClass, withStaticTargets } from "./static-graph.ts";
+import { withStaticTargets } from "./static-graph.ts";
 import { texts } from "./texts/index.ts";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -15,7 +15,7 @@ import { z } from "zod";
 export const selectionSchema = z.strictObject({ applicationId: z.string(), container: z.string().optional() });
 export type Selection = z.infer<typeof selectionSchema>;
 
-/** The structured content of the `graph` tool: the Flow and Behavior targets, and the selected one's knot with its graph or error. */
+/** The structured content of the `studio_graph` tool: the Flow and Behavior targets, and the selected one's knot with its graph or error. */
 export const graphSchema = knotSchema.partial().extend({
   applications: z.array(
     z.object({
@@ -200,12 +200,13 @@ export function matchTargets<A extends Matchable, B extends Matchable>(
   after: B[],
   renames: Map<string, string>,
 ): Pair<A, B>[] {
-  const localId = (target: Matchable) => target.id.slice(`static:${targetClass(target)}:${target.file}:`.length);
   // A target is what its ID says, wherever its file moved: a container, by its declaration, its application and its rank.
   return pairLayers(before, after, [
     {
-      key: (target, old) =>
-        JSON.stringify([targetClass(target), (old && renames.get(target.file)) || target.file, localId(target)]),
+      key: ({ id, file }, old) => {
+        const moved = old ? renames.get(file) : undefined;
+        return moved === undefined ? id : id.replace(`:${file}:`, () => `:${moved}:`);
+      },
       equivalent: true,
     },
   ]);

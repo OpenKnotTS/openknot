@@ -4,7 +4,7 @@ import { mappedSourceFile } from "../src/source-map.ts";
 import { files, pick, run, tsc, workspace } from "./fixtures/discovery.ts";
 import { assertUnconnected } from "./fixtures/graph.ts";
 import { connectStudio, serverPath } from "./fixtures/studio.ts";
-import { declarationOf, staticTargets } from "./fixtures/workspace.ts";
+import { declarationOf, packageManifest, staticTargets } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -242,7 +242,7 @@ export const app = defineApplication({ modules: [provideFlow([independent, ports
         known ? [] : ["independent", "kept"],
       );
       assert.ok(
-        graph.problems.some((problem) => problem.includes(known ? "invalid export 'bad'" : "cannot be resolved")),
+        graph.problems.some(({ message }) => message.includes(known ? "invalid export 'bad'" : "cannot be resolved")),
       );
       if (namespace) {
         await writeFile(
@@ -331,7 +331,7 @@ export const app = defineApplication({ modules: [provideFlow([independent, ports
       const { graph } = await pick(root, "static:app:", "main.mts");
       assert.deepEqual(graph.inputs, []);
       assert.ok(
-        graph.problems.some((message) => message.includes(problem)),
+        graph.problems.some(({ message }) => message.includes(problem)),
         JSON.stringify(graph.problems),
       );
     });
@@ -698,7 +698,10 @@ console.log(graph.definitions.filter(node => node.kind === "expose" && node.role
         }
         if (fixture.rejects) {
           assert.match(
-            graph.problems.join("\n").replace("does not accept guard", "does not accept a guard"),
+            graph.problems
+              .map(({ message }) => message)
+              .join("\n")
+              .replace("does not accept guard", "does not accept a guard"),
             fixture.rejects,
           );
         }
@@ -954,7 +957,7 @@ export const two = expose({ handler: unknown });`,
   );
   // The getter replaced `old`, which is a unit that the code declares, and so a node that nothing requires.
   assertUnconnected(graph, "old");
-  assert.match(graph.problems.join("\n"), /cannot be resolved statically.*JSON\.parse/);
+  assert.match(graph.problems.map(({ message }) => message).join("\n"), /cannot be resolved statically.*JSON\.parse/);
 });
 
 test("installed ESM namespace exports follow the runtime Wire namespace", async (t) => {
@@ -984,7 +987,7 @@ test("installed ESM namespace exports follow the runtime Wire namespace", async 
     ["main.mts"],
   );
   assert.deepEqual(targets[0]?.graph.inputs, []);
-  assert.ok(!targets[0]?.graph.problems.some((problem) => problem.includes("cannot be resolved")));
+  assert.ok(!targets[0]?.graph.problems.some(({ message }) => message.includes("cannot be resolved")));
 });
 
 test("exposure getters resolve the handler, view and guards without splitting the Flow", async (t) => {
@@ -1025,5 +1028,30 @@ export const uncertain = expose({ ...{ handler }, get handler() { return JSON.pa
       .find((node) => node.names.includes("uncertain"))
       ?.dependencies.some((edge) => edge.name === "handler" && edge.id),
   );
-  assert.match(graph.problems.join("\n"), /cannot be resolved statically.*JSON\.parse/);
+  assert.match(graph.problems.map(({ message }) => message).join("\n"), /cannot be resolved statically.*JSON\.parse/);
+});
+
+test("a workspace that a bundler loads is read, whatever its package says and whether a barrel is named by its file or its folder", async (t) => {
+  for (const manifest of [{}, { type: "module" }, { type: "commonjs" }]) {
+    for (const module of [undefined, "ESNext", "Preserve"]) {
+      for (const specifier of ["@openknot-ts/flow", "./barrel", "./barrel/index", "./barrel/index.ts"]) {
+        const root = await workspace(t, "studio-bundled-");
+        await files(root, {
+          "package.json": packageManifest(manifest),
+          "tsconfig.json": JSON.stringify({
+            compilerOptions: { module, moduleResolution: "Bundler", noEmit: true, allowImportingTsExtensions: true },
+            include: ["**/*.ts"],
+          }),
+          "barrel/index.ts": 'export { command, expose, provideFlow } from "@openknot-ts/flow";',
+          "flow.ts": `import { command, expose, provideFlow } from "${specifier}";
+const handler = command()({ run() {} }); export const endpoint = expose({ handler }); export const flow = provideFlow({ endpoint });`,
+        });
+        assert.deepEqual(
+          (await staticTargets(root)).map(({ application }) => application.kind),
+          ["flow"],
+          `${manifest.type}, ${module}, ${specifier}`,
+        );
+      }
+    }
+  }
 });

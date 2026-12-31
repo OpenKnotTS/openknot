@@ -1,11 +1,13 @@
-import { isScriptSource } from "./commonjs-snapshot.ts";
+import { isScriptSource } from "./analysis-inputs.ts";
 import { parseIdentity } from "./identity.ts";
+import { isMissing } from "./missing.ts";
 import type { PlanKnot } from "./plan-knot.ts";
 import { changedSince, textThen } from "./snapshots.ts";
 import { isTestFile } from "./test-files.ts";
 import { texts } from "./texts/index.ts";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { parseSync, Visitor } from "oxc-parser";
 import { z } from "zod";
 
 /**
@@ -30,25 +32,35 @@ type Declared = ReadonlyMap<string, { text: string; at: number }>;
 /** What is read of a changed source file: when it was written, what it declares, and the names whose placeholder it has. */
 type Written = { at: number; declares: Declared; left: ReadonlySet<string> };
 
-const namesIn = (text: string, pattern: RegExp) => new Set([...text.matchAll(pattern)].map(([, name]) => name!));
-/** Where a statement of the module, or a comment before one, begins: at the start of a line, with nothing that closes the one before. */
-const statement = /^(?=[^\s)\]}])/m;
-const declared = /\b(?:const|let|function|class)\s+([\w$]+)/g;
 const unwritten = new RegExp(`${texts.plan.placeholder}([\\w$]+(?:\\.[\\w$]+)*)`, "g");
 
-/** A source file as it was written at `at`: a declaration that `before` has as it is was not written then. */
-function writtenAt(at: number, text: string, before?: Declared): Written {
+/** What a source file declares, a type among them since an event is one, by name: the text of each declaration, of all of one name. */
+function declarationsOf(file: string, text: string): ReadonlyMap<string, string> {
   const declarations = new Map<string, string>();
-  for (const part of text.replaceAll("\r\n", "\n").split(statement)) {
-    for (const name of namesIn(part, declared)) {
-      declarations.set(name, (declarations.get(name) ?? "") + part.trimEnd());
+  type Declaration = { id: { type: string; name?: string } | null; start: number; end: number };
+  const declare = ({ id, start, end }: Declaration) => {
+    if (id?.type === "Identifier") {
+      declarations.set(id.name!, (declarations.get(id.name!) ?? "") + text.slice(start, end));
     }
-  }
+  };
+  new Visitor({
+    VariableDeclarator: declare,
+    FunctionDeclaration: declare,
+    ClassDeclaration: declare,
+    TSInterfaceDeclaration: declare,
+    TSTypeAliasDeclaration: declare,
+  }).visit(parseSync(file, text).program);
+  return declarations;
+}
+
+/** A source file as it was written at `at`: a declaration that `before` has as it is was not written then. */
+function writtenAt(file: string, at: number, text: string, before?: Declared): Written {
+  const declarations = declarationsOf(file, text.replaceAll("\r\n", "\n"));
   const declares = [...declarations].map(([name, own]) => {
     const same = before?.get(name);
     return [name, same?.text === own ? same : { text: own, at }] as const;
   });
-  return { at, declares: new Map(declares), left: namesIn(text, unwritten) };
+  return { at, declares: new Map(declares), left: new Set([...text.matchAll(unwritten)].map(([, name]) => name!)) };
 }
 
 /**
@@ -67,8 +79,10 @@ export function makingIn(workspace: string, start: string) {
   function before(file: string) {
     const kept =
       then.get(file) ??
-      textThen(start, file).then((text) => (text === undefined ? undefined : writtenAt(0, text).declares));
+      textThen(start, file).then((text) => (text === undefined ? undefined : writtenAt(file, 0, text).declares));
     then.set(file, kept);
+    // What could not be read this time is read again the next.
+    kept.catch(() => then.delete(file));
     return kept;
   }
 
@@ -91,9 +105,9 @@ export function makingIn(workspace: string, start: string) {
             }
             // What was not written a moment ago is not being written, whatever of it changed.
             const earlier = last?.declares ?? (at > Date.now() - writingMs ? await before(file) : undefined);
-            return [file, writtenAt(at, await readFile(path, "utf8"), earlier)] as const;
+            return [file, writtenAt(file, at, await readFile(path, "utf8"), earlier)] as const;
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            if (isMissing(error)) {
               return [file, undefined] as const;
             }
             throw error;

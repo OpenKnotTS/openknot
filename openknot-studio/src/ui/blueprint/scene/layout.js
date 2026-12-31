@@ -2,7 +2,7 @@ import { texts } from "../../../texts/index.ts";
 import { childZ, columnPitch, markerWorld, rowPitch } from "../../knot-size.ts";
 import { edgeMap, roleExposure } from "../edges.js";
 import { arrange, blocksOf, frameBlocks, hiddenOf, onPage } from "../kind-blocks.js";
-import { holdersOf, knotType, hierarchy, isUow, ofView, unsaid } from "../model.js";
+import { holdersOf, hierarchy, isUow, ofView, unsaid } from "../model.js";
 import { reviewStatus } from "../review-status.js";
 import { S } from "../state.js";
 import { countsOf, levelOf, windowLevel } from "./levels.js";
@@ -20,7 +20,7 @@ function offsets(owner, expanded) {
         return { x: 0, y: -3.55 - i * 3.4, lift: 0 };
       }
       const { x, y, z, index } = cells.get(key);
-      return { x, y, lift: z ?? (S.N[owner.id].type === knotType.expose && !owner.alternate ? 0 : childZ(index)) };
+      return { x, y, lift: z ?? (S.N[owner.id].kind === "expose" && !owner.alternate ? 0 : childZ(index)) };
     });
   }
   return children.map((_, i) => ({
@@ -104,7 +104,7 @@ function routedLinks(edges, frameOf) {
     if (!same) {
       links.set(key, { ...edge, source: edge.a, destination: edge.b, a, b, told: isTold(edge) });
     } else {
-      same.label = same.label === edge.label ? same.label : null;
+      same.relation = same.relation === edge.relation ? same.relation : null;
       same.removed ||= edge.removed;
       same.told ||= isTold(edge);
     }
@@ -373,7 +373,7 @@ export function layoutScene(view) {
       if (!o.parent && isUow(o.id) && slots.has(key)) {
         frames.push({ key: key + "|scope", style: "scope", keys: [key] });
       }
-      if (S.N[o.id].type !== knotType.expose || !slots.has(key)) {
+      if (S.N[o.id].kind !== "expose" || !slots.has(key)) {
         continue;
       }
       const children = new Set(o.children.filter((child) => facing.has(child) && slots.has(child)));

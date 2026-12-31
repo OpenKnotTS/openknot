@@ -1,6 +1,5 @@
 import { graphResult, withApplicationGraphs } from "../../src/application-graph.ts";
 import type { Selection } from "../../src/application-graph.ts";
-import { selectionArguments } from "../../src/graph.ts";
 import type { ContainerEntry, Graph, Launch } from "../../src/graph.ts";
 import { withStaticTargets } from "../../src/static-graph.ts";
 import assert from "node:assert/strict";
@@ -67,11 +66,17 @@ export const firstContainer = async (root: string) => {
   return first;
 };
 
+/** What a tool is given of what the picker offers, which says more of it. */
+const selectionOf = ({ applicationId, container }: Selection): Selection => ({
+  applicationId,
+  ...(container === undefined ? {} : { container }),
+});
+
 /** The first Flow or Behavior target of a checkout, as a selection: what a checkout with no launch is tested with. */
 export async function targetSelection(root: string) {
   const [target] = await selectionsOf(root);
   assert.ok(target, "the checkout has a target");
-  return selectionArguments(target);
+  return selectionOf(target);
 }
 
 /**
@@ -84,5 +89,5 @@ export async function containerSelections(root: string, file?: string) {
   assert.ok(flow, "the checkout has a Flow");
   const container = offered.find((one) => one.container !== undefined && (file === undefined || one.file === file));
   assert.ok(container, `${file ?? "the checkout"} holds a container`);
-  return { flow: selectionArguments(flow), selection: selectionArguments(container) };
+  return { flow: selectionOf(flow), selection: selectionOf(container) };
 }

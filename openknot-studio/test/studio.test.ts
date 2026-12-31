@@ -1,14 +1,16 @@
+import { internalDeclarationIdentity } from "../src/identity.ts";
+import type { Analysis } from "../src/plan-analysis.ts";
 import type { Decision } from "../src/plan.ts";
+import { PlanStore } from "../src/plans.ts";
 import { Studio } from "../src/studio.ts";
-import type { Subject } from "../src/studio.ts";
 import { texts } from "../src/texts/index.ts";
-import { checkout, containerCheckouts, source } from "./fixtures/app.ts";
+import { checkout, containerCheckouts, source, twoLaunches } from "./fixtures/app.ts";
 import { git } from "./fixtures/conformance.ts";
 import { connectStudio } from "./fixtures/studio.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { realpath, rm, writeFile } from "node:fs/promises";
+import { readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { suite, test } from "node:test";
 
@@ -19,7 +21,7 @@ const studio = new Studio();
 const planned = async () => (await studio.presentation())?.plan;
 
 /** What a chat reads: the graph as it is told, what tells it from another, and the reference of a node by its kind and name. */
-async function reading(subject: Subject) {
+async function reading(subject: Parameters<Studio["read"]>[0]) {
   const text = await studio.read(subject, signal);
   const graph = /^graph: (.+)$/m.exec(text)![1]!;
   const reference = (kind: string, name: string) =>
@@ -100,17 +102,23 @@ suite("Studio, as the chat of a host uses it", () => {
 
     const started = await studio.start(plan, signal);
     assert.deepEqual([started.through, started.worktree], ["container", await realpath(root)]);
+    // A file has nothing against what it was when the implementation started, until it is written.
+    const file = join(await realpath(root), "app.ts");
+    assert.deepEqual((await studio.source(plan, file)).changes, []);
     // Nothing is written yet. What the files say is told as they are, and the page asks for it again and again.
     const far = async () => (await studio.presentation())?.progress;
     assert.deepEqual(await far(), { step: "wire", knots: ["waiting", "waiting", "waiting", "waiting"] });
     const before = await studio.compare({ ...plan, step: "wire" }, signal);
     assert.equal(before.agreed, false);
-    assert.ok(
-      before.missing.includes(texts.architecture.missing("add", "command", "close", texts.architecture.missingNode)),
-    );
+    const unmade = texts.architecture.missing("add", "command", "close", texts.architecture.missingNode);
+    assert.ok(before.missing.includes(unmade));
+    // The chat is told the entries, and the page where each is: a knot that the plan adds is told by its name.
+    assert.equal("places" in before, false);
+    assert.deepEqual((await planned())?.comparison?.places?.[unmade], { knot: "close" });
 
     await writeFile(join(root, "app.ts"), closed(`throw new Error("${texts.plan.placeholder}close");`));
     assert.deepEqual((await far())?.knots.slice(0, 3), ["writing", "writing", "writing"]);
+    assert.ok((await studio.source(plan, file)).changes?.some(({ added }) => added));
     const wired = await studio.compare({ ...plan, step: "wire" }, signal);
     assert.deepEqual([wired.agreed, wired.missing, wired.unexpected, wired.done], [true, [], [], false]);
     assert.deepEqual([(await far())?.step, (await far())?.knots[0]], ["code", "waiting"]);
@@ -221,6 +229,269 @@ const receiver`,
     assert.equal((await planned())?.id, planId);
   });
 
+  test("what only a later layer reads waits for that layer, with the knots of it", async (t) => {
+    const { root, selection } = await checkout(t);
+    const settings = source
+      .replace("const transport", "type Settings = { port: number };\nconst transport")
+      .replace("bind: () => ({}) });\nconst output", "bind: (settings: Settings) => ({}) });\nconst output");
+    await writeFile(join(root, "app.ts"), settings);
+    const chat = { directory: root, ...selection };
+    const { graph, reference } = await reading(chat);
+    const identity = internalDeclarationIdentity("app.ts", ["TypeAliasDeclaration", "Settings"]);
+    const decisions: Decision[] = [
+      { status: "modify", identities: [reference("command", "handler")], does: "Answers with another number." },
+      { status: "modify", identities: [identity], does: "Takes the host too." },
+    ];
+    const { planId, findings } = await studio.submit({ ...chat, graph, decisions }, signal);
+    assert.deepEqual(findings, undefined);
+    const plan = { directory: root, planId: planId! };
+    await studio.start({ ...plan, through: "flow" }, signal);
+    assert.deepEqual((await studio.presentation())?.progress?.knots, ["waiting", null]);
+
+    await writeFile(join(root, "app.ts"), settings.replace("return 1;", "return 2;"));
+    const flow = await studio.compare({ ...plan, step: "end" }, signal);
+    assert.deepEqual([flow.agreed, flow.missing, flow.pending, flow.done], [true, [], ["plugs"], false]);
+  });
+
+  test("a link that the code gets after a plan was decided is not dropped by the plan, and one that it loses is not asked for", async (t) => {
+    const { root, selection } = await checkout(t);
+    const chat = { directory: root, ...selection };
+    const { graph, reference } = await reading(chat);
+    const decisions: Decision[] = [
+      { status: "modify", identities: [reference("command", "handler")], does: "Answers with another number." },
+    ];
+    const { planId } = await studio.submit({ ...chat, graph, decisions }, signal);
+    const plan = { directory: root, planId: planId! };
+    // Another chat has the command publish by another port, whose plug takes the place of the one that was there.
+    const meanwhile = source
+      .replace("const handler", "const other = publisher<number>();\nconst handler")
+      .replace("requirements: { outgoing }", "requirements: { other }")
+      .replace("port: outgoing", "port: other");
+    await writeFile(join(root, "app.ts"), meanwhile);
+    const now = await reading(plan);
+    const line = now.text.split("\n").find((one) => one.includes(" command handler "))!;
+    assert.match(line, new RegExp(` requirements:${now.reference("publisher", "other")}$`));
+    assert.doesNotMatch(line, / [+-]/);
+
+    await studio.start(plan, signal);
+    await writeFile(join(root, "app.ts"), meanwhile.replace("return 1;", "return 2;"));
+    const end = await studio.compare({ ...plan, step: "end" }, signal);
+    assert.deepEqual([end.agreed, end.done, end.missing], [true, true, []]);
+  });
+
+  test("what is decided while another call works on the plan is in the plan, or is refused", async (t) => {
+    const { root, selection } = await checkout(t);
+    const chat = { directory: root, ...selection };
+    const { graph, reference } = await reading(chat);
+    const deciding = async (plan: Parameters<Studio["read"]>[0], kind: string, name: string) =>
+      studio.submit(
+        { ...plan, graph, decisions: [{ status: "modify", identities: [reference(kind, name)], does: "Changes." }] },
+        signal,
+      );
+    const { planId } = await deciding(chat, "command", "handler");
+    const plan = { directory: root, planId: planId! };
+    const changes = async () => (await planned())!.knots.map(({ name }) => name);
+
+    const names = [
+      ["guard", "policy"],
+      ["plug", "output"],
+    ] as const;
+    const both = await Promise.allSettled(names.map(([kind, name]) => deciding(plan, kind, name)));
+    const taken = names.filter((_, at) => both[at]!.status === "fulfilled").map(([, name]) => name);
+    assert.ok(taken.length);
+    assert.deepEqual((await changes()).sort(), ["handler", ...taken].sort());
+
+    await studio.start(plan, signal);
+    await writeFile(join(root, "app.ts"), source.replace("return 1;", "return 2;"));
+    const [compared, decided] = await Promise.allSettled([
+      studio.compare({ ...plan, step: "end" }, signal),
+      deciding(plan, "plug", "transport"),
+    ]);
+    assert.ok(compared.status === "fulfilled" || compared.reason.message === texts.plans.changedSince);
+    assert.equal((await changes()).includes("transport"), decided.status === "fulfilled");
+  });
+
+  test("a plan is not done while a layer that it goes to waits for the user, whenever that was asked", async (t) => {
+    const { root, selection } = await checkout(t);
+    const chat = { directory: root, ...selection };
+    const { graph, reference } = await reading(chat);
+    const decisions: Decision[] = [
+      { status: "modify", identities: [reference("command", "handler")], does: "Answers with another number." },
+    ];
+    const { planId } = await studio.submit({ ...chat, graph, decisions }, signal);
+    const plan = { directory: root, planId: planId! };
+    await studio.start(plan, signal);
+    await writeFile(join(root, "app.ts"), source.replace("return 1;", "return 2;"));
+    const asked = { layer: "flow", question: "Two or three?" } as const;
+    await studio.submit({ ...plan, graph, decisions: [], questions: [asked] }, signal);
+    const open = await studio.compare({ ...plan, step: "end" }, signal);
+    assert.deepEqual([open.agreed, open.done, open.pending], [true, false, ["flow"]]);
+
+    await studio.submit({ ...plan, graph, decisions: [], questions: [] }, signal);
+    const settled = await studio.compare({ ...plan, step: "end" }, signal);
+    assert.deepEqual([settled.agreed, settled.done, settled.pending], [true, true, []]);
+  });
+
+  test("a file of a plan that is written in a worktree is read there, from where the comparison says that it is", async (t) => {
+    const { root, selection } = await checkout(t);
+    const chat = { directory: root, ...selection };
+    const { graph, reference } = await reading(chat);
+    const decisions: Decision[] = [
+      { status: "modify", identities: [reference("command", "handler")], does: "Answers with another number." },
+    ];
+    const { planId } = await studio.submit({ ...chat, graph, decisions }, signal);
+    const plan = { directory: root, planId: planId! };
+    const worktree = join(await temporaryWorkspace(t, "studio-worktree-"), "roles");
+    await assert.rejects(studio.start({ ...plan, worktree }, signal), { message: texts.plans.noFolder(worktree) });
+    git(root, "worktree", "add", "--quiet", worktree);
+    await symlink(join(root, "node_modules"), join(worktree, "node_modules"));
+    await studio.start({ ...plan, worktree }, signal);
+
+    await writeFile(join(worktree, "helper.ts"), "export const two = 2;\n");
+    const { outside } = await studio.compare({ ...plan, step: "wire" }, signal);
+    const { path } = (await planned())!.comparison!.places![outside[0]!]!;
+    assert.equal(path, join(await realpath(worktree), "helper.ts"));
+    const { text, changes } = await studio.source(plan, path!);
+    assert.deepEqual([text, changes], ["export const two = 2;\n", [{ at: 1, added: 1, removed: [] }]]);
+    // A knot of the graph is of the folder that the page is of, where nothing is written.
+    const own = await studio.source(plan, "app.ts");
+    assert.deepEqual([own.text, own.changes], [source, undefined]);
+    // The plan has no change any more, and its files are read all the same.
+    await studio.submit(
+      { ...plan, graph, decisions: [{ status: "keep", identities: [reference("command", "handler")] }] },
+      signal,
+    );
+    assert.equal((await studio.source(plan, path!)).changes?.length, 1);
+  });
+
+  test("what is missing of two nodes of one kind and name is told of each, with its file", async (t) => {
+    const other =
+      'import { guard } from "@openknot-ts/flow";\nexport const policy = guard()({ run() { return true; } });\n';
+    const both = source
+      .replace("const handler", 'import { policy as second } from "./other.ts";\nconst handler')
+      .replace("guards: { access: policy }", "guards: { access: policy, second }");
+    const { root, selection } = await checkout(t);
+    await writeFile(join(root, "app.ts"), both);
+    await writeFile(join(root, "other.ts"), other);
+    const chat = { directory: root, ...selection };
+    const { graph, text } = await reading(chat);
+    const identities = text.split("\n").flatMap((line) => (/^(#\d+) guard policy /.exec(line) ?? []).slice(1));
+    const decisions: Decision[] = [{ status: "modify", identities, does: "Admits nobody." }];
+    const { planId, findings } = await studio.submit({ ...chat, graph, decisions }, signal);
+    assert.deepEqual([identities.length, findings], [2, undefined]);
+    const plan = { directory: root, planId: planId! };
+    await studio.start(plan, signal);
+    const missing = ["app.ts", "other.ts"].map((file) =>
+      texts.architecture.missing("modify", "guard", "policy", texts.architecture.missingChange, file),
+    );
+    const none = await studio.compare({ ...plan, step: "end" }, signal);
+    assert.deepEqual(none.missing.toSorted(), missing);
+    const { places } = (await planned())!.comparison!;
+    assert.equal(new Set(missing.map((one) => places![one]!.knot)).size, 2);
+
+    await writeFile(join(root, "app.ts"), both.replace("return true", "return false"));
+    await writeFile(join(root, "other.ts"), other.replace("return true", "return false"));
+    const end = await studio.compare({ ...plan, step: "end" }, signal);
+    assert.deepEqual([end.agreed, end.missing], [true, []]);
+    assert.deepEqual(
+      end.guards.toSorted(),
+      ["app.ts", "other.ts"].map((file) => texts.diff.guard("policy", texts.diff.definitionChanged, file)),
+    );
+  });
+
+  test("a chat that begins again plans on the code as it is now, and what it had is no longer implemented", async (t) => {
+    const { root, selection } = await checkout(t);
+    const chat = { directory: root, ...selection };
+    const first = await reading(chat);
+    const decisions = closing(first.reference("app", JSON.stringify(app)));
+    const { planId } = await studio.submit({ ...chat, graph: first.graph, decisions }, signal);
+    const plan = { directory: root, planId: planId! };
+    await studio.start(plan, signal);
+    await writeFile(join(root, "app.ts"), closed("return input.id;"));
+    // What is being implemented stands on the graph that was there before it.
+    assert.doesNotMatch((await reading(plan)).text, /^#\d+ command close /m);
+
+    const again = await reading({ ...plan, fresh: true });
+    assert.match(again.text, /^#\d+ command close /m);
+    assert.deepEqual((await planned())?.knots.length, 4, "a graph that is read changes nothing of the plan");
+    const policy: Decision[] = [
+      { status: "modify", identities: [again.reference("guard", "policy")], does: "Refuses." },
+    ];
+    const { findings } = await studio.submit({ ...plan, fresh: true, graph: again.graph, decisions: policy }, signal);
+    assert.deepEqual(findings, undefined);
+    const record = await planned();
+    assert.deepEqual([record?.knots.map(({ name }) => name), record?.work], [["policy"], undefined]);
+  });
+
+  test("what cannot be read of the changed source is told with the comparison, and what could not be read before is not", async (t) => {
+    const { root, selection } = await checkout(t);
+    const lacking = (name: string, text: string) =>
+      text
+        .replace("const outgoing", `const ${name} = reader<() => string>();\nconst outgoing`)
+        .replace("requirements: { outgoing", `requirements: { outgoing, ${name}`);
+    const before = lacking("first", source.replace("import { command", "import { reader, command"));
+    await writeFile(join(root, "app.ts"), before);
+    const chat = { directory: root, ...selection };
+    const { graph, reference } = await reading(chat);
+    const decisions: Decision[] = [
+      { status: "modify", identities: [reference("command", "handler")], does: "Reads more." },
+    ];
+    const { planId } = await studio.submit({ ...chat, graph, decisions }, signal);
+    const plan = { directory: root, planId: planId! };
+    await studio.start(plan, signal);
+    await writeFile(join(root, "app.ts"), before.replace("return 1;", "return 2;"));
+    assert.deepEqual((await studio.compare({ ...plan, step: "wire" }, signal)).problems, []);
+    await writeFile(join(root, "app.ts"), lacking("second", before));
+    const { problems } = await studio.compare({ ...plan, step: "end" }, signal);
+    const at = (await readFile(join(root, "app.ts"), "utf8"))
+      .split("\n")
+      .findIndex((line) => line.includes("const second"));
+    const told = texts.located(texts.analysis.runtimeBinding("reader<() => string>()"), "app.ts", at + 1);
+    assert.deepEqual(problems, [told]);
+    // The page goes to where it is.
+    const { comparison } = (await planned())!;
+    assert.deepEqual(comparison?.problems, problems);
+    assert.deepEqual(comparison?.places?.[told], { path: join(await realpath(root), "app.ts"), line: at + 1 });
+  });
+
+  test("the graph that a plan was started on tells what could not be read of it, also as it was kept before", async (t) => {
+    const { root, selection } = await checkout(t);
+    const text = source
+      .replace("import { command", "import { reader, command")
+      .replace("const outgoing", "const first = reader<() => string>();\nconst outgoing")
+      .replace("requirements: { outgoing", "requirements: { outgoing, first");
+    await writeFile(join(root, "app.ts"), text);
+    const chat = { directory: root, ...selection };
+    const { graph, reference } = await reading(chat);
+    const decisions: Decision[] = [{ status: "modify", identities: [reference("guard", "policy")], does: "Refuses." }];
+    const plan = { directory: root, planId: (await studio.submit({ ...chat, graph, decisions }, signal)).planId! };
+    await studio.start(plan, signal);
+    const at = text.split("\n").findIndex((line) => line.includes("const first")) + 1;
+    const told = texts.located(texts.analysis.runtimeBinding("reader<() => string>()"), "app.ts", at);
+    const problemsOf = async () => (await studio.read(plan, signal)).split("\n").filter((line) => line === `- ${told}`);
+    assert.equal((await problemsOf()).length, 1);
+    const plans = new PlanStore(await realpath(root));
+    const kept = (await plans.kept(plan.planId, "baseline.json")) as Analysis;
+    await plans.keep(plan.planId, "baseline.json", { ...kept, graph: { ...kept.graph, problems: [told] } });
+    assert.equal((await problemsOf()).length, 1);
+  });
+
+  test("a chat that reads the graph without a plan is told the other plans that are open, and those that cannot be read", async (t) => {
+    const { root, selection } = await checkout(t);
+    const chat = { directory: root, ...selection };
+    const { graph, reference } = await reading(chat);
+    const decisions: Decision[] = [{ status: "modify", identities: [reference("guard", "policy")], does: "Refuses." }];
+    const ids: string[] = [];
+    for (const title of ["Refusing", "Broken"]) {
+      ids.push((await studio.submit({ ...chat, graph, title, decisions }, signal)).planId!);
+    }
+    const [open, broken] = ids as [string, string];
+    await writeFile(join(new PlanStore(root).folder(broken), "plan.json"), "{}");
+    const { text } = await reading(chat);
+    assert.match(text, new RegExp(`${open}.*Refusing`));
+    assert.match(text, new RegExp(`cannot be read:\\n- ${broken}`));
+  });
+
   test("decisions that do not fit the graph are told, and the plan is as it was", async (t) => {
     const { root, selection } = await checkout(t);
     const chat = { directory: root, ...selection };
@@ -264,13 +535,95 @@ const receiver`,
     );
   });
 
+  test("a flow leaves the plan as it is: one that is done, and one that is of another graph than the flow", async (t) => {
+    const { root, made } = await containerCheckouts(t, "two");
+    const chat = { directory: root, ...made.users };
+    const { graph, reference } = await reading(chat);
+    const decisions: Decision[] = [
+      { status: "modify", identities: [reference("command", "handler")], does: "Answers with another number." },
+    ];
+    const { planId } = await studio.submit({ ...chat, graph, decisions }, signal);
+    const plan = { directory: root, planId: planId! };
+    const flow = { title: "Answer", steps: [{ knot: "handler", text: "Answers." }] };
+    const before = (await planned())!;
+
+    await studio.show({ ...plan, ...made.workers, ...flow }, signal);
+    const shown = (await studio.presentation())!;
+    assert.deepEqual(shown.selection, made.workers);
+    assert.deepEqual(
+      [shown.plan?.selection, shown.plan?.knots, shown.plan?.flow?.selection],
+      [made.users, before.knots, made.workers],
+    );
+
+    await studio.start(plan, signal);
+    await writeFile(join(root, "app.ts"), twoLaunches.replace("return 1;", "return 2;"));
+    const compared = await studio.compare({ ...plan, step: "end" }, signal);
+    assert.equal(compared.done, true, JSON.stringify(compared));
+    const done = (await planned())!;
+    await studio.show({ ...plan, ...flow }, signal);
+    const after = (await planned())!;
+    assert.deepEqual([after.done, after.knots, after.comparison], [true, done.knots, done.comparison]);
+    assert.deepEqual([after.flow?.title, after.flow?.selection], ["Answer", undefined]);
+  });
+
+  test("a plan that is done stays so when its wiring alone is compared, until the wiring is another", async (t) => {
+    const { root, selection } = await checkout(t);
+    const chat = { directory: root, ...selection };
+    const { graph, reference } = await reading(chat);
+    const decisions: Decision[] = [
+      { status: "modify", identities: [reference("command", "handler")], does: "Answers with another number." },
+    ];
+    const plan = { directory: root, planId: (await studio.submit({ ...chat, graph, decisions }, signal)).planId! };
+    await studio.start(plan, signal);
+    const written = source.replace("return 1;", "return 2;");
+    await writeFile(join(root, "app.ts"), written);
+    assert.equal((await studio.compare({ ...plan, step: "end" }, signal)).done, true);
+
+    const wired = await studio.compare({ ...plan, step: "wire" }, signal);
+    assert.deepEqual([wired.agreed, wired.done], [true, true]);
+    assert.equal((await studio.presentation())?.progress, undefined);
+
+    await writeFile(join(root, "app.ts"), written.replace("requirements: { outgoing", "requirements: { "));
+    const other = await studio.compare({ ...plan, step: "wire" }, signal);
+    assert.deepEqual([other.agreed, other.done], [false, false]);
+  });
+
+  test("a flow calls a knot what the graph calls it, whatever another knot requires it as", async (t) => {
+    const { root, selection } = await checkout(t);
+    await writeFile(
+      join(root, "app.ts"),
+      source
+        .replace(
+          "const endpoint",
+          "const outer = command()({ requirements: { answer: handler }, run() {} });\nconst endpoint",
+        )
+        .replace("access: policy }, handler }", "access: policy }, handler: outer }"),
+    );
+    const chat = { directory: root, ...selection };
+    const { text, reference } = await reading(chat);
+    assert.match(text, /command handler @app\.ts:5 /);
+    const { planId, findings } = await studio.show(
+      { ...chat, title: "Answer", steps: [{ knot: "handler", text: "It answers." }] },
+      signal,
+    );
+    assert.deepEqual(findings, undefined);
+    assert.ok(planId);
+    const steps = async () => (await planned())?.flow?.steps.map(({ knot }) => knot);
+    const byName = await steps();
+    await studio.show(
+      { ...chat, planId, title: "Answer", steps: [{ knot: reference("command", "handler"), text: "It answers." }] },
+      signal,
+    );
+    assert.deepEqual(byName, await steps());
+  });
+
   test("the page shows the chat that used Studio last, with its folder and its plan, whichever server it did it through", async (t) => {
     const [first, second] = [await checkout(t), await checkout(t)];
     const [here, there] = [first, second].map(({ root, selection }) => ({ directory: root, ...selection }));
     const [one, two] = [await realpath(first.root), await realpath(second.root)];
     const { graph, reference } = await reading(here!);
     assert.deepEqual(await studio.presentation(), { directory: one, selection: first.selection });
-    const submit = async (title: string, chat: Subject) =>
+    const submit = async (title: string, chat: Parameters<Studio["read"]>[0]) =>
       (
         await new Studio().submit(
           {

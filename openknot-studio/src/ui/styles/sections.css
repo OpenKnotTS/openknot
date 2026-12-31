@@ -1,4 +1,4 @@
-/* The sections of a knot: the publish annotation's pattern, on the side of the knot that the annotations leave free. */
+/* The sections of a knot: a list on the left of it, which its annotations leave free. */
 .knot-sections {
   position: absolute;
   right: calc(100% + var(--section-offset));

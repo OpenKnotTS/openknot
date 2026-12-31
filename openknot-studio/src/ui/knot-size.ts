@@ -99,16 +99,8 @@ export function sectionsBox(sections: KnotSectionData[]) {
   };
 }
 
-/** What a floating column/view label takes, in pixels as knots.css lays it out (10px monospace, 0.16em tracking). */
-export const labelPixels = { charWidth: 7.6, countGap: 5, height: 14 };
-
-/** The pixel box of a floating label (`text` + `count`), derived purely from its text without DOM measurement. */
-export function labelBox(text: string, count: string) {
-  return {
-    width: Math.ceil((text.length + 1 + count.length) * labelPixels.charWidth + labelPixels.countGap),
-    height: labelPixels.height,
-  };
-}
+/** What a floating label takes beside its text, in pixels: before the count that ends it, and how high it is. */
+export const labelPixels = { countGap: 5, height: 14 };
 
 /**
  * What the implementation view frames have around a plug and its port bindings, in pixels as drawn:

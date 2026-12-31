@@ -1,6 +1,13 @@
 import type { Graph, GraphNode } from "../src/graph.ts";
 import { blueprintData } from "../src/ui/blueprint-data.ts";
-import { categories, categoryKinds, categoryOf, defaultCategory, defaultKind, modeOf } from "../src/ui/categories.ts";
+import {
+  categories,
+  categoryKinds,
+  categoryOfNode,
+  defaultCategory,
+  defaultKind,
+  modeOf,
+} from "../src/ui/categories.ts";
 import { PAGE_SIZE } from "../src/ui/layout-grid.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -55,17 +62,17 @@ const graph: Graph = {
 type Layout = ReturnType<typeof blueprintData>["graphLayouts"][string]["roots"];
 const shape = (roots: Layout) => roots;
 /** The knots that an open operation or event says around it: each is of the section that says it, and none has knots of its own. */
-const knot = (id: string, section: string, relation: string, children: object[] = []) => ({
+const knot = (id: string, section: string, children: object[] = []) => ({
   id,
   section,
-  relation,
   children,
 });
-const publishes = (id: string) => knot(id, "publishes", "publishes");
-const raises = (id: string) => knot(id, "raises", "raises");
-const model = (id: string) => knot(id, "models", "models");
+const publishes = (id: string) => knot(id, "publishes");
+const raises = (id: string) => knot(id, "raises");
+const model = (id: string) => knot(id, "models");
 
 test("a kind of node is shown by the category of the package that declares it, and the Application is first shown", () => {
+  const categoryOf = (kind: string) => categoryOfNode({ kind });
   assert.equal(defaultCategory, "application");
   assert.deepEqual(categories, ["container", "application", "flow", "behavior", "infrastructure"]);
   assert.deepEqual(
@@ -99,6 +106,11 @@ test("a kind of node is shown by the category of the package that declares it, a
   assert.deepEqual(["reader", "capability"].map(categoryOf), ["behavior", "behavior"]);
   assert.deepEqual(["resource", "config", "unit", "hook"].map(categoryOf), Array(4).fill("infrastructure"));
   assert.equal(categoryOf("unheard-of"), undefined);
+  // A composition is where the API that it groups is.
+  assert.deepEqual(
+    ["operation", "expose"].map((composition) => categoryOfNode({ kind: "composition", composition })),
+    ["behavior", "flow"],
+  );
   assert.deepEqual(categoryKinds("application"), []);
   assert.deepEqual(
     [modeOf("application"), modeOf("container"), modeOf("flow"), modeOf("flow", "command"), modeOf("behavior", null)],
@@ -221,7 +233,7 @@ test("an operation says what it publishes, what it raises, and the model that it
   );
   // What uses an operation is the node that declares it, with the name that its declaration gives the relation.
   assert.deepEqual(N.n4!.sections![0]!.groups, [
-    { rows: [{ text: "transferCommand", detail: "requirements", id: "n8" }] },
+    { rows: [{ text: "transferCommand", detail: "Requirements", id: "n8" }] },
   ]);
   assert.equal(N.n5!.sections, undefined);
 });
@@ -232,17 +244,15 @@ test("in Behavior, an operation is under its model, under each of its models, an
   // The operations that a model has are what uses it, as knots of their own, which it holds.
   const open = {
     id: "n3",
-    relation: "operation",
     section: "usages",
     children: [model("n1"), publishes("event:AccountOpened"), raises("errors:n3")],
   };
   const transfer = {
     id: "n4",
-    relation: "operation",
     section: "usages",
     children: [
-      // What uses an operation is the knot that declares it, and its line says that it is a use, by the relation that it declares it by.
-      knot("n8", "usedBy", "used by"),
+      // What uses an operation is the knot that declares it, and its section says that it is a use.
+      knot("n8", "usedBy"),
       model("n1"),
       model("n2"),
       publishes("event:AccountOpened"),
@@ -255,7 +265,7 @@ test("in Behavior, an operation is under its model, under each of its models, an
   assert.deepEqual(shape(graphLayouts["behavior:operation:grouped"]!.roots), [
     { id: "n1", children: [open, transfer] },
     { id: "n2", children: [transfer] },
-    { id: "group:no-model", children: [{ id: "n5", relation: "operation", children: [] }] },
+    { id: "group:no-model", children: [{ id: "n5", children: [] }] },
   ]);
   // With the Operations picked, the models that have none are not listed, and the group of the others is.
   assert.deepEqual(
@@ -289,7 +299,6 @@ test("in Behavior, an operation that returns a model by typeof is under it, once
   );
   const operation = (id: string, models: string[] = []) => ({
     id,
-    relation: "operation",
     section: "usages",
     children: models.map(model),
   });
@@ -328,13 +337,12 @@ test("in Behavior, a name or a type that is like a model is not a model: only wh
   );
 
   assert.deepEqual(shape(graphLayouts["behavior:operation:grouped"]!.roots), [
-    { id: "n1", children: [{ id: "n3", relation: "operation", section: "usages", children: [model("n1")] }] },
+    { id: "n1", children: [{ id: "n3", section: "usages", children: [model("n1")] }] },
     {
       id: "group:no-model",
       children: [
         {
           id: "n2",
-          relation: "operation",
           children: [publishes("event:Account"), raises("error:Account")],
         },
       ],
@@ -571,15 +579,13 @@ test("in Behavior, an event has the publishers that publish it, and no operation
 
   const sections = [
     // The operations emit the event, and are not what publishes it: the publishers are.
-    knot("n5", "publishedBy", "published by"),
-    knot("n6", "publishedBy", "published by"),
-    knot("n3", "listenedBy", "listened by"),
+    knot("n5", "publishedBy"),
+    knot("n6", "publishedBy"),
+    knot("n3", "listenedBy"),
   ];
   assert.deepEqual(graphLayouts["behavior:event"]!.roots, [{ id: "event:AccountOpened", children: sections }]);
   // The event that an operation says leads to the knot of the event, which has them: it carries none of its own.
-  assert.deepEqual(graphLayouts["behavior:operation"]!.roots[0]!.children, [
-    knot("event:AccountOpened", "publishes", "publishes"),
-  ]);
+  assert.deepEqual(graphLayouts["behavior:operation"]!.roots[0]!.children, [knot("event:AccountOpened", "publishes")]);
 });
 
 test("the knots of Behavior grow in number with the operations that publish one event, and not with their square", () => {

@@ -1,9 +1,10 @@
 import { changed, stampOf } from "./analysis-inputs.ts";
 import type { Inputs, Stamp } from "./analysis-inputs.ts";
 import { keptReadsMs } from "./limits.ts";
+import { isMissing } from "./missing.ts";
 import { reasonOf } from "./reason.ts";
 import { replaceFile } from "./replace-file.ts";
-import { createHash } from "node:crypto";
+import { shortHash } from "./short-hash.ts";
 import { readdirSync } from "node:fs";
 import { readdir, readFile, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -17,8 +18,10 @@ import { constants, gunzip, gzip } from "node:zlib";
  * chat, and each start of one, would do it again. An answer is kept with the paths that it was read from, each as it was then, so
  * whether it still holds is known without the compiler. Nothing here is the only copy of anything.
  */
-type File<T> = { maker: string; inputs: Stamp[]; answer: T };
-/** An answer as it was kept, and whether the workspace is still what it was read from. */
+type File<T> = { format: number; maker: string; inputs: Stamp[]; answer: T };
+/** The form of what is kept, which goes up when an answer changes its form: one of another form cannot be drawn. */
+const format = 2;
+/** An answer as it was kept, and whether it holds: the workspace is still what it was read from, and this Studio is what read it. */
 export type Kept<T> = { answer: T; current(): boolean };
 
 /** The directory of what can be made again, in the home of the user: `$XDG_CACHE_HOME`, or where the platform keeps it. */
@@ -34,9 +37,7 @@ function cacheDirectory(): string {
 }
 const readsDirectory = () => join(cacheDirectory(), "openknot-studio", "reads");
 
-const sha = (text: string) => createHash("sha256").update(text).digest("hex");
-const pathOf = (root: string, name: string) =>
-  join(readsDirectory(), `${sha(root).slice(0, 16)}-${sha(name).slice(0, 16)}.json.gz`);
+const pathOf = (root: string, name: string) => join(readsDirectory(), `${shortHash(root)}-${shortHash(name)}.json.gz`);
 
 const source = fileURLToPath(new URL(".", import.meta.url));
 /** The Studio that reads, as its files are now: its source without the page, the compiler and the parser. Another one may answer otherwise. */
@@ -46,7 +47,7 @@ function studioNow(): string {
     .sort()
     .map((path) => join(source, path));
   const packages = ["typescript/unstable/sync", "oxc-parser"].map((name) => fileURLToPath(import.meta.resolve(name)));
-  return sha(JSON.stringify([...own, ...packages].map((path) => [path, stampOf(path)])));
+  return shortHash(JSON.stringify([...own, ...packages].map((path) => [path, stampOf(path)])));
 }
 /** The Studio that this process has loaded, which is what makes its answers. */
 const maker = studioNow();
@@ -54,15 +55,20 @@ const maker = studioNow();
 const compress = promisify<Uint8Array, { level: number }, Buffer>(gzip);
 const expand = promisify<Uint8Array, Buffer>(gunzip);
 
-/** An answer that this Studio kept for a workspace, by its real path, or nothing: one that cannot be read is made again. */
+/**
+ * An answer that was kept for a workspace, by its real path, or nothing: one that cannot be read is made again. What another Studio
+ * read does not hold, as this one may answer otherwise, and is there to be shown until this one has read the workspace.
+ */
 export async function keptRead<T>(root: string, name: string): Promise<Kept<T> | undefined> {
   const path = pathOf(root, name);
   try {
-    // The file is what `keep` wrote for the name, by a Studio that is this one.
+    // The file is what `keep` wrote for the name: of the same format, it has this type.
     const kept = JSON.parse((await expand(await readFile(path))).toString()) as File<T>;
-    return kept.maker === studioNow() ? { answer: kept.answer, current: () => !changed(kept.inputs) } : undefined;
+    return kept.format === format
+      ? { answer: kept.answer, current: () => kept.maker === studioNow() && !changed(kept.inputs) }
+      : undefined;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+    if (!isMissing(error)) {
       console.error(`${path}: ${reasonOf(error)}`);
     }
     return undefined;
@@ -73,7 +79,7 @@ export async function keptRead<T>(root: string, name: string): Promise<Kept<T> |
 export async function keep(root: string, name: string, inputs: Inputs, answer: unknown): Promise<void> {
   const path = pathOf(root, name);
   try {
-    const file: File<unknown> = { maker, inputs: inputs.stamps(), answer };
+    const file: File<unknown> = { format, maker, inputs: inputs.stamps(), answer };
     await replaceFile(path, await compress(Buffer.from(JSON.stringify(file)), { level: constants.Z_BEST_SPEED }));
     await prune();
   } catch (error) {

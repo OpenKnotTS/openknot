@@ -6,7 +6,8 @@ import { focusedBlock } from "./scene/index.js";
 import { S } from "./state.js";
 
 export function updateHUD() {
-  document.getElementById("leaf-info").textContent = texts.engine.leafInfo;
+  const leafInfo = document.getElementById("leaf-info");
+  leafInfo.textContent = texts.engine.leafInfo;
   const cr = document.getElementById("crumbs");
   cr.replaceChildren();
   const lens = S.graphMode === "architecture" ? null : S.graphLayouts[S.graphMode];
@@ -39,12 +40,8 @@ export function updateHUD() {
   description.title = d || lens ? "" : (S.target.title ?? "");
   // Back goes back a knot, and first off a frame that is focused.
   document.getElementById("back").disabled = !S.current.id && !focusedBlock();
-  document
-    .getElementById("leaf-info")
-    .classList.toggle(
-      "visible",
-      !lens && !!d && !open?.children.length && !open?.members?.length && !S.bindingByUnit[S.current.id],
-    );
+  leafInfo.hidden =
+    !!lens || !d || !!open?.children.length || !!open?.members?.length || !!S.bindingByUnit[S.current.id];
   document.getElementById("announce").textContent = d
     ? `${d.name}, ${texts.engine.connectedUnits((open?.children.length ?? 0) + (S.bindingByUnit[S.current.id] ? 1 : 0))}`
     : title;

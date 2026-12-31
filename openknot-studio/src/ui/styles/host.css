@@ -8,9 +8,6 @@
 .notice.error {
   color: var(--error);
 }
-.notice[hidden] {
-  display: none;
-}
 
 .violations {
   width: max-content;
@@ -23,9 +20,6 @@
   border: 1px solid var(--error-line);
   border-radius: 6px;
   font-size: 12px;
-}
-.violations[hidden] {
-  display: none;
 }
 .violations-title {
   margin: 0;

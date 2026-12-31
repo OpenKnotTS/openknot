@@ -1,13 +1,13 @@
 import type { Inputs } from "./analysis-inputs.ts";
-import { graphResult, targetGraph } from "./application-graph.ts";
+import { graphResult, listedContainer, targetGraph } from "./application-graph.ts";
 import type { Selection } from "./application-graph.ts";
-import { conformance, knotInputs, newNames, resolveKnots } from "./architecture.ts";
+import { conformance, newNames, resolveKnots } from "./architecture.ts";
 import type { Architecture, Conformance } from "./architecture.ts";
 import { blueprintDiff } from "./blueprint-diff.ts";
 import type { ChangedPath, Observed } from "./blueprint-diff.ts";
 import { collectReferences, indexReferences } from "./code-coverage.ts";
 import type { ReferenceSnapshot } from "./code-coverage.ts";
-import { selectionKey } from "./graph.ts";
+import { graphNodes, selectionKey } from "./graph.ts";
 import type { ContainerEntry, Graph } from "./graph.ts";
 import { keep, keptRead } from "./kept-reads.ts";
 import { ANALYSIS_MEMORY_MB, analysisIdleMs } from "./limits.ts";
@@ -35,7 +35,7 @@ export function graphProblem(graph: Graph): string | undefined {
   if (!Array.isArray(graph.definitions)) {
     return problems.noNodes;
   }
-  const nodes = [...graph.definitions, ...(graph.app ? [graph.app] : [])];
+  const nodes = graphNodes(graph);
   if (nodes.length === 0) {
     return problems.empty;
   }
@@ -113,7 +113,9 @@ type Kind = keyof Requests;
 type Handlers = { [K in Kind]: (request: Requests[K]) => Promise<Responses[K]> };
 /** One request and its answer: the process receives only one at a time. */
 type Call<K extends Kind = Kind> = { kind: K; request: Requests[K] };
-type Reply = { result: unknown } | { failure: string };
+type Reply = { result: unknown } | { failure: string } | { outdated: true };
+/** Node goes on resolving an import as it once did for as long as its process runs, so what leads elsewhere now is for another process. */
+class Outdated extends Error {}
 
 /** What the workspace was when it was read, and what has been found of it since. */
 type Generation = {
@@ -219,11 +221,7 @@ function analysisOf(root: string, read: Generation, selection: Selection): Analy
     if ("pending" in listed) {
       return listed;
     }
-    const container = listed.graphs[selection.container];
-    if (!container) {
-      throw new Error(texts.server.unknownContainer);
-    }
-    graph = container;
+    graph = listed.graphs[listedContainer(listed.entries, selection.container).id]!;
   }
   const problem = graphProblem(graph);
   if (problem !== undefined) {
@@ -247,27 +245,37 @@ export async function inspectSelection(root: string, selection: Selection): Prom
 /** Whether the knots mean in a graph what they were resolved to: they name a node that nothing declares as the Plan did (see `nodeIdentities`). */
 function holds({ knots }: Architecture, { graph, inspect }: Observed["base"]): boolean {
   const references = indexReferences(collectReferences(graph, inspect));
-  const resolved = resolveKnots(graph, knotInputs(knots), references, nodeIdentities(graph).identityOf);
+  const resolved = resolveKnots(graph, knots, references, nodeIdentities(graph).identityOf);
   return "knots" in resolved && isDeepStrictEqual(resolved.knots, knots);
 }
 
 /** The handlers of the process of a folder: the workspace as it was read is held between requests, until it is not what the folder is. */
 function handlersOf(root: string): Handlers {
   let generation: Generation | undefined;
+  /** Whether a read has begun and has not ended well, so that what it looked at is not known. */
+  let unfinished = false;
   /**
    * The workspace as it is: what was read is kept while its inputs are what they were and its compiler runs, and is read from the start
-   * when not. A compiler that has ended has nothing left to close.
+   * when not, by another process when an import may lead elsewhere. A compiler that has ended has nothing left to close.
    */
   const current = async () => {
-    if (generation && !generation.running()) {
-      generation = undefined;
+    const changed = generation?.inputs.changed();
+    if (unfinished || (changed && generation?.inputs.redirected())) {
+      throw new Outdated();
     }
-    if (generation?.inputs.changed()) {
+    if (generation && (changed || !generation.running())) {
       const stale = generation;
       generation = undefined;
-      await stale.close();
+      if (stale.running()) {
+        await stale.close();
+      }
     }
-    return (generation ??= await openGeneration(root));
+    if (!generation) {
+      unfinished = true;
+      generation = await openGeneration(root);
+      unfinished = false;
+    }
+    return generation;
   };
   /** An answer as it was kept, when the workspace is still what it was read from, or as the workspace gives it now, which is kept. */
   const answered = async <K extends keyof KeptAnswers>(
@@ -335,7 +343,7 @@ if (process.argv[2] === CHILD && process.send) {
         process.send!({ result } satisfies Reply, (error) => (error ? reject(error) : resolve())),
       );
     } catch (error) {
-      process.send!({ failure: reasonOf(error) } satisfies Reply);
+      process.send!((error instanceof Outdated ? { outdated: true } : { failure: reasonOf(error) }) satisfies Reply);
     }
   });
 }
@@ -409,6 +417,10 @@ function start(directory: string): Session {
       return;
     }
     session.flight = undefined;
+    if ("outdated" in reply) {
+      replace(directory, session, [slot, ...session.queue]);
+      return;
+    }
     if ("failure" in reply) {
       slot.waiter?.reject(new Error(reply.failure));
     } else {
@@ -476,7 +488,7 @@ function send(session: Session): void {
   session.idle = busy ? undefined : setTimeout(() => release(session), analysisIdleMs).unref();
 }
 
-/** End a process that has nothing to do, for the memory it holds: the next request of its folder starts another. */
+/** End a process, for the memory it holds or for what it holds in it: the next request of its folder starts another. */
 function release(session: Session): void {
   // It is let go of before it ends, so that a request that is asked meanwhile is not given to it.
   for (const [directory, held] of running) {
@@ -518,6 +530,16 @@ function handOver(directory: string, waiting: Slot[]): void {
     session.queue.push(...waiting);
     send(session);
   }
+}
+
+/** End the process of a folder, and hand what waits to the one that replaces it. */
+function replace(directory: string, session: Session, slots: Slot[]): void {
+  session.queue = [];
+  release(session);
+  handOver(
+    directory,
+    slots.filter((slot) => slot.waiter),
+  );
 }
 
 /** The process that is held for a folder: the one that is there, or one that is started. */
@@ -581,12 +603,8 @@ export function restartAnalysis(root: string): void {
   if (!session?.flight) {
     return;
   }
-  running.delete(directory);
-  const waiting = session.queue.filter((slot) => slot.waiter);
-  session.queue = [];
   session.stopped = new Error(texts.plan.analysisRestarted);
-  stop(session.child);
-  handOver(directory, waiting);
+  replace(directory, session, session.queue);
 }
 
 /**
@@ -606,12 +624,15 @@ export type KeptSelection = {
   graph: GraphResult["structuredContent"];
   /** The containers of the Flow, when they were found. */
   containers?: ContainerEntry[];
-  /** The graph of the container that is selected. */
+  /** The graph of the container that is selected, when it was found: without it there is something to read. */
   container?: Graph;
   current: boolean;
 };
 
-/** What the workspace of a folder was read as last for a selection, at once and without a process, or nothing when all of it was not. */
+/**
+ * What the workspace of a folder was read as last for a selection, at once and without a process, or nothing when its target was not.
+ * The containers are found long after the graph of their Flow, which is there without them when the read was ended in between.
+ */
 export async function keptSelection(
   root: string,
   { applicationId, container: containerId }: { [Name in keyof Selection]?: string | undefined },
@@ -626,14 +647,11 @@ export async function keptSelection(
   }
   const listing = await read("listing", id);
   const container = containerId === undefined ? undefined : listing?.answer.graphs[containerId];
-  if (containerId !== undefined && !container) {
-    return undefined;
-  }
   return {
     graph: target.answer.structuredContent,
     ...(listing ? { containers: listing.answer.entries } : {}),
     ...(container ? { container } : {}),
-    current: target.current() && (!listing || listing.current()),
+    current: (containerId === undefined || !!container) && target.current() && (!listing || listing.current()),
   };
 }
 

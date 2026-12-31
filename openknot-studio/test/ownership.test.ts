@@ -73,7 +73,7 @@ test("a package that a composition loads lazily has what it declares", async (t)
     "c/package.json": packageUsing("c"),
     "c/org.ts": `${behavior}export const Organization = model({});`,
     "a/package.json": packageUsing("a", "b"),
-    "a/flow.ts": `${flowWire}export const lazy = provideFlow(() => import("../b/b.ts"));`,
+    "a/flow.ts": `${flowWire}export const lazy = provideFlow([() => import("../b/b.ts")]);`,
   });
   const { names, unused } = await holding(root, (id) => id.startsWith("static:flow:a/flow.ts:lazy"));
   assert.deepEqual(names.sort(), ["Organization", "endpoint", "spare"]);

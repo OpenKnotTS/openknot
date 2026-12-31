@@ -9,7 +9,6 @@
   .top .btn {
     padding: 0 8px;
   }
-  #overview,
   #back {
     font-size: 0;
     gap: 0;
@@ -51,10 +50,6 @@
     grid-row: 3;
     grid-column: 3;
     justify-self: end;
-  }
-  #overview {
-    grid-row: 3;
-    grid-column: 4;
   }
   #plan-toggle {
     grid-row: 1;

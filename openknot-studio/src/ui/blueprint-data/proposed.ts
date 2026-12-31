@@ -1,13 +1,21 @@
 import { withContract } from "../../contracts.ts";
-import { declaredSections, inputKinds, nodeName, nodeRelations, shownName, typedRelations } from "../../graph.ts";
+import {
+  declaredSections,
+  graphNodes,
+  inputKinds,
+  nodeName,
+  nodeRelations,
+  shownName,
+  typedRelations,
+} from "../../graph.ts";
 import type { ErrorRelation, EventRelation, Graph, GraphNode, ModelRelation } from "../../graph.ts";
-import { nodeIdentity, parseIdentity, sharedIdentity } from "../../identity.ts";
-import type { PlanKnot } from "../../plan-knot.ts";
+import { knownAs, nodeIdentity, parseIdentity, sharedIdentity } from "../../identity.ts";
+import type { Coded, PlanKnot } from "../../plan-knot.ts";
 import { texts } from "../../texts/index.ts";
 import type { Behavior } from "./behavior.ts";
 import { placesOf } from "./places.ts";
 import { identify, proposedFile } from "./shared.ts";
-import type { BlueprintKnot, KnotRow } from "./types.ts";
+import type { BlueprintKnot } from "./types.ts";
 
 const proposedNode = (id: number, knot: PlanKnot): GraphNode => ({
   id,
@@ -33,11 +41,13 @@ export function settled(graph: Graph, knots: readonly PlanKnot[]): PlanKnot[] {
   const { identityOf } = placesOf(graph);
   const present = new Set<string>();
   const called = new Map<string, Set<string>>();
-  for (const node of [...graph.definitions, ...(graph.app ? [graph.app] : [])]) {
+  for (const node of graphNodes(graph)) {
     const identity = identityOf(node)!;
-    const key = JSON.stringify([node.kind, nodeName(node)]);
     present.add(identity);
-    called.set(key, (called.get(key) ?? new Set()).add(identity));
+    for (const name of knownAs(nodeName(node), identity)) {
+      const key = JSON.stringify([node.kind, name]);
+      called.set(key, (called.get(key) ?? new Set()).add(identity));
+    }
   }
   /** What the plan calls a knot, which its links go to, and the identity that it has in the code. */
   const now = new Map<string, string>();
@@ -177,6 +187,9 @@ function withRelation(node: GraphNode, relation: string, { identity, node: targe
   return { ...result, sections: withEntry(sections, relation, { name, id: target.id }) };
 }
 
+/** What a link of a node is told apart by. */
+const linkKey = (relation: string, identity: string) => JSON.stringify([relation, identity]);
+
 /** The input ports that a list of inputs has: its own, and those of the compositions in it, to any depth. */
 function portsOf(ids: readonly number[], nodeOf: (id: number) => GraphNode | undefined) {
   const reached = new Set(ids);
@@ -210,27 +223,28 @@ export function markRemoved(
           : "error" in to
             ? errorId(to.error)
             : eventId(to.event.type);
-    const row: KnotRow = { text: name, detail: relation, ...(N[target] ? { id: target } : {}) };
-    owner.removed = [...(owner.removed ?? []), row];
+    owner.removed = [...(owner.removed ?? []), { text: name, relation, ...(N[target] ? { id: target } : {}) }];
   }
 }
 
 /**
  * The graph as the plan leaves it: the difference that the plan makes, and nothing else. The links of a knot are all the relations
  * of its node after the change, so the node loses those that the knot leaves out, which are told in `removed` for the review to
- * show, and is given those that it did not have; what it keeps is where it was. A node that no knot is of, and a node that a knot
- * removes, are as the graph has them, so that the review can show the removal.
+ * show, and is given those that it did not have; what it keeps is where it was. What the graph got or lost since the plan was decided
+ * (`coded`) is no change of the plan. A node that no knot is of, and a node that a knot removes, are as the graph has them, so that the
+ * review can show the removal.
  */
 export function proposedGraph(
   graph: Graph,
   knots: PlanKnot[],
+  coded: Coded = {},
 ): { graph: Graph; descriptions: Map<number, string>; removed: RemovedRelation[] } {
   // The planner is told of an application by what it declares: its inputs, as it lists them, and its composition.
   const app = graph.app && {
     ...graph.app,
     sections: [...(declaredSections(graph, graph.app) ?? []), ...(graph.composition ?? [])],
   };
-  const nodes = [...graph.definitions, ...(app ? [app] : [])];
+  const nodes = graphNodes({ ...graph, ...(app && { app }) });
   let next = Math.max(0, ...nodes.map(({ id }) => id)) + 1;
   const added = knots
     .filter(({ status, kind, identity }) => status === "new" && kind !== "event" && identity === undefined)
@@ -256,19 +270,21 @@ export function proposedGraph(
     const links = new Map(
       knot.links.map(({ rel, to }) => {
         const identity = named.get(to) ?? to;
-        return [JSON.stringify([rel, identity]), { rel, target: { identity, node: subjects.get(identity)?.[0] } }];
+        return [linkKey(rel, identity), { rel, target: { identity, node: subjects.get(identity)?.[0] } }];
       }),
     );
+    const before = coded[knot.identity ?? ""];
+    const had = before && new Set(before.map(({ rel, to }) => linkKey(rel, to)));
     const held = new Set<string>();
     const kept = (subjects.get(planIdentity(knot)) ?? []).map((node) =>
       keepRelations(
         node,
         (id) => targets.get(id),
         (relation, identity, name, to) => {
-          const key = JSON.stringify([relation, identity]);
+          const key = linkKey(relation, identity);
           held.add(key);
           // A knot that the plan adds takes nothing away: what its code has besides the plan is the code's.
-          const stays = knot.status === "new" || links.has(key);
+          const stays = knot.status === "new" || links.has(key) || (had !== undefined && !had.has(key));
           if (!stays) {
             removed.set(JSON.stringify([node.id, key]), { from: node.id, relation, name, to });
           }
@@ -277,7 +293,7 @@ export function proposedGraph(
       ),
     );
     // What one of the nodes of the subject has already is no change of the others.
-    const fresh = [...links].filter(([key]) => !held.has(key)).map(([, link]) => link);
+    const fresh = [...links].filter(([key]) => !held.has(key) && !had?.has(key)).map(([, link]) => link);
     for (const node of kept) {
       descriptions.set(node.id, knot.description);
       drawn.set(

@@ -12,8 +12,6 @@ import { S } from "./state.js";
 // which is marked on the graph of the application, or a flow that is narrated, over the plan. The Focused view is a view of its own
 // that it enters and leaves, and it gives back the view that was shown before it; the Normal view is the graph as it is.
 
-// Whether the view that is shown is being changed by what is shown, and not by the user going to another view.
-let syncing = false;
 // Whether the user left a narration for another view of the graph: the plan that is open is shown in the Normal view until it is
 // closed or a view is chosen, and the view that the user chose, which every plan is shown in, is as it was.
 let declined = false;
@@ -33,9 +31,10 @@ function wanted() {
 
 /**
  * The view that is shown is the one that what is shown wants: the Focused view is entered or left, or its knots are the ones of
- * what is shown now. The switch says which view is shown, and is there only when there is something to look at in two.
+ * what is shown now. The switch says which view is shown, and is there only when there is something to look at in two. `previous` has
+ * the knots of the graph that this one has replaced. Whether the scene is built again; it is not drawn yet without `draw`.
  */
-export function syncFocus(previous) {
+export function syncFocus({ previous, draw = true } = {}) {
   if (!S.plan) {
     declined = false;
   }
@@ -48,20 +47,15 @@ export function syncFocus(previous) {
   }
   const change = viewChange({ mode: S.graphMode, back: S.focusReturn, wanted: !!set });
   let drawn = false;
-  syncing = true;
-  try {
-    if (change || !graphTitle(S.graphMode)) {
-      S.focusReturn = change?.enter ? change.back : null;
-      const to = change?.enter ? focusMode : change?.to;
-      drawn = rebuild({ previous, to: S.graphLayouts[to] ? to : "architecture" });
-    } else if (previous) {
-      syncCategory();
-      drawn = rebuild({ previous });
-    } else if (set || hadFocus) {
-      drawn = regroup(true);
-    }
-  } finally {
-    syncing = false;
+  if (change || !graphTitle(S.graphMode)) {
+    S.focusReturn = change?.enter ? change.back : null;
+    const to = change?.enter ? focusMode : change?.to;
+    drawn = rebuild({ previous, to: S.graphLayouts[to] ? to : "architecture", draw });
+  } else if (previous) {
+    syncCategory();
+    drawn = rebuild({ previous });
+  } else if (set || hadFocus) {
+    drawn = regroup(true);
   }
   syncViewSwitch({ offered, view: viewOfPlan() });
   return drawn;
@@ -83,9 +77,6 @@ export function chooseView(view) {
  * and the one that the user chose is kept. It is what a knot that is not in the view leads to, and the categories lead to.
  */
 export function focusLeft() {
-  if (syncing) {
-    return;
-  }
   if (S.narration) {
     declined = true;
     closeNarration({ returning: false });
@@ -94,11 +85,4 @@ export function focusLeft() {
   }
   S.focusReturn = null;
   syncFocus();
-}
-
-/** The graph is drawn again: what was shown is of the graph that is replaced, and its view is gone with it. */
-export function resetFocus() {
-  declined = false;
-  S.focusReturn = null;
-  syncViewSwitch({ offered: false, view: viewOfPlan() });
 }

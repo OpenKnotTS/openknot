@@ -12,11 +12,12 @@ import { after, before, beforeEach, describe, test } from "node:test";
 // The modules of the Blueprint that are not typed are loaded as the page loads them, and typed here as far as the test uses them.
 type Row = { text: string; id: string };
 type Knot = {
-  type: string;
+  kind?: string;
+  composition?: string;
   sections?: { key: string; title: string; groups: { rows: Row[] }[] }[];
   children: string[];
 };
-type Link = { from: string; to: string; label: string; flow: "out" | null };
+type Link = { from: string; to: string; relation: string; flow: "out" | null };
 type Focus = { ids: string[]; links: Link[] };
 type Layouts = Record<string, { roots: LensRef[] }>;
 type Lens = {
@@ -52,21 +53,18 @@ const blocks = (await load("kind-blocks")) as {
   onPage(block: Block): string[];
   frameBlocks(blocks: Block[]): Frame[];
 };
-const model = (await load("model")) as { knotType: Record<string, string>; hierarchy: Map<string, unknown> };
+const model = (await load("model")) as { hierarchy: Map<string, unknown> };
 
 const row = (id: string): Row => ({ text: id, id });
-/** A knot of the kind `type`, with the knots that each of its sections says. */
-const knot = (type: string, sections: Record<string, string[]> = {}): Knot => ({
-  type: model.knotType[type]!,
+/** A knot of a kind, with the knots that each of its sections says. */
+const knot = (kind: string, sections: Record<string, string[]> = {}): Knot => ({
+  kind,
   sections: Object.entries(sections).map(([key, ids]) => ({ key, title: key, groups: [{ rows: ids.map(row) }] })),
   children: [],
 });
 
-/** A knot of a mutation or of a query of a model, which says what it is by the section of the model that it is in. */
-const member = (section: "mutations" | "queries"): Knot => ({
-  type: texts.blueprint.memberTypes[section],
-  children: [],
-});
+/** A knot of a mutation or of a query of a model, which is no node and has no kind. */
+const member: Knot = { children: [] };
 
 /** A knot of a view, with the knots below it, and the section of the knot above that says it. */
 const ref = (id: string, children: LensRef[] = [], section?: SectionKey): LensRef => ({
@@ -100,14 +98,14 @@ describe("The links of the knots are the links that their sections and the views
     // The exposure runs the command, which only the view says, as the handler of the exposure: one link, and it is the flow.
     assert.equal(links.filter(({ from, to }) => [from, to].includes("api")).length, 1);
     assert.equal(of("api", "create")?.flow, "out");
-    assert.equal(of("api", "create")?.label, texts.blueprint.sections.handler);
+    assert.equal(of("api", "create")?.relation, "handler");
     assert.equal(of("create", "created")?.flow, "out");
     // What a knot consumes is where the flow comes from.
     assert.equal(of("created", "audit")?.flow, "out");
     // What no flow says is a dependency, from the knot that says it, and has no arrow.
     assert.equal(of("create", "role")?.flow, null);
     // What the section is called is what the link is called.
-    assert.equal(of("create", "role")?.label, texts.blueprint.sections.models);
+    assert.equal(of("create", "role")?.relation, "models");
   });
 
   test("a pair that a section and a knot around say together is one link, and the one that is a flow is drawn", () => {
@@ -154,8 +152,8 @@ describe("The Focused view is of the knots that a Plan marks, with the links tha
     // command has relations with are not marked, and are not shown.
     assert.deepEqual(shown.ids, ["api", "create"]);
     assert.deepEqual(
-      shown.links.map(({ from, to, label }) => `${from}>${to} ${label}`),
-      [`api>create ${texts.blueprint.sections.handler}`],
+      shown.links.map(({ from, to, relation }) => `${from}>${to} ${relation}`),
+      ["api>create handler"],
     );
   });
 
@@ -196,8 +194,8 @@ describe("The Focused view is of the knots that a Plan marks, with the links tha
     const N: Record<string, Knot> = {
       role: knot("model", { mutations, queries }),
       broken: knot("error"),
-      ...Object.fromEntries(mutations.map((id) => [id, member("mutations")])),
-      ...Object.fromEntries(queries.map((id) => [id, member("queries")])),
+      ...Object.fromEntries(mutations.map((id) => [id, member])),
+      ...Object.fromEntries(queries.map((id) => [id, member])),
     };
     // The model has its members below it, and the error is the outcome of a mutation.
     const views: Layouts = {
@@ -446,6 +444,23 @@ describe("The Focused view of a Plan has a frame for each kind of its knots, fro
     await chooseKnot(opened.studio, "roleView");
     await opens(opened, "roleView");
     assert.equal(await opened.studio.locator("#graph-view").inputValue(), "flow");
+  });
+
+  test("a composition that the Plan changes is a knot of the view, among those of the API that it groups", async (t) => {
+    const operation = definition(21, "operation", "createRole");
+    const query = definition(22, "query", "roles");
+    const composition = Object.assign(definition(23, "composition", "roleOperations"), {
+      composition: "operation",
+      members: [21],
+    });
+    const opened = await openPage(started, t, {
+      definitions: [operation, query, composition],
+      plan: planOf([operation, query, composition].map(modifies)),
+    });
+    await sceneAtRest(opened.studio);
+    const { knots, frames } = await settled(opened);
+    assert.deepEqual(knots.map(({ name }) => name).sort(), ["createRole", "roleOperations", "roles"]);
+    assert.ok(frames.some(({ label }) => label === labelOf("operation", ["createRole", "roleOperations"])));
   });
 
   test("leaving Focused restores the Application path on Back", async (t) => {

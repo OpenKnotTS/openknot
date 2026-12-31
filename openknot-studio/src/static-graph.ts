@@ -1,4 +1,4 @@
-import { Inputs } from "./analysis-inputs.ts";
+import { Inputs, isScriptSource } from "./analysis-inputs.ts";
 import {
   aliasTarget,
   bindingIsUnchanged,
@@ -27,11 +27,10 @@ import {
   shorthandValue,
   symbolAt,
   typeOfMember,
-  unwrapExpression,
   writtenBinding,
 } from "./api-symbols.ts";
+import type { CommonJsReference } from "./api-symbols.ts";
 import {
-  declaredExpected,
   errorDefinitions,
   exposureOutput,
   failureTypes,
@@ -51,11 +50,11 @@ import {
 import {
   analysisSnapshot,
   commonjsModule,
-  isScriptSource,
   moduleSource as symbolSource,
-  resolveRuntime,
-  runtimeRequire,
+  requiredFile,
+  runtimeOf,
 } from "./commonjs-snapshot.ts";
+import type { Runtime } from "./commonjs-snapshot.ts";
 import { startCompiler } from "./compiler.ts";
 import { checkoutFiles, gitText, inCheckout } from "./git.ts";
 import {
@@ -70,25 +69,24 @@ import {
 } from "./graph.ts";
 import type { Binding, ErrorRelation, Field, Graph, GraphNode, Instance, Launch, MemberUse } from "./graph.ts";
 import { nodeIdentity } from "./identity.ts";
-import {
-  dependencyFields,
-  dependencyOn,
-  inOpenKnotScope,
-  packageDirectory,
-  readManifest,
-  workspaceDependencies,
-} from "./manifest.ts";
+import { dependencyFields, dependencyOn, inOpenKnotScope, readManifest, workspaceDependencies } from "./manifest.ts";
+import { isMissing } from "./missing.ts";
 import { shortPath } from "./short-path.ts";
-import { mappedSourceFile, readGeneratedModule } from "./source-map.ts";
+import { mappedSourceFile } from "./source-map.ts";
 import {
+  constant,
   declarationIdentity,
   forEachWriteTarget,
   isPrototypeSetter,
+  memberKey,
+  nameKey,
   qualifiedDeclaration,
   singleReturn,
   singleVariableStatement,
+  unwrapExpression,
   writeTarget,
 } from "./syntax.ts";
+import type { Constant } from "./syntax.ts";
 import { targetIndex } from "./target-index.ts";
 import { isTestFile } from "./test-files.ts";
 import { texts } from "./texts/index.ts";
@@ -104,7 +102,19 @@ import type {
   BindingRestElement,
   Expression,
 } from "oxc-parser";
-import type { CallExpression, SwitchStatement } from "typescript/unstable/ast";
+import type {
+  BinaryExpression,
+  BreakStatement,
+  CallExpression,
+  ContinueStatement,
+  DoStatement,
+  ForInStatement,
+  ForOfStatement,
+  ForStatement,
+  SwitchStatement,
+  ThrowStatement,
+  WhileStatement,
+} from "typescript/unstable/ast";
 import {
   isArrayBindingPattern,
   isArrayLiteralExpression,
@@ -125,7 +135,11 @@ import {
   isFunctionLikeDeclaration,
   isIfStatement,
   isLogicalOperator,
+  isForInStatement,
   isForStatement,
+  isDoStatement,
+  isLabeledStatement,
+  isSourceFile,
   isGetAccessorDeclaration,
   isTryStatement,
   isSwitchStatement,
@@ -150,13 +164,8 @@ import {
   isExportDeclaration,
   isExportSpecifier,
   isImportEqualsDeclaration,
-  isPrefixUnaryExpression,
-  isPostfixUnaryExpression,
   isStringLiteral,
-  isTemplateExpression,
   isNumericLiteral,
-  isNoSubstitutionTemplateLiteral,
-  isBigIntLiteral,
   isObjectLiteralExpression,
   isParenthesizedExpression,
   isParameterDeclaration,
@@ -184,9 +193,13 @@ import {
 import type {
   BindingElement,
   BindingName,
+  ElementAccessExpression,
   ExportAssignment,
   Expression as TypeScriptExpression,
+  FunctionLikeDeclaration,
   Node,
+  ObjectLiteralExpression,
+  PropertyAccessExpression,
   SourceFile,
   VariableDeclaration,
 } from "typescript/unstable/ast";
@@ -197,7 +210,8 @@ type Environment = Map<Node, { node: Node; env: Environment }>;
 type ObjectProperty = {
   node: Node;
   env: Environment;
-  captured?: { key: string; value?: Node };
+  /** A member that something else than its own literal gives. A plain one has no expression, and is known to be no definition. */
+  captured?: { key: string; value?: Node; plain?: true };
 };
 type MemberValue = { node: Node; env: Environment; binding?: Node; key?: string };
 /** What discovery finds, in the order a first target is picked: the targets of the picker, and the launches that are the containers of a Flow. */
@@ -233,19 +247,52 @@ const targetOrder = (a: Target, b: Target) =>
   a.application.file.localeCompare(b.application.file) ||
   (a.position ?? 0) - (b.position ?? 0) ||
   a.application.id.localeCompare(b.application.id);
-const flow = new Set([
-  "command",
-  "query",
-  "guard",
-  "hook",
-  ...inputKinds,
-  "publisher",
-  "unitOfWork",
-  "writer",
-  "actorResolver",
+const itself = (names: Iterable<string>) => [...names].map((name) => [name, name] as const);
+/** The primitives that are nodes of a graph, by their packages, and the kind of the node that each makes. */
+const nodeKinds = new Map<string, ReadonlyMap<string, string>>([
+  [
+    "@openknot-ts/flow",
+    new Map([
+      ...itself(["command", "query", "guard", ...inputKinds, "publisher", "writer"]),
+      ["hook", "flow-hook"],
+      ["unitOfWork", "unit-of-work"],
+      ["actorResolver", "unit"],
+    ]),
+  ],
+  ["@openknot-ts/behavior", new Map(itself(["operation", "reader", "capability", "model", "error"]))],
+  [
+    "@openknot-ts/wire",
+    new Map([...itself(["unit", "resource", "hook", "config", "plug"]), ["decorate", "decoration"]]),
+  ],
 ]);
-const flowSourceKinds = new Set([...inputKinds, "publisher", "reader", "writer", "unit"]);
-const behavior = new Set(["operation", "reader", "capability", "model"]);
+type Api = { package: string; name: string };
+/** The kind of the node that a call of OpenKnot makes, when it is a primitive that makes one. */
+const kindOf = (api: Api) => nodeKinds.get(api.package)?.get(api.name);
+/** What each function that composes a module accepts in its sources, as Wire checks it: definitions by their kinds, and compositions of a primitive. */
+const composers = [
+  {
+    package: "@openknot-ts/flow",
+    name: "provideFlow",
+    kinds: new Set([...inputKinds, "publisher", "reader", "writer", "unit"]),
+    compositions: new Set(["expose", "reader", "writer"]),
+  },
+  {
+    package: "@openknot-ts/behavior",
+    name: "provideBehavior",
+    kinds: new Set(["operation", "unit"]),
+    compositions: new Set(["operation"]),
+  },
+  {
+    package: "@openknot-ts/wire",
+    name: "providePlugs",
+    kinds: new Set(["plug", "decoration", "unit", "resource"]),
+    compositions: new Set<string>(),
+  },
+] as const;
+type Composer = (typeof composers)[number];
+const composerOf = (api: Api) => composers.find((one) => one.package === api.package && one.name === api.name);
+const isApi = (api: Api | undefined, name: "behavior" | "flow" | "wire", ...names: string[]) =>
+  api?.package === `@openknot-ts/${name}` && names.includes(api.name);
 const builders = new Set([
   "command",
   "query",
@@ -259,18 +306,6 @@ const builders = new Set([
   "topic",
   "broadcast",
 ]);
-const wire = new Set(["unit", "resource", "hook", "config", "plug", "decorate"]);
-/** The kind of the node that a primitive makes, where the graph says it in other words than the primitive's name. */
-const kindOf: Record<string, string> = {
-  unitOfWork: "unit-of-work",
-  decorate: "decoration",
-  actorResolver: "unit",
-};
-/** Whether a call of OpenKnot is a primitive that is a node of a graph: the one place that says which are. */
-const makesNode = ({ package: owner, name }: { package: string; name: string }) =>
-  (owner === "@openknot-ts/flow" && flow.has(name)) ||
-  (owner === "@openknot-ts/behavior" && (behavior.has(name) || name === "error")) ||
-  (owner === "@openknot-ts/wire" && wire.has(name));
 /**
  * The destructuring that a leaf of a pattern belongs to: the declaration that initializes it, and the element of its
  * outermost pattern that holds the leaf, however deep the patterns are nested.
@@ -290,13 +325,15 @@ function bindingRoot(leaf: Node): { variable: VariableDeclaration; element: Bind
   return undefined;
 }
 
-const skippedNames = ["node_modules", "dist", "build", "coverage", "test", "tests"];
+const skippedNames = ["node_modules", "dist", "build", "coverage"];
 const isDeclarationFile = (name: string) => /\.d\.[cm]?ts$/.test(name);
 const isSourceName = (name: string) => /\.[cm]?tsx?$/.test(name);
 const isWorkspaceName = (name: string) => !name.startsWith(".") && name !== "node_modules";
-const targetSource = (file: string) =>
-  !isDeclarationFile(file) && !file.split(sep).some((part) => skippedNames.includes(part));
-const readerSource = (file: string) => targetSource(file) && !isTestFile(file.split(sep));
+/** Whether a file of the workspace may define a target or read what one has: neither what is built nor a test does. */
+const targetSource = (file: string) => {
+  const parts = file.split(sep);
+  return !isDeclarationFile(file) && !isTestFile(parts) && !parts.some((part) => skippedNames.includes(part));
+};
 
 /** Follow membership upwards once per edge, including parents reached while iterating the set. */
 function includeOwners<T>(reached: Set<T>, groups: Iterable<readonly [T, Iterable<T>]>) {
@@ -412,7 +449,7 @@ async function workspaceSources(root: string, inputs: Inputs) {
   async function walk(dir: string): Promise<void> {
     inputs.add(dir);
     const entries = await readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT" && dir !== root) {
+      if (isMissing(error) && dir !== root) {
         return [];
       }
       throw error;
@@ -461,7 +498,7 @@ async function workspaceSources(root: string, inputs: Inputs) {
       }
       // What Git tracks may be deleted from the directory, and a link is not followed.
       const stat = await lstat(path).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") {
+        if (!isMissing(error)) {
           throw error;
         }
         return undefined;
@@ -502,7 +539,19 @@ async function workspaceSources(root: string, inputs: Inputs) {
   };
 }
 
-/** Analyze declarations only. No workspace module is imported or evaluated. */
+/** The `exports.name` that an expression of a CommonJS module is. */
+const exportsMember = (node: Node) =>
+  isPropertyAccessExpression(node) && isIdentifier(node.expression) && node.expression.text === "exports"
+    ? node
+    : undefined;
+/** The `exports.name` that an assignment writes, and the value that it gives it. */
+const assignedExport = (node: Node) => {
+  const target =
+    isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.EqualsToken
+      ? exportsMember(unwrapExpression(node.left))
+      : undefined;
+  return target && { target, name: target.name.text, value: (node as BinaryExpression).right };
+};
 /** The name that a default export goes by: a declaration file calls it `_default`, CommonJS assigns `exports.default`. */
 const exportedAs = (property: string) => (property === "default" ? "_default" : property);
 
@@ -541,6 +590,8 @@ function exportedLocal(identifier: Node) {
 
 /** What the compiler says of the source files of a snapshot while it is open. */
 export type SourceInspection = {
+  /** How Node loads the files of the snapshot. */
+  runtime: Runtime;
   /** The parsed source file of the snapshot at a path, when the snapshot has one. */
   sourceFile(file: string): SourceFile | undefined;
   /**
@@ -568,7 +619,10 @@ export type SourceInspection = {
   declares(literal: Node, name: string): boolean;
 };
 
-/** Discover targets, then describe whichever ones the caller needs while the snapshot is open. */
+/**
+ * Discover targets, then describe whichever ones the caller needs while the snapshot is open. Only declarations are analyzed: no
+ * workspace module is imported or evaluated.
+ */
 export async function withStaticTargets<T>(
   root: string,
   files: string[] | undefined,
@@ -595,13 +649,15 @@ export async function withStaticTargets<T>(
         };
   files = [...sources.targets].sort();
   const workspacePaths = [...sources.files].sort();
-  const { openFiles, possibleRoots, importers, runtime } = targetIndex(files, inputs);
+  const index = targetIndex(files, inputs);
+  const { openFiles, possibleRoots, importers, generatedModule } = index;
+  const { packages } = index.runtime;
   let analysis: ReturnType<typeof analysisSnapshot> | undefined;
   const snapshotFor = () =>
     (analysis ??= analysisSnapshot(
       [...new Set([...openFiles, ...readerPaths().filter((file) => !isSourceName(file))])],
       inputs,
-      runtime,
+      index,
     ));
   const projectForFile = (file: string) => snapshotFor().projectForFile(file);
   /** A compiler that nothing has needed yet is started when it is. */
@@ -609,14 +665,13 @@ export async function withStaticTargets<T>(
   const workspaceFiles = new Set(files);
   const workspaceSourcesSet = new Set(workspacePaths);
   const workspaceRoot = resolve(root);
-  const packageDirectories = new Map<string, string | undefined>();
   const inWorkspace = (path: string) => path === workspaceRoot || path.startsWith(workspaceRoot + sep);
   /**
    * The package that a file belongs to: the folder of its nearest manifest, and for a file of the workspace that no manifest of it is
    * above, the workspace folder. A file outside the workspace (of a package that the workspace uses) is of the package that it is.
    */
   const packageOf = (file: string) => {
-    const directory = packageDirectory(dirname(file), packageDirectories);
+    const directory = packages.directory(dirname(file));
     if (directory !== undefined && (inWorkspace(directory) || !inWorkspace(file))) {
       return directory;
     }
@@ -624,37 +679,29 @@ export async function withStaticTargets<T>(
   };
   /** What a target that is of a whole package is called: the name of the package without its scope, or its folder's when it has none. */
   const packageLabel = (directory: string): string => {
-    const name = readManifest(join(directory, "package.json"))?.name;
+    const name = packages.manifest(directory)?.name;
     return typeof name === "string" ? name.replace(/^@[^/]+\//, "") : basename(directory);
   };
   /** The files of the workspace that are of these packages. */
   const filesOf = (packages: ReadonlySet<string>) =>
     [...workspaceFiles].filter((file) => packages.has(packageOf(file)));
-  const generatedModules = new Map<string, ReturnType<typeof readGeneratedModule>>();
-  const generatedModule = (file: string, code?: string) => {
-    if (!generatedModules.has(file)) {
-      inputs.add(file);
-      const module = readGeneratedModule(file, code);
-      if (module?.map) {
-        inputs.add(module.map.mapFile);
-      }
-      generatedModules.set(file, module);
-    }
-    return generatedModules.get(file);
-  };
   let readers: string[] | undefined;
   const readerPaths = () =>
     (readers ??= sources.scripts
       .filter(
         (file) =>
           isScriptSource(file) &&
-          readerSource(relative(root, file)) &&
+          targetSource(relative(root, file)) &&
           (isSourceName(file) || !generatedModule(file)?.hasMap),
       )
       .sort());
-  // Project-reference redirects already return the source node. For an emitted path use the declaration map,
-  // or the unique output path described by the producing compiler project.
-  const sourceForOutput = new Map<string, string | undefined>();
+  /** The workspace module that the map of a generated one names. */
+  const mappedSource = (generated: string, code?: string) => {
+    const map = generatedModule(generated, code)?.map;
+    return map && mappedSourceFile(map.mapFile, map.data);
+  };
+  // The declarations that a project emits: the source that its configuration emits each file from, when it is one. That is enough to
+  // count who refers to a source, and not to say what a node is: another configuration, or a build before it changed, writes there too.
   let outputs: Map<string, string | undefined> | undefined;
   const outputIndex = () => {
     if (!outputs) {
@@ -662,35 +709,28 @@ export async function withStaticTargets<T>(
       for (const file of openFiles.filter((path) => !isDeclarationFile(path))) {
         const project = projectForFile(file);
         const options = project?.compilerOptions;
-        if (
-          !project ||
-          !options ||
-          options.noEmit ||
-          !(options.declaration || options.composite || options.emitDeclarationOnly)
-        ) {
+        const declares = options?.declaration || options?.composite || options?.emitDeclarationOnly;
+        if (!project || !options || options.noEmit || !declares) {
           continue;
         }
-        const outputDirectory = options.declarationDir ?? options.outDir;
-        const rootDir = options.rootDir ?? (options.composite ? dirname(project.configFileName) : undefined);
-        const name = outputDirectory ? (rootDir ? relative(rootDir, file) : undefined) : file;
-        if (name === undefined || name.startsWith(`..${sep}`)) {
+        // The compiler that is installed takes the folder of a configuration for its root when it names none.
+        const directory = options.declarationDir ?? options.outDir;
+        const name = directory ? relative(options.rootDir ?? dirname(project.configFileName), file) : file;
+        if (name.startsWith(`..${sep}`)) {
           continue;
         }
         const emitted = name.replace(/\.([cm]?)tsx?$/, (_, mode: string) => `.d.${mode}ts`);
-        const path = outputDirectory ? resolve(outputDirectory, emitted) : emitted;
+        const path = directory ? resolve(directory, emitted) : emitted;
         outputs.set(path, outputs.has(path) ? undefined : file);
       }
     }
     return outputs;
   };
-  const outputSource = (file: string) => {
-    if (!sourceForOutput.has(file)) {
-      const map = generatedModule(file)?.map;
-      const source = map && mappedSourceFile(map.mapFile, map.data);
-      sourceForOutput.set(file, source ?? outputIndex().get(file));
-    }
-    return sourceForOutput.get(file);
-  };
+  /** The source of a declaration file. Project-reference redirects already return the node of the source, and what is installed is built from none. */
+  const outputSource = (file: string) =>
+    generatedModule(file)?.hasMap || file.split(sep).includes("node_modules")
+      ? mappedSource(file)
+      : outputIndex().get(file);
   const origins = new Map<SourceFile, Map<string, Node[]>>();
   const declarationsIn = (file: SourceFile) => {
     let names = origins.get(file);
@@ -823,6 +863,7 @@ export async function withStaticTargets<T>(
     }
   };
   const inspect: SourceInspection = {
+    runtime: index.runtime,
     sourceFile: (file) => projectForFile(file)?.program.getSourceFile(file),
     binding(identifier, checkScope) {
       const file = identifier.getSourceFile();
@@ -915,7 +956,7 @@ export async function withStaticTargets<T>(
       analysis?.close();
     }
   }
-  const { close, importRuntime } = snapshotFor();
+  const { close } = snapshotFor();
   let indexedErrors: ReturnType<typeof errorDefinitions> | undefined;
   /** The `error()` definitions of the workspace files, by type, indexed once when the first operation needs them. */
   const errorIndex = () =>
@@ -927,14 +968,13 @@ export async function withStaticTargets<T>(
       }),
     ));
   const mappedDeclarations = new Map<Node, Node | undefined>();
-  /** A generated file, with the declarations that the workspace module named by its source map has. */
+  /** A generated file, with the declarations of the workspace module that its map names. */
   const readGenerated = (generated: string, code?: string) => {
     const module = generatedModule(generated, code);
     if (module) {
-      const origin = module.map && mappedSourceFile(module.map.mapFile, module.map.data);
+      const origin = mappedSource(generated, code);
       return {
         ...module,
-        origin,
         declaration: (name: string) => (origin ? declarationNamed(origin, name) : undefined),
       };
     }
@@ -1072,16 +1112,11 @@ export async function withStaticTargets<T>(
         return statement;
       }
       // A CommonJS module declares an export by assigning it.
-      if (
-        isExpressionStatement(statement) &&
-        isBinaryExpression(statement.expression) &&
-        statement.expression.operatorToken.kind === SyntaxKind.EqualsToken &&
-        isPropertyAccessExpression(statement.expression.left) &&
-        isIdentifier(statement.expression.left.expression) &&
-        statement.expression.left.expression.text === "exports" &&
-        exportedAs(statement.expression.left.name.text) === name
-      ) {
-        return statement.expression;
+      if (isExpressionStatement(statement)) {
+        const assigned = assignedExport(statement.expression);
+        if (assigned && exportedAs(assigned.name) === name) {
+          return statement.expression;
+        }
       }
       if (isVariableStatement(statement)) {
         for (const declaration of statement.declarationList.declarations) {
@@ -1094,11 +1129,20 @@ export async function withStaticTargets<T>(
     }
     return undefined;
   };
+  /** The `exports.name` that a declaration of a CommonJS module is or assigns. */
+  const exportAccessOf = (decl: Node) => assignedExport(decl)?.target ?? exportsMember(decl);
+  /** Whether a generated module makes an export that the source of its map does not declare: the module is of another text than the source is. */
+  const isOutdatedExport = (decl: Node, value: Node) => {
+    const { fileName, text } = decl.getSourceFile();
+    const access = /\.[cm]?js$/.test(fileName) && isCallExpression(value) ? exportAccessOf(decl) : undefined;
+    const generated = access && readGenerated(fileName, text);
+    return !!generated?.hasMap && !generated.declaration(exportedAs(access!.name.text));
+  };
   // A map only locates the workspace module a generated one came from; its declaration is read there by name. A generated
   // module that cannot be mapped names no declaration, whereas a module without a source map is its own source.
   const sourceDeclaration = (decl: Node, exactExport = false): Node | undefined => {
     const file = decl.getSourceFile();
-    const declarationFile = /\.d\.[cm]?ts$/.test(file.fileName);
+    const declarationFile = isDeclarationFile(file.fileName);
     if (!exactExport && mappedDeclarations.has(decl)) {
       return mappedDeclarations.get(decl);
     }
@@ -1111,14 +1155,7 @@ export async function withStaticTargets<T>(
         ? decl.name
         : undefined;
     // TypeScript reads `exports.name = value` in generated CommonJS as the declaration of that export.
-    const access = isBinaryExpression(decl) ? decl.left : decl;
-    const exportAccess =
-      generated?.hasMap &&
-      isPropertyAccessExpression(access) &&
-      isIdentifier(access.expression) &&
-      access.expression.text === "exports"
-        ? access
-        : undefined;
+    const exportAccess = generated?.hasMap ? exportAccessOf(decl) : undefined;
     if (exactExport && !exportAccess) {
       return undefined;
     }
@@ -1188,15 +1225,16 @@ export async function withStaticTargets<T>(
     let graph = described.get(target);
     if (!graph) {
       graph = analyses.get(target)!().describe(target);
-      graph.problems.push(...(launchIssues.get(target) ?? []));
+      const { file, line } = target.application;
+      for (const message of launchIssues.get(target) ?? []) {
+        graph.problems.push({ message, source: { file: resolve(root, file), line } });
+      }
       described.set(target, graph);
     }
     return graph;
   };
   type Analysis = {
     describe: (target: Target) => Graph;
-    memberValue: (node: Node, env?: Environment) => MemberValue | undefined;
-    followCall: (node: Node, env: Environment, synchronous?: boolean) => MemberValue | undefined;
   };
   /** A top-level Flow or Behavior root of a module, which `declaration` declares and `origin` is the declaration of, when it is an alias. */
   type Root = { kind: "flow" | "behavior"; declaration: Node; origin: Node };
@@ -1376,16 +1414,14 @@ export async function withStaticTargets<T>(
         visit(node);
         return JSON.stringify(tokens);
       };
-      const commonJsAssignmentName = (node: Node): string | undefined =>
-        isBinaryExpression(node) &&
-        node.operatorToken.kind === SyntaxKind.EqualsToken &&
-        isExpressionStatement(node.parent) &&
-        isPropertyAccessExpression(node.left) &&
-        isIdentifier(node.left.expression) &&
-        node.left.expression.text === "exports" &&
-        commonJsState(node.getSourceFile(), projectFor(node)).exports.get(node.left.name.text)?.anchor === node
-          ? node.left.name.text
+      const commonJsAssignmentName = (node: Node): string | undefined => {
+        const name = assignedExport(node)?.name;
+        return name !== undefined &&
+          isExpressionStatement(node.parent) &&
+          commonJsState(node.getSourceFile(), projectFor(node)).exports.get(name)?.anchor === node
+          ? name
           : undefined;
+      };
       // A declaration is identified by its own name, not by the functions around it, so moving or renaming them keeps
       // it. Declarations of one name in a file are interchangeable and told apart by their order in the source.
       const ordinalsFor = (src: Node) => {
@@ -1522,7 +1558,7 @@ export async function withStaticTargets<T>(
           }
           if (isArrayLiteralExpression(parent)) {
             const index = parent.elements.findIndex((item) => item === current);
-            if (index < 0 || tupleElement(parent, index) !== current) {
+            if (index < 0 || elementsOf(parent, rootScope)?.[index]?.node !== current) {
               break;
             }
             tuplePath.unshift(index);
@@ -1617,14 +1653,12 @@ export async function withStaticTargets<T>(
         return sites.get(call)!;
       };
       const projectFor = (node: Node) => projectForFile(node.getSourceFile().fileName) ?? project;
-      const declaration = (node: Node, shorthand = false): Node | undefined => {
+      const declaration = (node: Node): Node | undefined => {
         const owner = projectFor(node);
-        const shorthandProperty = shorthand
-          ? node
-          : isIdentifier(node) && isShorthandPropertyAssignment(node.parent) && node.parent.name === node
-            ? node.parent
-            : undefined;
-        let symbol = shorthandProperty ? shorthandValue(owner, shorthandProperty) : symbolAt(owner, node);
+        let symbol =
+          isIdentifier(node) && isShorthandPropertyAssignment(node.parent) && node.parent.name === node
+            ? shorthandValue(owner, node.parent)
+            : symbolAt(owner, node);
         if (!symbol) {
           return undefined;
         }
@@ -1672,49 +1706,26 @@ export async function withStaticTargets<T>(
         written.set(decl, !unchanged);
         return unchanged;
       };
-      const propertyKey = (name: Node): string | undefined => {
-        const node = isComputedPropertyName(name) ? unwrapExpression(name.expression) : name;
-        if (isIdentifier(node) && !isComputedPropertyName(name)) {
-          return node.getText();
-        }
-        if (isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node)) {
-          return node.text;
-        }
-        if (isNumericLiteral(node)) {
-          return String(Number(node.text.replaceAll("_", "")));
-        }
-        if (isIdentifier(node) && isComputedPropertyName(name)) {
-          const decl = declaration(node);
-          if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl)) {
-            const value = unwrapExpression(decl.initializer);
-            if (isStringLiteral(value) || isNoSubstitutionTemplateLiteral(value)) {
-              return value.text;
-            }
-            if (isNumericLiteral(value)) {
-              return String(Number(value.text.replaceAll("_", "")));
-            }
-          }
-        }
-        return undefined;
+      /** The initializer of a variable that holds one value. */
+      const initialOf = (decl: Node | undefined): Node | undefined =>
+        decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl) ? decl.initializer : undefined;
+      /** The key that an expression is, as a member is read by it. */
+      const elementKey = (node: Node, env: Environment = rootScope): string | undefined => {
+        const key = primitive(node, env);
+        return key && String(key.value);
       };
-      const elementKey = (node: Node): string | undefined => {
-        if (isIdentifier(node)) {
-          const decl = declaration(node);
-          return decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl)
-            ? propertyKey(unwrapExpression(decl.initializer))
+      const propertyKey = (name: Node, env?: Environment): string | undefined =>
+        nameKey(name, (key) => elementKey(key, env));
+      const itemKey = ({ captured, node, env }: ObjectProperty): string | undefined =>
+        captured
+          ? captured.key
+          : isPropertyAssignment(node) ||
+              isShorthandPropertyAssignment(node) ||
+              isMethodDeclaration(node) ||
+              isGetAccessorDeclaration(node) ||
+              isSetAccessorDeclaration(node)
+            ? propertyKey(node.name, env)
             : undefined;
-        }
-        return propertyKey(node);
-      };
-      const ownPropertyKey = (prop: Node): string | undefined =>
-        isPropertyAssignment(prop) ||
-        isShorthandPropertyAssignment(prop) ||
-        isMethodDeclaration(prop) ||
-        isGetAccessorDeclaration(prop) ||
-        isSetAccessorDeclaration(prop)
-          ? propertyKey(prop.name)
-          : undefined;
-      const itemKey = (item: ObjectProperty): string | undefined => item.captured?.key ?? ownPropertyKey(item.node);
       // Properties are already expanded in source order. A spread or computed key whose
       // name is unknown can shadow any earlier property.
       const finalProperty = (properties: ObjectProperty[], key: string) =>
@@ -1722,326 +1733,10 @@ export async function withStaticTargets<T>(
           const name = itemKey(item);
           return name === undefined || name === key;
         });
-      const tuplePosition = (input: Node, index: number): { node?: Node } | undefined => {
-        const values: (Node | undefined)[] = [];
-        const append = (input: Node): boolean => {
-          const array = unwrapExpression(input);
-          if (!isArrayLiteralExpression(array)) {
-            return false;
-          }
-          for (const element of array.elements) {
-            if (isSpreadElement(element)) {
-              if (!append(element.expression)) {
-                return false;
-              }
-            } else {
-              values.push(element.kind === SyntaxKind.OmittedExpression ? undefined : element);
-            }
-            if (values.length > index) {
-              break;
-            }
-          }
-          return true;
-        };
-        const known = append(input);
-        if (known || values.length > index) {
-          const node = values[index];
-          return node ? { node } : {};
-        }
-        return undefined;
-      };
-      const tupleElement = (array: Node, index: number): Node | undefined => tuplePosition(array, index)?.node;
-      const bindingIsUndefined = (input: Node, env: Environment, seen = new Set<Node>()): boolean => {
-        const node = unwrapExpression(input);
-        if (isVoidExpression(node)) {
-          return true;
-        }
-        if (!isIdentifier(node) || seen.has(node)) {
-          return false;
-        }
-        seen.add(node);
-        const decl = declaration(node);
-        if (!decl) {
-          return node.text === "undefined";
-        }
-        const bound = env.get(decl);
-        if (bound) {
-          return bindingIsUndefined(bound.node, bound.env, seen);
-        }
-        return !!(
-          isVariableDeclaration(decl) &&
-          decl.initializer &&
-          constantBinding(decl) &&
-          bindingIsUndefined(decl.initializer, env, seen)
-        );
-      };
-      const bindParameter = (
-        parameter: Node,
-        arg: Node | undefined,
-        callEnv: Environment,
-        next: Environment,
-        resolveCall: (node: Node, env: Environment) => MemberValue | undefined,
-        resolveMember?: (node: Node, env: Environment) => MemberValue | undefined,
-      ): void => {
-        const { name, initializer } = parameter as Node & { name?: Node; initializer?: Node };
-        const useDefault =
-          isParameterDeclaration(parameter) && (!arg || bindingIsUndefined(arg, callEnv)) && initializer;
-        const argument = useDefault || arg;
-        const env = useDefault ? next : callEnv;
-        if (!argument) {
-          return;
-        }
-        if (!name || (!isObjectBindingPattern(name) && !isArrayBindingPattern(name))) {
-          next.set(parameter, { node: argument, env });
-          return;
-        }
-        const bind = (binding: Node & { initializer?: Node }, position: { node?: Node; env: Environment }) => {
-          if ((!position.node || bindingIsUndefined(position.node, position.env)) && binding.initializer) {
-            bindParameter(binding, binding.initializer, next, next, resolveCall, resolveMember);
-          } else if (position.node) {
-            bindParameter(binding, position.node, position.env, next, resolveCall, resolveMember);
-          }
-        };
-        if (isArrayBindingPattern(name)) {
-          const tuple = localObjectAt(projectFor(argument), argument);
-          if (tuple?.tupleLength !== undefined) {
-            for (const [index, element] of name.elements.entries()) {
-              if (!isBindingElement(element) || element.dotDotDotToken) {
-                continue;
-              }
-              if (tuple.uncertain && index >= tuple.tupleLength) {
-                break;
-              }
-              const { entry, missing } = tuple.read(String(index));
-              if (missing || entry?.undefinedValue) {
-                bind(element, { env });
-              } else if (entry && !entry.unreadable) {
-                bind(element, { node: entry.captured ?? entry.value, env });
-              }
-            }
-            return;
-          }
-        }
-        if (isObjectBindingPattern(name)) {
-          const object = localObjectAt(projectFor(argument), argument);
-          if (object && (object.changed || !object.uncertain)) {
-            for (const element of name.elements) {
-              if (!isBindingElement(element) || element.dotDotDotToken) {
-                continue;
-              }
-              const name = element.propertyName ?? element.name;
-              const key = name && propertyKey(name);
-              if (key === undefined) {
-                continue;
-              }
-              const read = object.read(key);
-              const entry = read.entry;
-              if (read.missing || entry?.undefinedValue) {
-                bind(element, { env });
-              } else if (entry && !entry.unreadable) {
-                bind(element, { node: entry.captured ?? entry.value, env });
-              }
-            }
-            return;
-          }
-        }
-        let value = unwrapExpression(argument);
-        let context = env;
-        const visited = new Set<Node>();
-        while (
-          isIdentifier(value) ||
-          isCallExpression(value) ||
-          (resolveMember && (isPropertyAccessExpression(value) || isElementAccessExpression(value)))
-        ) {
-          if (visited.has(value)) {
-            return;
-          }
-          visited.add(value);
-          if (isCallExpression(value)) {
-            const returned = resolveCall(value, context);
-            if (!returned) {
-              return;
-            }
-            value = unwrapExpression(returned.node);
-            context = returned.env;
-            continue;
-          }
-          if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
-            const member = resolveMember!(value, context);
-            if (!member) {
-              return;
-            }
-            value = unwrapExpression(member.node);
-            context = member.env;
-            continue;
-          }
-          const decl = declaration(value);
-          if (decl && isVariableDeclaration(decl)) {
-            const aliases = new Set<Node>([decl]);
-            let changed = false;
-            const scan = (node: Node): void => {
-              if (node.getSourceFile() === argument.getSourceFile() && node.getStart() >= argument.getStart()) {
-                return;
-              }
-              if (
-                isFunctionLikeDeclaration(node) &&
-                !(
-                  node.getSourceFile() === argument.getSourceFile() &&
-                  node.getStart() <= argument.getStart() &&
-                  node.getEnd() >= argument.getEnd()
-                )
-              ) {
-                return;
-              }
-              if (isVariableDeclaration(node) && node.initializer && isIdentifier(unwrapExpression(node.initializer))) {
-                const source = declaration(unwrapExpression(node.initializer));
-                if (source && aliases.has(source)) {
-                  aliases.add(node);
-                }
-              }
-              if (
-                isBinaryExpression(node) &&
-                node.operatorToken.kind === SyntaxKind.EqualsToken &&
-                (isPropertyAccessExpression(node.left) || isElementAccessExpression(node.left)) &&
-                isIdentifier(node.left.expression)
-              ) {
-                const owner = declaration(node.left.expression);
-                if (owner && aliases.has(owner)) {
-                  changed = true;
-                }
-              }
-              if (!changed) {
-                node.forEachChild(scan);
-              }
-            };
-            scan(decl.getSourceFile());
-            if (changed) {
-              return;
-            }
-          }
-          const bound = decl && context.get(decl);
-          if (bound) {
-            value = unwrapExpression(bound.node);
-            context = bound.env;
-          } else if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl)) {
-            value = unwrapExpression(decl.initializer);
-          } else {
-            return;
-          }
-        }
-        if (isArrayBindingPattern(name)) {
-          for (const [index, binding] of name.elements.entries()) {
-            if (isBindingElement(binding) && !binding.dotDotDotToken) {
-              const position = tuplePosition(value, index);
-              if (position) {
-                bind(binding, { ...position, env: context });
-              }
-            }
-          }
-          return;
-        }
-        if (!isObjectLiteralExpression(value)) {
-          return;
-        }
-        const expand = (
-          object: Node,
-          objectEnv: Environment,
-          seen = new Set<Node>(),
-        ): { node: Node; env: Environment }[] | undefined => {
-          const node = unwrapExpression(object);
-          if (seen.has(node)) {
-            return undefined;
-          }
-          seen.add(node);
-          if (isIdentifier(node)) {
-            const decl = declaration(node);
-            const bound = decl && objectEnv.get(decl);
-            if (bound) {
-              return expand(bound.node, bound.env, seen);
-            }
-            if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl)) {
-              return expand(decl.initializer, objectEnv, seen);
-            }
-          }
-          if (!isObjectLiteralExpression(node)) {
-            return undefined;
-          }
-          return node.properties
-            .filter((prop) => !isPrototypeSetter(prop))
-            .flatMap((prop) =>
-              isSpreadAssignment(prop)
-                ? (expand(prop.expression, objectEnv, new Set(seen)) ?? [{ node: prop, env: objectEnv }])
-                : [{ node: prop, env: objectEnv }],
-            );
-        };
-        const read = (
-          input: Node,
-          env: Environment,
-          key: string,
-          seen = new Set<Node>(),
-        ): { node?: Node; env: Environment } | undefined => {
-          const object = unwrapExpression(input);
-          if (seen.has(object)) {
-            return undefined;
-          }
-          seen.add(object);
-          if (isIdentifier(object)) {
-            const decl = declaration(object);
-            const bound = decl && env.get(decl);
-            if (bound) {
-              return read(bound.node, bound.env, key, seen);
-            }
-            if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl)) {
-              return read(decl.initializer, env, key, seen);
-            }
-          }
-          if (!isObjectLiteralExpression(object)) {
-            return undefined;
-          }
-          const item = finalProperty(expand(object, env)!, key);
-          if (!item) {
-            const prototype = object.properties.find(isPrototypeSetter);
-            if (prototype && isPropertyAssignment(prototype)) {
-              const proto = unwrapExpression(prototype.initializer);
-              if (proto.kind === SyntaxKind.NullKeyword) {
-                return { env };
-              }
-              if (!literalState(proto) && !bindingIsUndefined(proto, env)) {
-                return read(prototype.initializer, env, key, seen);
-              }
-            }
-            return key in Object.prototype ? undefined : { env };
-          }
-          const prop = item.node;
-          if (isPropertyAssignment(prop) && propertyKey(prop.name) === key) {
-            return { node: prop.initializer, env: item.env };
-          }
-          if (isShorthandPropertyAssignment(prop) && propertyKey(prop.name) === key) {
-            const decl = declaration(prop, true);
-            const value =
-              decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl)
-                ? decl.initializer
-                : prop.name;
-            return { node: value, env: item.env };
-          }
-          return undefined;
-        };
-        for (const element of name.elements) {
-          if (!isBindingElement(element) || element.dotDotDotToken) {
-            continue;
-          }
-          const name = element.propertyName ?? element.name;
-          const key = name && propertyKey(name);
-          const valueAtKey = key !== undefined ? read(value, context, key) : undefined;
-          if (valueAtKey) {
-            bind(element, valueAtKey);
-          }
-        }
-      };
       const apiCall = (
         input: Node,
       ):
-        | { name: string; package: string; named?: string; call: Node; complete: boolean; declared?: true }
+        | { name: string; package: string; named?: string; call: CallExpression; complete: boolean; declared?: true }
         | undefined => {
         let current = unwrapExpression(input);
         let outer = false;
@@ -2065,11 +1760,11 @@ export async function withStaticTargets<T>(
             outer = true;
             current = unwrapExpression(current.expression);
           } else if (isIdentifier(current)) {
-            const decl = declaration(current);
-            if (!decl || !isVariableDeclaration(decl) || !decl.initializer || !constantBinding(decl)) {
+            const initializer = initialOf(declaration(current));
+            if (!initializer) {
               break;
             }
-            const initial = unwrapExpression(decl.initializer);
+            const initial = unwrapExpression(initializer);
             // Only an unfinished builder can be called to create a definition.
             if (isCallExpression(initial)) {
               const match = openKnotApi(projectFor(initial), initial.expression);
@@ -2111,6 +1806,1669 @@ export async function withStaticTargets<T>(
         return undefined;
       };
       const selectionSource = (node: Node) => moduleSelector(node)?.source;
+      const owners = new WeakMap<Environment, { fn: Node; parent: Environment; closure: Environment; call: Node }>();
+      const mapCaches = new Map<
+        Node,
+        Map<Environment, Map<string | number | boolean | null | undefined, MemberValue>>
+      >();
+      const entered = new WeakMap<Environment, Map<Node, Environment>>();
+      let compositionObservation: Node | undefined;
+      /** The environment of what modules declare at their top level: that of the graph that is described, or of one use of an operation in it. */
+      let rootScope: Environment = new Map();
+      const scope = (decl: Node, env: Environment): Environment => {
+        for (let current: Node | undefined = decl.parent; current; current = current.parent) {
+          if (isFunctionLikeDeclaration(current)) {
+            for (let context: Environment | undefined = env; context;) {
+              const owner = owners.get(context);
+              if (owner?.fn === current) {
+                return context;
+              }
+              context = owner?.closure;
+            }
+            break;
+          }
+        }
+        return rootScope;
+      };
+      const outerCall = (env: Environment, fallback: Node): Node => {
+        let result = fallback;
+        for (let current: Environment | undefined = env; current;) {
+          const owner = owners.get(current);
+          if (!owner) {
+            break;
+          }
+          result = owner.call;
+          current = owner.parent;
+        }
+        return result;
+      };
+      let mutationObservation: Node | undefined;
+      let selectionObservation: Node | undefined;
+      const topLevelObservation = (node: Node): boolean => {
+        for (let parent = node.parent; parent && parent !== node.getSourceFile(); parent = parent.parent) {
+          if (isFunctionLikeDeclaration(parent)) {
+            return false;
+          }
+        }
+        return true;
+      };
+      const within = (node: Node, container: Node) =>
+        node.getSourceFile().fileName === container.getSourceFile().fileName &&
+        container.getStart() <= node.getStart() &&
+        node.getEnd() <= container.getEnd();
+      /** The object or the array that a variable is declared with, which are the values that a write can change. */
+      const literalOf = (decl: Node) => {
+        const initial =
+          isVariableDeclaration(decl) &&
+          decl.initializer &&
+          isIdentifier(decl.name) &&
+          unwrapExpression(decl.initializer);
+        return initial && (isObjectLiteralExpression(initial) || isArrayLiteralExpression(initial))
+          ? initial
+          : undefined;
+      };
+      /** What may change the object that a declaration holds: the member that it writes, when it is one, and where. */
+      type Write = { key?: Node | string; at: Node; statement: Node | undefined };
+      const arrayWriters = new Set([
+        "push",
+        "pop",
+        "shift",
+        "unshift",
+        "splice",
+        "sort",
+        "reverse",
+        "fill",
+        "copyWithin",
+      ]);
+      const writesByFile = new Map<SourceFile, Map<Node, Write[]>>();
+      /** The declarations whose object an expression is or is a member of, through the names of it, each with the member of the object. */
+      function* objectsOf(input: Node): Generator<{ decl: Node; key?: Node | string }> {
+        let current = unwrapExpression(input);
+        let key: Node | string | undefined;
+        for (const visited = new Set<Node>(); !visited.has(current);) {
+          visited.add(current);
+          let decl: Node | undefined;
+          if (isPropertyAccessExpression(current) || isElementAccessExpression(current)) {
+            decl = declaration(isPropertyAccessExpression(current) ? current.name : current.argumentExpression);
+            if (decl) {
+              yield { decl, ...(key !== undefined && { key }) };
+            }
+            key = isPropertyAccessExpression(current) ? current.name.text : current.argumentExpression;
+            current = unwrapExpression(current.expression);
+            continue;
+          }
+          decl = isIdentifier(current) ? declaration(current) : undefined;
+          if (!decl) {
+            return;
+          }
+          yield { decl, ...(key !== undefined && { key }) };
+          const root = bindingRoot(decl);
+          if (root) {
+            // What a destructuring binds is of the member that the outermost pattern takes; a rest has every other one.
+            const { element } = root;
+            key = element.dotDotDotToken
+              ? undefined
+              : isArrayBindingPattern(element.parent)
+                ? String(element.parent.elements.indexOf(element))
+                : (element.propertyName ?? element.name);
+            if (key && typeof key !== "string") {
+              key = isIdentifier(key) ? key.text : isComputedPropertyName(key) ? key.expression : key;
+            }
+          }
+          const variable = root?.variable ?? decl;
+          if (!isVariableDeclaration(variable) || !variable.initializer) {
+            return;
+          }
+          current = unwrapExpression(variable.initializer);
+        }
+      }
+      /** Whether a call changes nothing of what it is given: one of OpenKnot, or of a local function that only reads its parameters. */
+      const onlyReads = (call: CallExpression, active = new Set<Node>()): boolean => {
+        if (apiCall(call) || composedApi(call) || isObjectKeysRead(projectFor(call), call)) {
+          return true;
+        }
+        const callee = unwrapExpression(call.expression);
+        const decl = isIdentifier(callee) ? declaration(callee) : callee;
+        const fn = initialOf(decl) ?? decl;
+        const body = fn && unwrapExpression(fn);
+        if (!body || !isLocalFunction(body)) {
+          return false;
+        }
+        if (active.has(body)) {
+          return true;
+        }
+        active.add(body);
+        const isOwn = (node: Node): boolean =>
+          isIdentifier(node)
+            ? within(declaration(node) ?? node.getSourceFile(), body)
+            : !!node.forEachChild((child) => isOwn(child) || undefined);
+        const changes = (node: Node): boolean => {
+          let found = false;
+          const target = writeTarget(node);
+          if (target) {
+            forEachWriteTarget(target, (written) => {
+              found ||= !isIdentifier(written) && !isShorthandPropertyAssignment(written) && isOwn(written);
+            });
+          } else if (isCallExpression(node)) {
+            found = isOwn(node) && !onlyReads(node, active);
+          }
+          return found || !!node.forEachChild((child) => changes(child) || undefined);
+        };
+        return !changes(body.body);
+      };
+      const writesIn = (file: SourceFile): Map<Node, Write[]> => {
+        const known = writesByFile.get(file);
+        if (known) {
+          return known;
+        }
+        const writes = new Map<Node, Write[]>();
+        writesByFile.set(file, writes);
+        const changeable = (written: Node, except?: Node) =>
+          [...objectsOf(written)].filter(({ decl }) => decl !== except && literalOf(decl));
+        const record = (changed: ReturnType<typeof changeable>, at: Node, statement: Node | undefined) => {
+          for (const { decl, key } of changed) {
+            const found = writes.get(decl) ?? [];
+            found.push({ at, statement, ...(key !== undefined && { key }) });
+            writes.set(decl, found);
+          }
+        };
+        const scan = (node: Node, statement: Node | undefined): void => {
+          const target = writeTarget(node);
+          if (target) {
+            const except = emittedExport(node);
+            forEachWriteTarget(target, (written) => {
+              const value = unwrapExpression(written);
+              if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
+                record(changeable(value, except), node, statement);
+              }
+            });
+          } else if (isCallExpression(node)) {
+            const callee = unwrapExpression(node.expression);
+            const receiver = isPropertyAccessExpression(callee) ? callee.expression : undefined;
+            const method = isPropertyAccessExpression(callee) ? callee.name.text : "";
+            const assigns = method === "assign" && receiver && isIdentifier(receiver) && receiver.text === "Object";
+            if (receiver && arrayWriters.has(method)) {
+              record(changeable(receiver), node, statement);
+            }
+            const given = (assigns ? node.arguments.slice(0, 1) : node.arguments).flatMap((node) => changeable(node));
+            // What a call is costs the types of its whole chain, so only a call that is given such an object is asked.
+            if (given.length && !onlyReads(node)) {
+              record(given, node, statement);
+            }
+          }
+          node.forEachChild((child) => scan(child, statement));
+        };
+        for (const statement of file.statements) {
+          // What a function declaration changes, it changes whenever the function is called.
+          scan(statement, isFunctionDeclaration(statement) ? undefined : statement);
+        }
+        return writes;
+      };
+      /**
+       * The declaration that a write to `exports` in a compiled module initializes: TypeScript emits a placeholder, and then the
+       * initialization that the map tells. Without the proof of a fresh map the write remains one.
+       */
+      const emittedExport = (node: Node): Node | undefined => {
+        const assigned = assignedExport(node);
+        const file = node.getSourceFile().fileName;
+        if (!assigned || !/\.[cm]?js$/.test(file)) {
+          return undefined;
+        }
+        const mapped = generatedExport(file, exportedAs(assigned.name));
+        const { target, value } = assigned;
+        const start = target.name.getStart();
+        const placeholder =
+          isVoidExpression(value) &&
+          isNumericLiteral(value.expression) &&
+          value.expression.text === "0" &&
+          start < (mapped?.generatedStart ?? -1);
+        return mapped && (start === mapped.generatedStart || placeholder) ? mapped.declaration : undefined;
+      };
+      let changers: SourceFile[] | undefined;
+      /** Whether the object a declaration holds may change; with a key, only changes that can reach that key count. */
+      const mutated = (decl: Node, key?: string): boolean => {
+        if (!literalOf(decl)) {
+          return false;
+        }
+        changers ??= [...reachableModules(projectFor(source), source)].flatMap(
+          (file) => projectForFile(file)?.program.getSourceFile(file) ?? [],
+        );
+        const observed = mutationObservation;
+        const last = observed && topLevelObservation(observed) ? observed : undefined;
+        const counts = ({ key: written, at, statement }: Write): boolean => {
+          if (at === observed || at === selectionObservation || entering.has(at)) {
+            return false;
+          }
+          if (
+            last &&
+            statement &&
+            statement.getSourceFile() === last.getSourceFile() &&
+            statement.getStart() > last.getStart()
+          ) {
+            return false;
+          }
+          const name = written === undefined || typeof written === "string" ? written : elementKey(written);
+          return key === undefined || name === undefined || name === key;
+        };
+        return [...new Set([decl.getSourceFile(), ...changers])].some((file) => writesIn(file).get(decl)?.some(counts));
+      };
+      type MemberRead = { object: Node; name: string | undefined };
+      /** The object that a node reads a member of, and the member: `object.name`, `object[key]`, or a binding of a destructuring of the object. */
+      const readOf = (node: Node): MemberRead | undefined => {
+        if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
+          return { object: node.expression, name: memberKey(node, elementKey) };
+        }
+        // A pattern inside a pattern reads the member of the outermost one, by the binding that is read.
+        const { element, variable } = bindingRoot(node) ?? {};
+        const key = element && (element.propertyName ?? element.name);
+        return key &&
+          variable?.initializer &&
+          !element.dotDotDotToken &&
+          isObjectBindingPattern(element.parent) &&
+          constantBinding(node)
+          ? { object: variable.initializer, name: propertyKey(key) }
+          : undefined;
+      };
+      /** Reads a value as it is at a node: what the top level of its file changes after the node counts for nothing. */
+      const readAt = <T>(node: Node, read: () => T): T => {
+        const previous = mutationObservation;
+        mutationObservation = topLevelObservation(node) ? node : previous;
+        try {
+          return read();
+        } finally {
+          mutationObservation = previous;
+        }
+      };
+      /** Binds a parameter, or the names of a pattern, to what it is given. A default is read in the environment of the pattern. */
+      const bind = (
+        target: Node & { name?: Node; initializer?: Node },
+        given: MemberValue | undefined,
+        bindings: Environment,
+        defaults: Environment,
+      ): void => {
+        const { name, initializer } = target;
+        const value =
+          initializer && !isVariableDeclaration(target) && (!given || isUndefined(given.node, given.env))
+            ? { node: initializer, env: defaults }
+            : given;
+        if (!value) {
+          return;
+        }
+        if (!name || (!isObjectBindingPattern(name) && !isArrayBindingPattern(name))) {
+          bindings.set(target, value);
+          return;
+        }
+        for (const [index, element] of name.elements.entries()) {
+          if (!isBindingElement(element) || !element.name || element.dotDotDotToken) {
+            continue;
+          }
+          const key = isArrayBindingPattern(name)
+            ? String(index)
+            : propertyKey(element.propertyName ?? element.name, defaults);
+          const member = key === undefined ? undefined : givenMember(value, key);
+          if (member) {
+            bind(element, member.value, bindings, defaults);
+          }
+        }
+      };
+      /** A member of what a pattern takes apart: as the statements before it leave a local object, or else as the object is made. */
+      const givenMember = ({ node, env }: MemberValue, key: string): { value?: MemberValue } | undefined => {
+        const object = localObjectAt(projectFor(node), node);
+        if (!object || (object.tupleLength === undefined && !object.changed && object.uncertain)) {
+          return memberOf(node, env, key);
+        }
+        if (object.tupleLength !== undefined && object.uncertain && Number(key) >= object.tupleLength) {
+          return undefined;
+        }
+        const { entry, missing } = object.read(key);
+        return missing || entry?.undefinedValue
+          ? {}
+          : entry && !entry.unreadable
+            ? { value: { node: entry.captured ?? entry.value, env } }
+            : undefined;
+      };
+      const destructuredValue = (decl: Node | undefined, env: Environment): MemberValue | undefined => {
+        const variable = decl && bindingRoot(decl)?.variable;
+        if (!variable?.initializer || !constantBinding(decl!)) {
+          return undefined;
+        }
+        const initializer = variable.initializer;
+        const context = scope(variable, env);
+        return once(variable, context, () => {
+          const bindings: Environment = new Map();
+          readAt(variable, () => bind(variable, { node: initializer, env: context }, bindings, context));
+          return bindings.get(decl!);
+        });
+      };
+      /** The reads that are in progress, by what they read: one that needs itself has no value. */
+      const reading = new WeakMap<Environment, Set<Node>>();
+      const once = <T>(node: Node, env: Environment, read: () => T | undefined): T | undefined => {
+        const active = reading.get(env) ?? new Set<Node>();
+        if (active.has(node)) {
+          return undefined;
+        }
+        reading.set(env, active.add(node));
+        try {
+          return read();
+        } finally {
+          active.delete(node);
+        }
+      };
+      /** What a declaration holds: what a call gives it, a destructuring binds it to or a constant is declared with, or a function itself. */
+      const heldValue = (decl: Node | undefined, env: Environment, key?: string): MemberValue | undefined => {
+        if (!decl) {
+          return undefined;
+        }
+        const given = env.get(decl);
+        if (given) {
+          return given;
+        }
+        if (isExportAssignment(decl)) {
+          return { node: decl.expression, env: scope(decl, env) };
+        }
+        // A CommonJS module declares an export by assigning it.
+        if (isBinaryExpression(decl) && decl.operatorToken.kind === SyntaxKind.EqualsToken) {
+          return { node: decl.right, env: scope(decl, env) };
+        }
+        const destructured = destructuredValue(decl, env);
+        if (destructured) {
+          return { ...destructured, binding: decl };
+        }
+        const initial = isFunctionDeclaration(decl) ? decl : mutated(decl, key) ? undefined : initialOf(decl);
+        return initial && { node: initial, env: scope(decl, env), binding: decl };
+      };
+      /**
+       * One step from an expression to its value: what a name holds, a member is or a call returns. It gives an empty object for what is
+       * known to be `undefined`, and nothing where the source does not say what the value is or the expression is the value itself.
+       * With a key, only that member of the value is read of it.
+       */
+      const step = (node: Node, env: Environment, key?: string): { value?: MemberValue } | undefined => {
+        let value: MemberValue | undefined;
+        if (isIdentifier(node)) {
+          const imported = commonJsReference(projectFor(node), node, undefined, source);
+          if (imported) {
+            const entry = commonJsNamespace(imported, node) ? undefined : commonJsMember(imported, node);
+            if (entry?.undefinedValue) {
+              return {};
+            }
+            value = entry?.value;
+          } else {
+            const decl = declaration(node);
+            if (!decl && node.text === "undefined") {
+              return {};
+            }
+            value = heldValue(decl, env, key);
+          }
+        } else if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
+          return memberStep(node, env);
+        } else if (isCallExpression(node)) {
+          value = followCall(node, env);
+        } else if (
+          isBinaryExpression(node) &&
+          (node.operatorToken.kind === SyntaxKind.EqualsToken ||
+            (node.operatorToken.kind === SyntaxKind.CommaToken && isIdentifier(unwrapExpression(node.left))))
+        ) {
+          // An assignment evaluates to the value that it assigns.
+          value = { node: node.right, env };
+        }
+        return value && { value };
+      };
+      /** An expression, and then each of the expressions that it takes its value from, down to the one that makes the value. */
+      function* valuesOf(input: Node, env: Environment, key?: string): Generator<MemberValue & { absent?: true }> {
+        const seen: MemberValue[] = [];
+        for (let next: { value?: MemberValue } | undefined = { value: { node: input, env } }; next?.value;) {
+          const value: MemberValue = { ...next.value, node: unwrapExpression(next.value.node) };
+          if (seen.some(({ node, env }) => node === value.node && env === value.env)) {
+            return;
+          }
+          seen.push(value);
+          yield value;
+          next = step(value.node, value.env, key);
+          if (next && !next.value) {
+            yield { ...value, absent: true };
+          }
+        }
+      }
+      /** The first of the values of an expression that `accept` takes, and what it takes it for. */
+      const valueAs = <T>(
+        input: Node,
+        env: Environment,
+        accept: (node: Node, env: Environment) => T | undefined,
+      ): (MemberValue & { as: T }) | undefined => {
+        for (const value of valuesOf(input, env)) {
+          const as = accept(value.node, value.env);
+          if (as !== undefined) {
+            return { ...value, as };
+          }
+        }
+        return undefined;
+      };
+      const arrayOf = (input: Node, env: Environment) =>
+        valueAs(input, env, (node) => (isArrayLiteralExpression(node) ? node : undefined));
+      type Element = MemberValue & { absent?: true; spread?: true };
+      /**
+       * The elements of an array, with those of its spreads in their place. A spread of what is not known stays as itself, and the hole
+       * of an array that is spread is `undefined`.
+       */
+      const elementsOf = (input: Node, env: Environment): Element[] | undefined => {
+        const array = arrayOf(input, env);
+        return (
+          array &&
+          once(array.node, array.env, () =>
+            array.as.elements.flatMap((element): Element[] =>
+              isSpreadElement(element)
+                ? (elementsOf(element.expression, array.env)?.map((item) =>
+                    item.node.kind === SyntaxKind.OmittedExpression ? { ...item, absent: true } : item,
+                  ) ?? [{ ...[...valuesOf(element.expression, array.env)].at(-1)!, spread: true }])
+                : [{ node: element, env: array.env }],
+            ),
+          )
+        );
+      };
+      /** The value of an expression that is a constant which the source tells. */
+      const primitive = (input: Node, env: Environment): { value: Constant } | undefined => {
+        let typed: Node | undefined;
+        for (const { node, env: context, absent } of valuesOf(input, env)) {
+          const found = absent
+            ? { value: undefined }
+            : once(node, context, () => constant(node, (operand) => primitive(operand, context)));
+          if (found) {
+            return found;
+          }
+          if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
+            typed = node;
+          }
+        }
+        const type = typed && projectFor(typed).checker.getTypeAtLocation(typed);
+        return type?.isStringLiteralType() || type?.isNumberLiteralType() ? { value: type.value } : undefined;
+      };
+      const isUndefined = (input: Node, env: Environment) => {
+        const constant = primitive(input, env);
+        return !!constant && constant.value === undefined;
+      };
+      /** A constant as the source of a program writes it. */
+      const primitiveText = (value: Constant) =>
+        typeof value === "bigint" ? `${value}n` : (JSON.stringify(value) ?? "undefined");
+      /**
+       * What a module or the exports object of a CommonJS module has as its members, when an expression is one of them. With `only`, the
+       * member of that name is all that is wanted of it.
+       */
+      const namespaceOf = (
+        node: Node,
+        only?: string,
+      ): { entries: ExportEntry[]; uncertain?: boolean | undefined } | undefined => {
+        const native = nodeCommonJsNamespace(node);
+        if (native) {
+          return { entries: native };
+        }
+        const imported = commonJsReference(projectFor(node), node, undefined, source);
+        if (imported) {
+          return imported.member === undefined
+            ? moduleEntries(imported.module, node, imported.project, only)
+            : commonJsNamespace(imported, node);
+        }
+        const module = moduleSymbol(node);
+        return module && moduleEntries(module, node, undefined, only);
+      };
+      /** What an object that an expression evaluates to has as a member: an empty object when it is known to have none by that key. */
+      const memberOf = (input: Node, env: Environment, key: string): { value?: MemberValue } | undefined => {
+        for (const { node, env: context } of valuesOf(input, env, key)) {
+          if (isObjectLiteralExpression(node)) {
+            return literalMember(node, context, key);
+          }
+          if (isArrayLiteralExpression(node)) {
+            const elements = elementsOf(node, context) ?? [];
+            const index = Number(key);
+            if (!/^(0|[1-9]\d*)$/.test(key) || elements.slice(0, index + 1).some(({ spread }) => spread)) {
+              return undefined;
+            }
+            const value = elements[index];
+            return !value || value.absent || value.node.kind === SyntaxKind.OmittedExpression ? {} : { value };
+          }
+          if (key === "members" && isCallExpression(node) && composedApi(node) && node.arguments[0]) {
+            return { value: { node: node.arguments[0], env: context, key } };
+          }
+          if (isIdentifier(node) || isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
+            const entry = namespaceOf(node, key)?.entries.find(({ name }) => name === key);
+            if (entry) {
+              return entry.undefinedValue ? {} : entry.value && { value: { ...entry.value, key } };
+            }
+          }
+        }
+        return undefined;
+      };
+      const literalMember = (
+        node: ObjectLiteralExpression,
+        env: Environment,
+        key: string,
+      ): { value?: MemberValue } | undefined => {
+        const item = finalProperty(literalProperties(node, env), key);
+        if (item) {
+          const value = finalPropertyValue(item, key);
+          return value && { value: { ...value, key } };
+        }
+        const prototype = node.properties.find(isPrototypeSetter);
+        if (prototype && isPropertyAssignment(prototype)) {
+          const constant = primitive(prototype.initializer, env);
+          if (!constant) {
+            return memberOf(prototype.initializer, env, key);
+          }
+          if (constant.value === null) {
+            return {};
+          }
+        }
+        return key in Object.prototype ? undefined : {};
+      };
+      const memberStep = (node: Node, env: Environment): { value?: MemberValue } | undefined => {
+        const key = memberKey(node, (key) => elementKey(key, env));
+        return key === undefined
+          ? undefined
+          : once(node, env, () =>
+              memberOf((node as PropertyAccessExpression | ElementAccessExpression).expression, env, key),
+            );
+      };
+      const mapCacheDecl = (node: Node): VariableDeclaration | undefined => {
+        if (!isIdentifier(node)) {
+          return undefined;
+        }
+        const decl = declaration(node);
+        const initial = initialOf(decl);
+        if (!decl || !isVariableDeclaration(decl) || !initial || mutated(decl)) {
+          return undefined;
+        }
+        const init = unwrapExpression(initial);
+        return isNewExpression(init) &&
+          isIdentifier(init.expression) &&
+          init.expression.text === "Map" &&
+          !init.arguments?.length &&
+          symbolAt(projectFor(init), init.expression)?.declarations.every(
+            (handle) => handle.resolve()?.getSourceFile().isDeclarationFile,
+          )
+          ? decl
+          : undefined;
+      };
+      const mapCall = (input: Node, method: "get" | "set") => {
+        const call = unwrapExpression(input);
+        if (
+          !isCallExpression(call) ||
+          !isPropertyAccessExpression(call.expression) ||
+          call.expression.name.text !== method
+        ) {
+          return undefined;
+        }
+        const cache = mapCacheDecl(unwrapExpression(call.expression.expression));
+        return cache ? { cache, call } : undefined;
+      };
+      const cacheHitReturn = (statement: Node): Node | undefined => {
+        if (!isIfStatement(statement) || statement.elseStatement) {
+          return undefined;
+        }
+        const body = isBlock(statement.thenStatement)
+          ? statement.thenStatement.statements.length === 1
+            ? statement.thenStatement.statements[0]
+            : undefined
+          : statement.thenStatement;
+        if (!body || !isReturnStatement(body) || !body.expression) {
+          return undefined;
+        }
+        const returned = unwrapExpression(body.expression);
+        if (!isIdentifier(returned)) {
+          return undefined;
+        }
+        const returnedDecl = declaration(returned);
+        if (!returnedDecl) {
+          return undefined;
+        }
+        const cond = unwrapExpression(statement.expression);
+        const sameId = (expr: Node) => isIdentifier(expr) && declaration(expr) === returnedDecl;
+        const misses = (expr: Node) =>
+          (isIdentifier(expr) && expr.text === "undefined" && !declaration(expr)) ||
+          (isBinaryExpression(cond) &&
+            cond.operatorToken.kind === SyntaxKind.ExclamationEqualsToken &&
+            expr.kind === SyntaxKind.NullKeyword);
+        if (sameId(cond)) {
+          return returnedDecl;
+        }
+        if (
+          isBinaryExpression(cond) &&
+          (cond.operatorToken.kind === SyntaxKind.ExclamationEqualsEqualsToken ||
+            cond.operatorToken.kind === SyntaxKind.ExclamationEqualsToken)
+        ) {
+          const left = unwrapExpression(cond.left);
+          const right = unwrapExpression(cond.right);
+          if ((sameId(left) && misses(right)) || (sameId(right) && misses(left))) {
+            return returnedDecl;
+          }
+        }
+        return undefined;
+      };
+      const factoryDeclaration = (statement: Node) =>
+        isFunctionDeclaration(statement) ||
+        isInterfaceDeclaration(statement) ||
+        isTypeAliasDeclaration(statement) ||
+        (isVariableStatement(statement) && !!(statement.declarationList.flags & NodeFlags.Const));
+      // A memoized factory is only predictable while it owns its Map. Index writes
+      // once per declaration and reject escaped maps and conditional invalidations.
+      type CachePlan = { resets: CallExpression[]; calls: CallExpression[]; cursor: number };
+      const cachePlans = new WeakMap<Environment, Map<Node, CachePlan | null>>();
+      const cachePlan = (cache: VariableDeclaration, read: CallExpression, write: CallExpression, fn: Node) => {
+        const plans = cachePlans.get(rootScope) ?? new Map<Node, CachePlan | null>();
+        cachePlans.set(rootScope, plans);
+        const known = plans.get(cache);
+        if (known !== undefined) {
+          return known;
+        }
+        const file = cache.getSourceFile();
+        const name = cache.name.getText();
+        const factory = isVariableDeclaration(fn.parent) ? fn.parent : fn;
+        const factories = new Set<Node>([factory]);
+        const callsFactory = (expression: Node) => {
+          const callee = unwrapExpression(expression);
+          const binding = isIdentifier(callee) && declaration(callee);
+          return binding && factories.has(binding);
+        };
+        const initializers = moduleCalls.get(file);
+        const resets: CallExpression[] = [];
+        const calls: CallExpression[] = [];
+        let valid =
+          !isVariableStatement(cache.parent.parent) ||
+          !cache.parent.parent.modifiers?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword);
+        const scan = (node: Node): void => {
+          if (!valid || isTypeNode(node)) {
+            return;
+          }
+          if (isIdentifier(node) && node.text === name && node !== cache.name && declaration(node) === cache) {
+            const access = node.parent;
+            const call = access.parent;
+            if (call === read || call === write) {
+              return;
+            }
+            if (
+              !isPropertyAccessExpression(access) ||
+              access.expression !== node ||
+              !isCallExpression(call) ||
+              call.expression !== access ||
+              !isExpressionStatement(call.parent) ||
+              call.parent.parent !== file ||
+              !(
+                (access.name.text === "clear" && !call.arguments.length) ||
+                (access.name.text === "delete" && call.arguments.length === 1)
+              )
+            ) {
+              valid = false;
+              return;
+            }
+            resets.push(call);
+          }
+          if (
+            isVariableDeclaration(node) &&
+            node.initializer &&
+            callsFactory(node.initializer) &&
+            constantBinding(node)
+          ) {
+            factories.add(node);
+          }
+          if (
+            isCallExpression(node) &&
+            (initializers ? initializers.has(node) : topLevelObservation(node)) &&
+            callsFactory(node.expression)
+          ) {
+            if (initializers?.get(node)) {
+              valid = false;
+              return;
+            }
+            calls.push(node);
+          }
+          node.forEachChild(scan);
+        };
+        scan(file);
+        const plan = valid ? { resets, calls, cursor: 0 } : null;
+        plans.set(cache, plan);
+        return plan;
+      };
+      /** Whether two calls of a function are given the same: the same static values, or the same module declarations. */
+      const sameArguments = (...made: { call: Node; parent: Environment }[]): boolean => {
+        const [first, second] = made.map(({ call, parent }) =>
+          (isCallExpression(call) ? [...call.arguments] : []).map((argument) => {
+            const value = primitive(argument, parent);
+            if (value) {
+              return value.value;
+            }
+            const node = unwrapExpression(argument);
+            const decl = isIdentifier(node) ? declaration(node) : undefined;
+            return decl && !parent.has(decl) && topLevelObservation(decl) ? decl : argument;
+          }),
+        );
+        return first!.length === second!.length && first!.every((value, index) => value === second![index]);
+      };
+      /** Share a factory result only for a matching read and write of the same cache entry. */
+      const memoizedReturn = (
+        statements: readonly Node[],
+        returned: Node,
+        next: Environment,
+      ): MemberValue | undefined => {
+        const write = statements.at(-1);
+        const setSite = write && isExpressionStatement(write) && mapCall(write.expression, "set");
+        if (!setSite || setSite.call.arguments.length !== 2) {
+          return undefined;
+        }
+        const result = unwrapExpression(returned);
+        const stored = unwrapExpression(setSite.call.arguments[1]!);
+        const decl = isIdentifier(result) && declaration(result);
+        const initial = decl ? initialOf(decl) : undefined;
+        if (!initial || !isIdentifier(stored) || declaration(stored) !== decl) {
+          return undefined;
+        }
+        let read: Node;
+        let createNode: Node;
+        if (statements.length === 2) {
+          const hit = initialOf(cacheHitReturn(statements[0]!));
+          if (!hit) {
+            return undefined;
+          }
+          read = hit;
+          createNode = result;
+        } else if (statements.length === 1) {
+          const init = unwrapExpression(initial);
+          if (
+            !isBinaryExpression(init) ||
+            (init.operatorToken.kind !== SyntaxKind.QuestionQuestionToken &&
+              init.operatorToken.kind !== SyntaxKind.BarBarToken)
+          ) {
+            return undefined;
+          }
+          read = init.left;
+          createNode = init.right;
+        } else {
+          return undefined;
+        }
+        const getSite = mapCall(read, "get");
+        if (getSite?.cache !== setSite.cache || getSite.call.arguments.length !== 1) {
+          return undefined;
+        }
+        const key = primitive(setSite.call.arguments[0]!, next);
+        const lookup = primitive(getSite.call.arguments[0]!, next);
+        if (!key || !lookup || key.value !== lookup.value) {
+          return undefined;
+        }
+        const owner = owners.get(next)!;
+        const plan = cachePlan(setSite.cache, getSite.call, setSite.call, owner.fn);
+        if (!plan) {
+          return undefined;
+        }
+        const observation = outerCall(next, owner.call);
+        const file = setSite.cache.getSourceFile();
+        if (plan.resets.length && observation.getSourceFile() !== file) {
+          return undefined;
+        }
+        // Inputs can be traversed in any order. Evaluate earlier initializers first,
+        // including a call whose result is never itself attached to an input.
+        while (plan.cursor < plan.calls.length) {
+          const call = plan.calls[plan.cursor]!;
+          if (observation.getSourceFile() === file && call.pos >= observation.pos) {
+            break;
+          }
+          plan.cursor++;
+          if (!followCall(call, rootScope)) {
+            cachePlans.get(rootScope)!.set(setSite.cache, null);
+            return undefined;
+          }
+        }
+        let generation: Node = setSite.cache;
+        for (const reset of plan.resets) {
+          if (reset.pos >= observation.pos) {
+            break;
+          }
+          if (reset.arguments.length) {
+            const deleted = primitive(reset.arguments[0]!, rootScope);
+            if (!deleted) {
+              return undefined;
+            }
+            if (deleted.value !== key.value) {
+              continue;
+            }
+          }
+          generation = reset;
+        }
+        const cacheScope = scope(setSite.cache, next);
+        const byScope = mapCaches.get(generation) ?? new Map();
+        mapCaches.set(generation, byScope);
+        const entries = byScope.get(cacheScope) ?? new Map();
+        byScope.set(cacheScope, entries);
+        const existing = entries.get(key.value);
+        if (existing) {
+          // The calls of one file run in the order of its source. Those of several files run in an order that is not known, so
+          // the entry is the same one only when every call that may have made it is given the same.
+          const maker = owners.get(existing.env)!;
+          const ordered = [observation, outerCall(existing.env, maker.call)].every(
+            (call) => call.getSourceFile() === file,
+          );
+          return ordered || sameArguments(maker, owner) ? existing : undefined;
+        }
+        const created = { node: createNode, env: next };
+        entries.set(key.value, created);
+        return created;
+      };
+      type Called = { fn: LocalFunction; env: Environment };
+      type LocalFunction = Extract<FunctionLikeDeclaration, { body?: Node }> & { body: Node };
+      const isLocalFunction = (node: Node): node is LocalFunction =>
+        (isArrowFunction(node) ||
+          isFunctionExpression(node) ||
+          isFunctionDeclaration(node) ||
+          isMethodDeclaration(node)) &&
+        !!node.body;
+      /** The function of the program that an expression evaluates to. */
+      const functionOf = (input: Node, env: Environment) =>
+        valueAs(input, env, (node) => (isLocalFunction(node) ? node : undefined));
+      /** The calls whose functions are being entered, which change nothing of what they are given before their functions run. */
+      const entering = new Set<Node>();
+      /** The function that a call runs, and the environment in which its parameters are bound to what the call gives. */
+      const enter = (call: CallExpression, env: Environment): Called | undefined => {
+        // A call inside of itself is a recursion, which has no value that the source tells.
+        for (let owner = owners.get(env); owner; owner = owners.get(owner.parent)) {
+          if (owner.call === call) {
+            return undefined;
+          }
+        }
+        if (entering.has(call)) {
+          return undefined;
+        }
+        entering.add(call);
+        try {
+          const called = functionOf(call.expression, env);
+          if (!called) {
+            return undefined;
+          }
+          const { as: fn, env: closure } = called;
+          const byCall = entered.get(env) ?? new Map<Node, Environment>();
+          entered.set(env, byCall);
+          const next = byCall.get(call) ?? new Map(closure);
+          byCall.set(call, next);
+          owners.set(next, { fn, parent: env, closure, call });
+          readAt(call, () => {
+            for (const [index, parameter] of fn.parameters.entries()) {
+              // No expression is what a rest takes, and what a spread gives says nothing of which argument each parameter has.
+              if (parameter.dotDotDotToken || call.arguments.slice(0, index + 1).some(isSpreadElement)) {
+                break;
+              }
+              const argument = call.arguments[index];
+              bind(parameter, argument && { node: argument, env }, next, next);
+            }
+          });
+          return { fn, env: next };
+        } finally {
+          entering.delete(call);
+        }
+      };
+      /** The expression a call to a local function returns, with the arguments bound to its parameters. */
+      const followCall = (node: Node, env: Environment): MemberValue | undefined => {
+        const called = isCallExpression(node) ? enter(node, env) : undefined;
+        if (!called || isDeferred(called.fn)) {
+          return undefined;
+        }
+        const { fn, env: next } = called;
+        if (!isBlock(fn.body)) {
+          return { node: fn.body, env: next };
+        }
+        const statements = fn.body.statements.filter((statement) => !factoryDeclaration(statement));
+        const last = statements.at(-1);
+        if (!last || !isReturnStatement(last) || !last.expression) {
+          return undefined;
+        }
+        return statements.length === 1
+          ? { node: last.expression, env: next }
+          : memoizedReturn(statements.slice(0, -1), last.expression, next);
+      };
+      /** Whether a call of a function returns a promise or a generator, and not what its body returns. */
+      const isDeferred = (fn: LocalFunction) =>
+        !!(
+          ("asteriskToken" in fn && fn.asteriskToken) ||
+          fn.modifiers?.some((modifier) => modifier.kind === SyntaxKind.AsyncKeyword)
+        );
+      /** What a spread of a local object copies, as the statements before it leave the object. */
+      const capturedProperties = (input: Node, env: Environment, changesOnly = false): ObjectProperty[] | undefined => {
+        const snapshot = localObjectAt(projectFor(input), input);
+        if (!snapshot || snapshot.uncertain || (changesOnly && !snapshot.changed)) {
+          return undefined;
+        }
+        return [...snapshot.entries]
+          .filter(([, entry]) => entry.enumerable !== false)
+          .map(([key, entry]) => ({
+            node: entry.anchor,
+            env,
+            captured: { key, ...(!entry.unreadable && { value: entry.captured ?? entry.value }) },
+          }));
+      };
+      /** The members of an expression that is an object literal, or that names a module or its exports object. */
+      const membersAt = (node: Node, env: Environment): ObjectProperty[] | undefined => {
+        if (isObjectLiteralExpression(node)) {
+          return literalProperties(node, env);
+        }
+        const namespace = namespaceOf(node);
+        const members = namespace?.entries
+          .filter(({ enumerable }) => enumerable !== false)
+          .map(({ name, value, declaration, undefinedValue, invalidFlow }) => ({
+            node: declaration ?? node,
+            env: value?.env ?? env,
+            captured: {
+              key: name,
+              ...(value && { value: value.node }),
+              ...((undefinedValue || invalidFlow) && { plain: true as const }),
+            },
+          }));
+        // What may have written to the object may have written every member that is not known.
+        return members && namespace?.uncertain ? [{ node, env }, ...members] : members;
+      };
+      /** The members of the object that an expression evaluates to. With a key, only what changes that member counts as a change. */
+      const objectProperties = (input: Node, env: Environment, key?: string): ObjectProperty[] | undefined => {
+        for (const { node, env: context } of valuesOf(input, env, key)) {
+          const members = membersAt(node, context);
+          if (members) {
+            return members;
+          }
+        }
+        return undefined;
+      };
+      const literalProperties = (node: ObjectLiteralExpression, env: Environment): ObjectProperty[] =>
+        once(node, env, () => {
+          const properties: ObjectProperty[] = [];
+          const getters = new Set<string>();
+          for (const prop of node.properties) {
+            if (isPrototypeSetter(prop)) {
+              continue;
+            }
+            const items: ObjectProperty[] = isSpreadAssignment(prop)
+              ? (capturedProperties(prop.expression, env, true) ??
+                objectProperties(prop.expression, env) ?? [{ node: prop, env }])
+              : [{ node: prop, env }];
+            for (const item of items) {
+              const name = itemKey(item);
+              if (name === undefined) {
+                getters.clear();
+              } else if (item.node === prop && isGetAccessorDeclaration(prop)) {
+                getters.add(name);
+              } else if (item.node === prop && isSetAccessorDeclaration(prop) && getters.has(name)) {
+                // Replacing an accessor's setter keeps its getter.
+                continue;
+              } else {
+                getters.delete(name);
+              }
+              properties.push(item);
+            }
+          }
+          return properties;
+        }) ?? [{ node, env }];
+      const finalPropertyValue = (item: ObjectProperty, key: string): MemberValue | undefined => {
+        const { node, env, captured } = item;
+        if (captured) {
+          return captured.value && { node: captured.value, env };
+        }
+        if (itemKey(item) !== key) {
+          return undefined;
+        }
+        if (isPropertyAssignment(node)) {
+          return { node: node.initializer, env };
+        }
+        if (isShorthandPropertyAssignment(node)) {
+          return { node: node.name, env };
+        }
+        if (isGetAccessorDeclaration(node)) {
+          const returned = singleReturn(node.body);
+          return returned && { node: returned, env };
+        }
+        return isMethodDeclaration(node) ? { node, env } : undefined;
+      };
+      /** The last member of an object by a name, which is the one that the object has, and its value. */
+      const property = (properties: ObjectProperty[], key: string) => {
+        const item = finalProperty(properties, key);
+        return item && { item, value: finalPropertyValue(item, key) };
+      };
+      /** Reduce a declared schedule only when every part is known, including aliased durations. */
+      const scheduleText = (item: ObjectProperty) => {
+        const value = finalPropertyValue(item, "schedule");
+        const schedule = value && objectProperties(value.node, value.env);
+        if (!schedule || schedule.some((part) => itemKey(part) === undefined)) {
+          return;
+        }
+        const read = (properties: ObjectProperty[], key: string) => {
+          const property = finalProperty(properties, key);
+          const binding = property && finalPropertyValue(property, key);
+          return binding && primitive(binding.node, binding.env)?.value;
+        };
+        const every = finalProperty(schedule, "every");
+        if (!every) {
+          const cron = read(schedule, "cron");
+          const zone = read(schedule, "timeZone");
+          return typeof cron === "string" && typeof zone === "string" ? `${cron} (${zone})` : undefined;
+        }
+        const duration = finalPropertyValue(every, "every");
+        const fields =
+          duration &&
+          (capturedProperties(duration.node, duration.env) ?? objectProperties(duration.node, duration.env));
+        if (!fields || fields.some((part) => itemKey(part) === undefined)) {
+          return;
+        }
+        const parts: string[] = [];
+        for (const unit of ["days", "hours", "minutes", "seconds", "milliseconds"] as const) {
+          if (!finalProperty(fields, unit)) {
+            continue;
+          }
+          const count = read(fields, unit);
+          if (typeof count !== "number") {
+            return;
+          }
+          if (count) {
+            parts.push(texts.graph.duration[unit](count));
+          }
+        }
+        return parts.length ? texts.graph.every(parts.join(" ")) : undefined;
+      };
+      /** The name of the last constant that an expression names on the way to its value. */
+      const declaredName = (input: Node, env: Environment): string | undefined => {
+        let name: string | undefined;
+        for (const { node } of valuesOf(input, env)) {
+          if (!isIdentifier(node)) {
+            break;
+          }
+          const decl = declaration(node);
+          if (initialOf(decl) && decl && isVariableDeclaration(decl) && isIdentifier(decl.name)) {
+            name = decl.name.text;
+          }
+        }
+        return name;
+      };
+      /** The call that an expression evaluates to, through bindings and arguments, and what `accept` says that the call is of. */
+      const callOf = <T>(input: Node, env: Environment, accept: (call: CallExpression) => T | undefined) => {
+        const value = valueAs(input, env, (node) => {
+          const api = isCallExpression(node) ? accept(node) : undefined;
+          return api && { call: node as CallExpression, api };
+        });
+        return value && { ...value.as, env: value.env };
+      };
+      const compositionCall = (input: Node, env: Environment) => callOf(input, env, composedApi);
+      const modelApi = (node: Node) =>
+        (isCallExpression(node) && isApi(apiCall(node), "behavior", "model")) || undefined;
+      /** The type that an `error()` call defines. */
+      const errorType = (call: CallExpression, env: Environment): string | undefined => {
+        const type = call.arguments[0] && primitive(call.arguments[0], env)?.value;
+        return typeof type === "string" ? type : undefined;
+      };
+      /**
+       * Whether an `error()` call defines an error that is expected, or nothing when the source does not tell. The runtime takes an error as
+       * expected only when the `expected` of its options is `true`.
+       */
+      const isExpectedError = (call: CallExpression, env: Environment): boolean | undefined => {
+        const options = call.arguments[2];
+        if (!options || isUndefined(options, env)) {
+          return false;
+        }
+        const expected = memberOf(options, env, "expected");
+        const constant = expected?.value && primitive(expected.value.node, expected.value.env);
+        return expected && !expected.value ? false : constant && constant.value === true;
+      };
+      const isCallable = (node: Node): boolean => {
+        const { checker } = projectFor(node);
+        const type = isFunctionLikeDeclaration(node) ? undefined : checker.getTypeAtLocation(node);
+        return (
+          isFunctionLikeDeclaration(node) || !!(type && checker.getSignaturesOfType(type, SignatureKind.Call).length)
+        );
+      };
+      /** Whether an expression evaluates to a definition, or to a composition of them. */
+      const isDefinition = (input: Node, env: Environment) =>
+        !!callOf(input, env, (call) => {
+          const match = apiCall(call);
+          return composedApi(call) ?? (match && kindOf(match) ? match : undefined);
+        });
+      const loaderSpecifier = (node: Node): Node | undefined => {
+        if (!isArrowFunction(node) && !isFunctionExpression(node)) {
+          return undefined;
+        }
+        const returned = isBlock(node.body) ? singleReturn(node.body) : node.body;
+        const value = returned && unwrapExpression(returned);
+        const loaded = value && isAwaitExpression(value) ? unwrapExpression(value.expression) : value;
+        return loaded && isCallExpression(loaded) && loaded.expression.kind === SyntaxKind.ImportKeyword
+          ? loaded.arguments[0]
+          : undefined;
+      };
+      /** The module that an expression names, as a namespace import or a loader of a fixed specifier does. */
+      const moduleSymbol = (node: Node): TypeScriptSymbol | undefined => {
+        const owner = projectFor(node);
+        const value = unwrapExpression(node);
+        const target = isArrowFunction(value) || isFunctionExpression(value) ? loaderSpecifier(value) : value;
+        let symbol =
+          target && isIdentifier(target) && isShorthandPropertyAssignment(target.parent)
+            ? shorthandValue(owner, target.parent)
+            : target && symbolAt(owner, target);
+        if (symbol && symbol.flags & SymbolFlags.Alias) {
+          symbol = aliasTarget(owner, symbol);
+        }
+        return symbol && symbol.flags & SymbolFlags.ValueModule ? symbol : undefined;
+      };
+      function namespaceSpecifier(input: Node): Node | undefined {
+        const owner = projectFor(input);
+        let symbol = symbolAt(owner, input);
+        const visited = new Set<TypeScriptSymbol>();
+        while (symbol && symbol.flags & SymbolFlags.Alias && !visited.has(symbol)) {
+          visited.add(symbol);
+          if (!runtimeBinding(owner, symbol)) {
+            return undefined;
+          }
+          const decl = symbol.declarations[0]?.resolve();
+          if (
+            decl &&
+            isNamespaceImport(decl) &&
+            isImportClause(decl.parent) &&
+            isImportDeclaration(decl.parent.parent) &&
+            !isCommonJs(owner, decl.getSourceFile())
+          ) {
+            return decl.parent.parent.moduleSpecifier;
+          }
+          if (
+            decl &&
+            isNamespaceExport(decl) &&
+            isExportDeclaration(decl.parent) &&
+            !isCommonJs(owner, decl.getSourceFile())
+          ) {
+            return decl.parent.moduleSpecifier;
+          }
+          symbol = owner.checker.getImmediateAliasedSymbol(symbol);
+        }
+        return undefined;
+      }
+      /** Node adds the exports object as a default member of a CommonJS ESM namespace. */
+      const nodeCommonJsNamespace = (node: Node): ExportEntry[] | undefined => {
+        const specifier = loaderSpecifier(node) ?? (isIdentifier(node) ? namespaceSpecifier(node) : undefined);
+        if (!specifier || !isStringLiteral(specifier)) {
+          return undefined;
+        }
+        const runtime = runtimeOf(projectFor(specifier)).resolve(
+          specifier.getSourceFile().fileName,
+          specifier.text,
+          "import",
+        );
+        // The checker can resolve a future .cjs path to .cts source. Node's namespace
+        // keys belong to the emitted runtime file.
+        if (!runtime) {
+          return undefined;
+        }
+        const project = projectForFile(runtime) ?? projectFor(specifier);
+        const file = project.program.getSourceFile(runtime);
+        const module = file && symbolAt(project, file);
+        if (!module || !file || !isCommonJs(project, file)) {
+          return undefined;
+        }
+        const entries = commonJsNamedEntries({ source: file, project, module }, node);
+        const replacement = entries.find(({ name }) => name === "module.exports")!;
+        return [...entries, { ...replacement, name: "default" }].sort((a, b) => (a.name < b.name ? -1 : 1));
+      };
+      /** The call that an expression evaluates to when it composes a module, through the selections of the module. */
+      const moduleCall = (input: Node, env: Environment): CallExpression | undefined => {
+        for (const { node, env: context } of valuesOf(input, env)) {
+          const selector = moduleSelector(node);
+          if (selector) {
+            return once(node, context, () => moduleCall(selector.source, context));
+          }
+          const api = isCallExpression(node) ? apiCall(node) : undefined;
+          if (api && (composerOf(api) || isApi(api, "wire", "composeModule"))) {
+            return node as CallExpression;
+          }
+        }
+        return undefined;
+      };
+      const isModuleSelection = (input: Node, env: Environment): boolean => !!moduleCall(input, env);
+      /** What an expression evaluates to, as far as a function that composes a module tells values apart. */
+      type Sort = {
+        /** The kind of the node of a definition, or a `module`. */
+        kind?: string;
+        composition?: { call: CallExpression; env: Environment; api: Api };
+        elements?: Element[];
+        members?: ObjectProperty[];
+        /** A function that is no loader of a module, whose result is not known. */
+        fn?: true;
+        /** A constant, which is neither a definition nor an object of them. */
+        plain?: true;
+      };
+      const sortOf = (input: Node, env: Environment): Sort => {
+        for (const { node, env: context, absent } of valuesOf(input, env)) {
+          if (absent) {
+            return { plain: true };
+          }
+          if (isCallExpression(node)) {
+            const api = composedApi(node);
+            if (api) {
+              return { composition: { call: node, env: context, api } };
+            }
+            const match = apiCall(node);
+            const kind = moduleCall(node, context) ? "module" : match?.complete ? kindOf(match) : undefined;
+            if (kind) {
+              return { kind };
+            }
+          } else if (isArrayLiteralExpression(node)) {
+            return { elements: elementsOf(node, context) ?? [] };
+          }
+          const members = membersAt(node, context);
+          if (members || isFunctionLikeDeclaration(node)) {
+            return members ? { members } : { fn: true };
+          }
+        }
+        return primitive(input, env) ? { plain: true } : {};
+      };
+      function commonJsMember(reference: CommonJsReference, at: Node): ExportEntry | undefined {
+        const { member, module, project, source, esmNamed } = reference;
+        if (typeof member !== "string") {
+          return undefined;
+        }
+        if (!esmNamed) {
+          return moduleEntries(module, at, project, member).entries.find((entry) => entry.name === member);
+        }
+        const state = commonJsState(source, project);
+        const raw = commonJsObjectExports(source, project);
+        const entry = raw.get(member);
+        if (entry) {
+          return commonJsValue(project, member, entry);
+        }
+        if (state.uncertain) {
+          return commonJsValue(project, member, undefined);
+        }
+        // Node's named CommonJS exports survive deletion as undefined namespace values.
+        return { name: member, value: undefined, declaration: source, undefinedValue: true };
+      }
+      /** The call of a package that made the object that the callee of a call is a member of: `topology` of `topology.publisher()`. */
+      const makerOf = (input: Node, env: Environment): { call: CallExpression; env: Environment } | undefined => {
+        let last: MemberValue = { node: input, env };
+        for (const value of valuesOf(input, env)) {
+          if (isCallExpression(value.node)) {
+            return { call: value.node, env: value.env };
+          }
+          last = value;
+        }
+        const { node, env: context } = last;
+        if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
+          return makerOf(node.expression, context);
+        }
+        const decl = isIdentifier(node) ? declaration(node) : undefined;
+        const variable = decl && bindingRoot(decl)?.variable;
+        const initial = initialOf(variable);
+        return variable && initial && once(variable, context, () => makerOf(initial, scope(variable, context)));
+      };
+      /** What a call of a package is given: its arguments, the members of those that are objects, and what the calls before it were given. */
+      const givenTo = (call: CallExpression, env: Environment): { name: string; node: Node; env: Environment }[] => {
+        const maker = makerOf(call.expression, env);
+        return [
+          ...call.arguments.flatMap((argument) => [
+            { name: argument.getText(), node: argument, env },
+            ...(objectProperties(argument, env) ?? []).flatMap((item) => {
+              const name = itemKey(item);
+              const value = name === undefined ? undefined : finalPropertyValue(item, name);
+              return name !== undefined && value ? [{ name, node: value.node, env: value.env }] : [];
+            }),
+          ]),
+          ...(maker ? givenTo(maker.call, maker.env) : []),
+        ];
+      };
+      /**
+       * What of what a package was given is the port of the definition that a call of it makes, and what its requirements, as the type
+       * of the definition says. The members of its options that Wire names are read as those of any definition are.
+       */
+      const madeOf = (call: CallExpression, env: Environment) => {
+        const project = projectFor(call);
+        const { checker } = project;
+        // Only what is a definition is asked its type: the compiler has none for every expression that an option may be.
+        const typeAt = (node: Node, env: Environment) =>
+          projectFor(node) === project && isDefinition(node, env) ? checker.getTypeAtLocation(node) : undefined;
+        const definition = checker.getTypeAtLocation(call);
+        const portType = definition && typeOfMember(project, definition, "port");
+        const port =
+          portType &&
+          call.arguments.find((argument) => {
+            const type = typeAt(argument, env);
+            return type && checker.isTypeAssignableTo(type, portType);
+          });
+        const required = definition && requiredTypes(project, definition);
+        return {
+          port: port && { node: port, env },
+          requirements: required?.length
+            ? givenTo(call, env).filter(({ name, node, env }) => {
+                const type = name === "requirements" || name === "port" ? undefined : typeAt(node, env);
+                return type && required.some((one) => isSameType(project, one, type));
+              })
+            : [],
+        };
+      };
+      type ExportEntry = {
+        name: string;
+        value: MemberValue | undefined;
+        declaration: Node | undefined;
+        commonJs?: true;
+        enumerable?: boolean;
+        undefinedValue?: true;
+        invalidFlow?: true;
+        origin?: string;
+      };
+      function commonJsValue(
+        owner: ReturnType<typeof projectFor>,
+        name: string,
+        entry: Parameters<typeof commonJsEntryValue>[1],
+      ): ExportEntry {
+        const known = commonJsEntryValue(owner, entry);
+        const current = known && isOutdatedExport(known.anchor, unwrapExpression(known.value)) ? undefined : known;
+        const resolved = current && sourceDeclaration(current.anchor, true);
+        const mapped = resolved && heldValue(resolved, rootScope);
+        return {
+          name,
+          value:
+            current?.undefinedValue || current?.emittedMarker
+              ? undefined
+              : current?.captured && current.captured !== unwrapExpression(current.value)
+                ? { node: current.captured, env: rootScope }
+                : (mapped ?? (current && { node: current.value, env: rootScope })),
+          declaration: resolved ?? entry?.anchor,
+          commonJs: true,
+          enumerable: entry?.enumerable !== false,
+          ...(current?.undefinedValue && { undefinedValue: true }),
+          ...(current?.emittedMarker && { invalidFlow: true }),
+        };
+      }
+      function applyCommonJsMutations(
+        entries: Map<string, ExportEntry>,
+        file: string,
+        at: Node,
+        member?: string,
+      ): boolean {
+        const observation = compositionObservation ?? at;
+        const context = observation.getSourceFile();
+        const identity = commonJsObjectKey(file, member);
+        const changed = new Set<string>();
+        let escaped = false;
+        const apply = (dependency: string, before?: Node) => {
+          if (file === dependency && member === undefined) {
+            return;
+          }
+          const owner = projectForFile(dependency);
+          const source = owner?.program.getSourceFile(dependency);
+          const writes = source && owner && commonJsState(source, owner, before).mutations.get(identity);
+          if (!writes || !owner) {
+            return;
+          }
+          if (writes.unknown) {
+            escaped = true;
+            for (const [name, entry] of entries) {
+              entries.set(name, { ...entry, value: undefined, commonJs: true });
+            }
+          }
+          for (const [name, entry] of writes.entries) {
+            if (!before && changed.has(name)) {
+              entries.set(name, commonJsValue(owner, name, undefined));
+            } else if (entry) {
+              entries.set(name, commonJsValue(owner, name, entry));
+            } else {
+              entries.delete(name);
+            }
+            changed.add(name);
+          }
+        };
+        if (member !== undefined && file !== context.fileName) {
+          apply(file);
+          changed.clear();
+        }
+        for (const dependency of reachableModules(projectFor(observation), observation)) {
+          if (dependency !== context.fileName && dependency !== file) {
+            apply(dependency);
+          }
+        }
+        apply(context.fileName, observation);
+        return escaped;
+      }
+      function namespaceProperties(properties: ObjectProperty[]) {
+        const entries = new Map<string, ExportEntry>();
+        let uncertain = false;
+        for (const property of properties) {
+          const { node } = property;
+          const name = itemKey(property);
+          if (name === undefined) {
+            uncertain = true;
+            entries.clear();
+          } else if (finalProperty(properties, name) === property) {
+            entries.set(name, {
+              name,
+              value: finalPropertyValue(property, name),
+              declaration: node,
+              commonJs: true,
+            });
+          }
+        }
+        return { entries, uncertain };
+      }
+      function commonJsNamespace(reference: CommonJsReference, at: Node) {
+        if (reference.member !== "default") {
+          return undefined;
+        }
+        const selected = commonJsMember(reference, at)?.value;
+        const properties = selected && objectProperties(selected.node, selected.env);
+        if (!properties) {
+          return undefined;
+        }
+        const { entries, uncertain } = namespaceProperties(properties);
+        const mutated = applyCommonJsMutations(entries, reference.source.fileName, at, reference.member);
+        return { entries: [...entries.values()], uncertain: uncertain || mutated };
+      }
+      function exportedDeclaration(project: ReturnType<typeof projectFor>, exported: TypeScriptSymbol) {
+        const symbol = exported.flags & SymbolFlags.Alias ? aliasTarget(project, exported) : exported;
+        return symbol.valueDeclaration?.resolve() ?? symbol.declarations[0]?.resolve();
+      }
+      function commonJsNamedEntries(ref: CommonJsReference, at: Node, seen = new Set<string>()): ExportEntry[] {
+        const { source, project, module } = ref;
+        if (seen.has(source.fileName)) {
+          return [];
+        }
+        seen.add(source.fileName);
+        const entries = new Map<string, ExportEntry>();
+        const raw = commonJsObjectExports(source, project);
+        const state = commonJsState(source, project);
+        const forwarded = state.forwarded?.file;
+        const owner = forwarded && projectForFile(forwarded);
+        const target = owner && owner.program.getSourceFile(forwarded);
+        const targetModule = target && symbolAt(owner, target);
+        let replacement: ExportEntry | undefined;
+        if (owner && target && targetModule && isCommonJs(owner, target)) {
+          for (const entry of commonJsNamedEntries(
+            { source: target, project: owner, module: targetModule },
+            at,
+            seen,
+          )) {
+            if (entry.name === "module.exports") {
+              replacement = entry;
+            } else {
+              entries.set(entry.name, entry);
+            }
+          }
+        }
+        for (const exported of moduleExports(project, module)) {
+          const { name } = exported;
+          if (name === "default" || !runtimeExport(project, module, exported)) {
+            continue;
+          }
+          if (commonJsShadowsExport(state, raw, name)) {
+            const entry = commonJsMember({ ...ref, member: name, esmNamed: true }, at);
+            if (entry) {
+              entries.set(name, entry);
+            }
+          } else {
+            const declaration = exportedDeclaration(project, exported);
+            const decl = declaration && sourceDeclaration(declaration);
+            entries.set(name, { name, declaration, value: heldValue(decl, rootScope) });
+          }
+        }
+        // Node retains statically detected names even when module.exports is replaced.
+        const addRemovedNames = (node: Node): void => {
+          const name = assignedExport(node)?.name;
+          if (name !== undefined && state.suppressed.has(name) && !raw.has(name)) {
+            entries.set(name, { name, value: undefined, declaration: source, undefinedValue: true });
+          }
+          node.forEachChild(addRemovedNames);
+        };
+        if (state.suppressed.size) {
+          source.forEachChild(addRemovedNames);
+        }
+        const marker = raw.get("__esModule");
+        if (marker) {
+          entries.set("__esModule", commonJsValue(project, "__esModule", marker));
+        } else if (state.suppressed.has("__esModule")) {
+          entries.set("__esModule", {
+            name: "__esModule",
+            value: undefined,
+            declaration: source,
+            undefinedValue: true,
+          });
+        }
+        entries.set("module.exports", {
+          name: "module.exports",
+          value: state.replacement ? { node: state.replacement, env: rootScope } : replacement?.value,
+          declaration: source,
+          commonJs: true,
+          ...((replacement?.invalidFlow || (!state.replacement && !state.uncertain)) && { invalidFlow: true }),
+        });
+        return [...entries.values()].map((entry) => ({
+          ...entry,
+          enumerable: true,
+          origin: commonJsObjectKey(source.fileName, entry.name),
+        }));
+      }
+      function starBindings(
+        module: TypeScriptSymbol,
+        project: ReturnType<typeof projectFor>,
+        at: Node,
+        only: string | undefined,
+        seen: Set<TypeScriptSymbol>,
+      ) {
+        const file = symbolSource(module);
+        const bindings = new Map<string, ExportEntry | null>();
+        for (const statement of file?.statements ?? []) {
+          if (
+            !isExportDeclaration(statement) ||
+            statement.exportClause ||
+            !statement.moduleSpecifier ||
+            !isStringLiteral(statement.moduleSpecifier) ||
+            !runtimeModuleEdge(project, statement)
+          ) {
+            continue;
+          }
+          const literal = statement.moduleSpecifier;
+          const target = symbolAt(project, literal);
+          const runtime = runtimeOf(project).imported(literal.getSourceFile().fileName, literal.text);
+          const runtimeOwner = (runtime && projectForFile(runtime)) || project;
+          const runtimeFile = runtime && runtimeOwner.program.getSourceFile(runtime);
+          const runtimeSymbol = runtimeFile && symbolAt(runtimeOwner, runtimeFile);
+          const imported = runtimeSymbol ? runtimeFile : target && symbolSource(target);
+          const owner = runtimeSymbol ? runtimeOwner : project;
+          const dependency = runtimeSymbol || target;
+          if (!dependency || !imported) {
+            continue;
+          }
+          const exports = isCommonJs(owner, imported)
+            ? {
+                entries: commonJsNamedEntries({ project: owner, module: dependency, source: imported }, at),
+                ambiguous: undefined,
+              }
+            : moduleEntries(dependency, at, owner, only, new Set(seen));
+          for (const name of exports.ambiguous ?? []) {
+            bindings.set(name, null);
+          }
+          for (const entry of exports.entries) {
+            if (entry.name === "default") {
+              continue;
+            }
+            const first = bindings.get(entry.name);
+            if (first === undefined) {
+              bindings.set(entry.name, entry);
+            } else if (first && first.origin !== entry.origin) {
+              // ResolveExport reports an ambiguity for different bindings even when their values are equal.
+              bindings.set(entry.name, null);
+            }
+          }
+        }
+        return bindings;
+      }
+      /** The effective runtime exports and their values in declaration order. With `only`, the export of that name is all that is wanted. */
+      function moduleEntries(
+        module: TypeScriptSymbol,
+        at: Node,
+        project = projectFor(at),
+        only?: string,
+        seen = new Set<TypeScriptSymbol>(),
+      ): { entries: ExportEntry[]; uncertain: boolean | undefined; ambiguous?: string[] } {
+        if (seen.has(module)) {
+          return { entries: [], uncertain: undefined };
+        }
+        seen.add(module);
+        const moduleFile = symbolSource(module);
+        // A declaration file assigns nothing, and no write to the module is known by its name.
+        const assigning = moduleFile && !moduleFile.isDeclarationFile && isCommonJs(project, moduleFile);
+        const commonJs = assigning ? commonJsState(moduleFile, project) : undefined;
+        const raw = commonJs && moduleFile && commonJsObjectExports(moduleFile, project);
+        const entries = new Map<string, ExportEntry>();
+        for (const [name, entry] of raw || []) {
+          entries.set(name, commonJsValue(project, name, entry));
+        }
+        const stars =
+          moduleFile && !moduleFile.isDeclarationFile && !commonJs
+            ? starBindings(module, project, at, only, seen)
+            : undefined;
+        for (const exported of moduleExports(project, module)) {
+          if (
+            (only !== undefined && exported.name !== only) ||
+            !runtimeExport(project, module, exported) ||
+            commonJsShadowsExport(commonJs, raw || undefined, exported.name)
+          ) {
+            continue;
+          }
+          const declaredHere = exported.declarations.some((handle) => handle.resolve()?.getSourceFile() === moduleFile);
+          if (!declaredHere && stars?.has(exported.name)) {
+            continue;
+          }
+          const declaration = exportedDeclaration(project, exported);
+          const reference = commonJsReference(project, exported, module, source);
+          const origin =
+            reference?.esmNamed &&
+            typeof reference.member === "string" &&
+            (!declaration || declaration.getSourceFile() === reference.source)
+              ? commonJsObjectKey(reference.source.fileName, reference.member)
+              : declaration
+                ? candidateKey(declaration)
+                : commonJsObjectKey(moduleFile?.fileName ?? "", exported.name);
+          if (typeof reference?.member === "string" && reference.member !== "default" && reference.module !== module) {
+            const entry = commonJsMember(reference, at);
+            if (entry) {
+              entries.set(exported.name, { ...entry, name: exported.name, enumerable: true, origin });
+            }
+            continue;
+          }
+          const decl = declaration && sourceDeclaration(declaration);
+          entries.set(exported.name, {
+            name: exported.name,
+            origin,
+            value: heldValue(decl, rootScope),
+            declaration,
+          });
+        }
+        for (const [name, entry] of stars ?? []) {
+          if (entry && !entries.has(name)) {
+            entries.set(name, entry);
+          }
+        }
+        const ambiguous = [...(stars ?? [])].flatMap(([name, entry]) =>
+          entry === null && !entries.has(name) ? [name] : [],
+        );
+        const uncertain =
+          commonJs && moduleFile && (applyCommonJsMutations(entries, moduleFile.fileName, at) || commonJs.uncertain);
+        // The namespace of a module has its names sorted, as the namespace that Wire lists is; what CommonJS assigns is in its order.
+        const named = [...entries.values()];
+        return {
+          entries: commonJs ? named : named.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+          uncertain,
+          ambiguous,
+        };
+      }
       const createAnalysis = (
         rootNode: Node,
         rootEnv: Environment,
@@ -2219,14 +3577,9 @@ export async function withStaticTargets<T>(
         const seen = new Map<Node, Map<Environment, number>>();
         type MemberOwner = { id: number; section: string; name: string };
         const memberOwners = new Map<Node, MemberOwner[]>();
-        const owners = new Map<Environment, { fn: Node; parent: Environment; closure: Environment; call: Node }>();
         const tagged = new Set<number>();
         /** The contracts that each node requires through what has no node, as the definitions of packages, by their types. */
         const packageNeeds = new Map<number, { project: Project; contracts: readonly Type[] }[]>();
-        const mapCaches = new Map<
-          Node,
-          Map<Environment, Map<string | number | boolean | null | undefined, MemberValue>>
-        >();
         /** The factory calls that made what is walked in an environment, as the node that it makes says. */
         const instanceOf = (env: Environment): { instance?: string } => {
           const context: Instance = [];
@@ -2253,7 +3606,7 @@ export async function withStaticTargets<T>(
             : fn.body;
           for (const visited = new Set<Node>(); value && !visited.has(value);) {
             visited.add(value);
-            value = unwrap(value);
+            value = unwrapExpression(value);
             if (isIdentifier(value)) {
               const decl = declaration(value);
               value = decl && isVariableDeclaration(decl) ? decl.initializer : undefined;
@@ -2298,7 +3651,7 @@ export async function withStaticTargets<T>(
             return declared;
           }
           const given = call.arguments.map((argument) => {
-            const value = staticPrimitive(argument, parent);
+            const value = primitive(argument, parent);
             const text = value ? JSON.stringify(value.value) : isIdentifier(argument) ? argument.text : "…";
             return text ?? "undefined";
           });
@@ -2306,12 +3659,7 @@ export async function withStaticTargets<T>(
         };
         /** The node of each composition call, by the environment that it is walked in. */
         const composed = new Map<Node, Map<Environment, number>>();
-        const calls = new Map<Environment, Map<Node, Environment>>();
-        let instanceRoot: Environment | undefined;
         let allowNew = true;
-        let plugSource = false;
-        let compositionObservation: Node | undefined;
-        let sourcePolicy: { name: string; allowed: Set<string> } | undefined;
         let defaultUowId: number | undefined;
         const defaultUow = (observation: Node): number | undefined => {
           if (defaultUowId) {
@@ -2347,7 +3695,7 @@ export async function withStaticTargets<T>(
               continue;
             }
             const match = openKnotApi(projectFor(decl), decl.name);
-            if (match?.package !== "@openknot-ts/flow" || match.name !== "defaultUnitOfWork") {
+            if (!isApi(match, "flow", "defaultUnitOfWork")) {
               continue;
             }
             const original = sourceDeclaration(decl);
@@ -2369,230 +3717,19 @@ export async function withStaticTargets<T>(
           }
           return undefined;
         };
-        const scope = (decl: Node, env: Environment): Environment => {
-          for (let current: Node | undefined = decl.parent; current; current = current.parent) {
-            if (isFunctionLikeDeclaration(current)) {
-              for (let context: Environment | undefined = env; context;) {
-                const owner = owners.get(context);
-                if (owner?.fn === current) {
-                  return context;
-                }
-                context = owner?.closure;
-              }
-              break;
-            }
-          }
-          return instanceRoot ?? rootEnv;
-        };
-        const outerCall = (env: Environment, fallback: Node): Node => {
-          let result = fallback;
-          for (let current: Environment | undefined = env; current;) {
-            const owner = owners.get(current);
-            if (!owner) {
-              break;
-            }
-            result = owner.call;
-            current = owner.parent;
-          }
-          return result;
-        };
-        const active = new Set<Node>();
-        const mutations = new Map<Node, Map<string, boolean>>();
-        let mutationObservation: Node | undefined;
-        let selectionObservation: Node | undefined;
-        const topLevelObservation = (node: Node): boolean => {
-          for (let parent = node.parent; parent && parent !== node.getSourceFile(); parent = parent.parent) {
-            if (isFunctionLikeDeclaration(parent)) {
-              return false;
-            }
-          }
-          return true;
-        };
-        /** Whether the object a declaration holds may change; with a key, only changes that can reach that key count. */
-        const mutated = (decl: Node, key?: string): boolean => {
-          if (!isVariableDeclaration(decl) || !decl.initializer || !isIdentifier(decl.name)) {
-            return false;
-          }
-          const initial = unwrapExpression(decl.initializer);
-          if (!isObjectLiteralExpression(initial) && !isArrayLiteralExpression(initial)) {
-            return false;
-          }
-          const results = mutations.get(decl) ?? new Map<string, boolean>();
-          mutations.set(decl, results);
-          const cacheKey = `${key === undefined ? "*" : `.${key}`}@${mutationObservation?.getSourceFile().fileName ?? ""}:${mutationObservation?.pos ?? ""}:${selectionObservation?.getSourceFile().fileName ?? ""}:${selectionObservation?.pos ?? ""}`;
-          const cached = results.get(cacheKey);
-          if (cached !== undefined) {
-            return cached;
-          }
-          let changed = false;
-          /** The first key taken from the declared object (undefined: unknown) when a value belongs to it. */
-          const owned = (value: Node): { key: string | undefined } | undefined => {
-            let current = unwrapExpression(value);
-            let first: string | undefined;
-            const visited = new Set<Node>();
-            while (true) {
-              if (isPropertyAccessExpression(current) || isElementAccessExpression(current)) {
-                const accessed = declaration(
-                  isPropertyAccessExpression(current) ? current.name : current.argumentExpression,
-                );
-                if (accessed === decl) {
-                  return { key: first };
-                }
-                first = isPropertyAccessExpression(current)
-                  ? current.name.text
-                  : isStringLiteral(current.argumentExpression) ||
-                      isNoSubstitutionTemplateLiteral(current.argumentExpression)
-                    ? current.argumentExpression.text
-                    : isNumericLiteral(current.argumentExpression)
-                      ? String(Number(current.argumentExpression.text.replaceAll("_", "")))
-                      : undefined;
-                current = unwrapExpression(current.expression);
-                continue;
-              }
-              if (!isIdentifier(current)) {
-                return undefined;
-              }
-              const target = declaration(current);
-              if (target === decl) {
-                return { key: first };
-              }
-              if (
-                target &&
-                isBindingElement(target) &&
-                isObjectBindingPattern(target.parent) &&
-                isVariableDeclaration(target.parent.parent) &&
-                target.parent.parent.initializer &&
-                !visited.has(target)
-              ) {
-                visited.add(target);
-                const name = target.propertyName ?? target.name;
-                first = name && (isIdentifier(name) || isStringLiteral(name)) ? name.text : undefined;
-                current = unwrapExpression(target.parent.parent.initializer);
-                continue;
-              }
-              if (!target || visited.has(target) || !isVariableDeclaration(target) || !target.initializer) {
-                return undefined;
-              }
-              visited.add(target);
-              current = unwrapExpression(target.initializer);
-            }
-          };
-          const reaches = (value: Node): boolean => {
-            const found = owned(value);
-            return !!found && (key === undefined || found.key === undefined || found.key === key);
-          };
-          const scan = (node: Node): void => {
-            if (
-              mutationObservation &&
-              topLevelObservation(mutationObservation) &&
-              node.getSourceFile() === mutationObservation.getSourceFile() &&
-              node.parent === node.getSourceFile() &&
-              node.getStart() > mutationObservation.getStart() &&
-              !isFunctionDeclaration(node)
-            ) {
-              return;
-            }
-            let target = writeTarget(node);
-            if (
-              !target &&
-              isCallExpression(node) &&
-              isPropertyAccessExpression(node.expression) &&
-              isIdentifier(node.expression.expression) &&
-              node.expression.expression.text === "Object" &&
-              node.expression.name.getText() === "assign" &&
-              node.arguments[0]
-            ) {
-              // Object.assign writes keys that the sources decide.
-              if (owned(node.arguments[0])) {
-                changed = true;
-              }
-            } else if (
-              !target &&
-              isCallExpression(node) &&
-              isPropertyAccessExpression(node.expression) &&
-              ["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin"].includes(
-                node.expression.name.getText(),
-              )
-            ) {
-              target = node.expression.expression;
-            }
-            if (target) {
-              // TypeScript emits an export placeholder followed by its mapped initialization.
-              // Neither writes the original object after its declaration; all other writes count.
-              if (
-                isBinaryExpression(node) &&
-                node.operatorToken.getText() === "=" &&
-                isPropertyAccessExpression(target) &&
-                isIdentifier(target.expression) &&
-                target.expression.text === "exports" &&
-                /\.[cm]?js$/.test(node.getSourceFile().fileName)
-              ) {
-                // Without proof from a fresh map the write remains uncertain.
-                const mapped = generatedExport(node.getSourceFile().fileName, target.name.text);
-                const start = target.name.getStart();
-                const placeholder =
-                  isVoidExpression(node.right) &&
-                  isNumericLiteral(node.right.expression) &&
-                  node.right.expression.text === "0" &&
-                  start < (mapped?.generatedStart ?? -1);
-                if (mapped && mapped.declaration === decl && (start === mapped.generatedStart || placeholder)) {
-                  target = undefined;
-                }
-              }
-            }
-            if (target) {
-              const inspectTarget = (candidate: Node): void => {
-                const value = unwrapExpression(isShorthandPropertyAssignment(candidate) ? candidate.name : candidate);
-                if (isPropertyAccessExpression(value) || isElementAccessExpression(value) || isIdentifier(value)) {
-                  if (reaches(value)) {
-                    changed = true;
-                  }
-                  return;
-                }
-              };
-              forEachWriteTarget(target, inspectTarget);
-            }
-            if (
-              !changed &&
-              isCallExpression(node) &&
-              node !== mutationObservation &&
-              node !== selectionObservation &&
-              !isObjectKeysRead(projectFor(node), node) &&
-              node.arguments.some((argument) => reaches(argument))
-            ) {
-              const callee = apiCall(node);
-              const composed =
-                isPropertyAccessExpression(node.expression) && node.expression.name.getText() === "compose"
-                  ? openKnotApi(projectFor(node), node.expression.expression)
-                  : undefined;
-              if (!callee && !composed) {
-                changed = true;
-              }
-            }
-            if (!changed) {
-              node.forEachChild(scan);
-            }
-          };
-          scan(decl.getSourceFile());
-          for (const file of reachableModules(projectFor(source), source)) {
-            if (changed || file === decl.getSourceFile().fileName) {
-              continue;
-            }
-            const source = projectForFile(file)?.program.getSourceFile(file);
-            if (source) {
-              scan(source);
-            }
-          }
-          results.set(cacheKey, changed);
-          return changed;
-        };
-        const unknown = (node: Node) => {
-          const loc = location(node);
-          const message = texts.analysis.runtimeBinding(`${relative(root, loc.file)}:${loc.line}`, node.getText());
-          if (!graph.problems.includes(message)) {
-            graph.problems.push(message);
+        const active = new Map<Node, Set<Node | undefined>>();
+        const report = (message: string, node: Node) => {
+          const source = sourceOf(node);
+          const told = graph.problems.some(
+            (one) => one.message === message && one.source?.file === source.file && one.source.line === source.line,
+          );
+          if (!told) {
+            graph.problems.push({ message, source });
           }
         };
+        const unknown = (node: Node) => report(texts.analysis.runtimeBinding(node.getText()), node);
+        const placeOf = ({ location }: GraphNode) =>
+          location ? { source: { file: location.file, line: location.line } } : {};
         /** Read each effective binding once, from the last property back to the first possible shadow. */
         function* bindingsOf(properties: ObjectProperty[]) {
           const seen = new Set<string>();
@@ -2609,1126 +3746,16 @@ export async function withStaticTargets<T>(
             }
           }
         }
-        const destructuredValue = (
-          decl: Node | undefined,
-          env: Environment,
-        ): { node: Node; env: Environment } | undefined => {
-          if (!decl || !isBindingElement(decl)) {
-            return undefined;
-          }
-          const variable = bindingRoot(decl)?.variable;
-          if (!variable?.initializer || !constantBinding(decl)) {
-            return undefined;
-          }
-          const source = unwrapExpression(variable.initializer);
-          const owner = isIdentifier(source) ? declaration(source) : undefined;
-          if (
-            owner &&
-            isVariableDeclaration(owner) &&
-            mutated(owner) &&
-            owner.getSourceFile() !== variable.getSourceFile()
-          ) {
-            return undefined;
-          }
-          const bindings = new Map(env);
-          bindParameter(variable, variable.initializer, scope(variable, env), bindings, followCall, memberValue);
-          return bindings.get(decl);
-        };
-        const unwrap = (node: Node): Node => {
-          while (
-            isParenthesizedExpression(node) ||
-            isAsExpression(node) ||
-            isSatisfiesExpression(node) ||
-            isNonNullExpression(node) ||
-            isTypeAssertion(node)
-          ) {
-            node = node.expression;
-          }
-          return node;
-        };
-        const staticPrimitive = (
-          input: Node,
-          env: Environment,
-          visited = new Set<Node>(),
-        ): { value: string | number | boolean | null | undefined } | undefined => {
-          const node = unwrap(input);
-          if (visited.has(node)) {
-            return undefined;
-          }
-          visited.add(node);
-          if (isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node)) {
-            return { value: node.text };
-          }
-          if (isNumericLiteral(node)) {
-            return { value: Number(node.text) };
-          }
-          if (node.kind === SyntaxKind.TrueKeyword) {
-            return { value: true };
-          }
-          if (node.kind === SyntaxKind.FalseKeyword) {
-            return { value: false };
-          }
-          if (node.kind === SyntaxKind.NullKeyword) {
-            return { value: null };
-          }
-          if (isPrefixUnaryExpression(node)) {
-            const inner = staticPrimitive(node.operand, env, visited);
-            if (typeof inner?.value === "number") {
-              if (node.operator === SyntaxKind.MinusToken) {
-                return { value: -inner.value };
-              }
-              if (node.operator === SyntaxKind.PlusToken) {
-                return { value: +inner.value };
-              }
-            }
-            return undefined;
-          }
-          if (isTemplateExpression(node)) {
-            let text = node.head.text;
-            for (const span of node.templateSpans) {
-              const part = staticPrimitive(span.expression, env, new Set(visited));
-              if (!part) {
-                return undefined;
-              }
-              text += String(part.value) + span.literal.text;
-            }
-            return { value: text };
-          }
-          if (isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.QuestionQuestionToken) {
-            const left = staticPrimitive(node.left, env, new Set(visited));
-            if (!left) {
-              return undefined;
-            }
-            return left.value !== null && left.value !== undefined
-              ? left
-              : staticPrimitive(node.right, env, new Set(visited));
-          }
-          if (isIdentifier(node)) {
-            if (node.text === "undefined" && !declaration(node)) {
-              return { value: undefined };
-            }
-            const decl = declaration(node);
-            const bound = decl && env.get(decl);
-            if (bound) {
-              return staticPrimitive(bound.node, bound.env, visited);
-            }
-            if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl) && !mutated(decl)) {
-              return staticPrimitive(decl.initializer, scope(decl, env), visited);
+        /** The effective bindings, in the order that an object has them: a name that is written again stays where it is first. */
+        const inOrder = (properties: ObjectProperty[]) => {
+          const first = new Map<string | undefined, number>();
+          for (const [index, item] of properties.entries()) {
+            const name = itemKey(item);
+            if (!first.has(name)) {
+              first.set(name, index);
             }
           }
-          if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
-            const member = memberValue(node, env);
-            if (member) {
-              const resolved = staticPrimitive(member.node, member.env, visited);
-              if (resolved) {
-                return resolved;
-              }
-            }
-            const type = projectFor(node).checker.getTypeAtLocation(node);
-            if (type?.isStringLiteralType() || type?.isNumberLiteralType()) {
-              return { value: type.value };
-            }
-          }
-          return undefined;
-        };
-        const mapCacheDecl = (node: Node): VariableDeclaration | undefined => {
-          if (!isIdentifier(node)) {
-            return undefined;
-          }
-          const decl = declaration(node);
-          if (!decl || !isVariableDeclaration(decl) || !decl.initializer || !constantBinding(decl) || mutated(decl)) {
-            return undefined;
-          }
-          const init = unwrap(decl.initializer);
-          return isNewExpression(init) &&
-            isIdentifier(init.expression) &&
-            init.expression.text === "Map" &&
-            !init.arguments?.length &&
-            symbolAt(projectFor(init), init.expression)?.declarations.every(
-              (handle) => handle.resolve()?.getSourceFile().isDeclarationFile,
-            )
-            ? decl
-            : undefined;
-        };
-        const mapCall = (input: Node, method: "get" | "set") => {
-          const call = unwrap(input);
-          if (
-            !isCallExpression(call) ||
-            !isPropertyAccessExpression(call.expression) ||
-            call.expression.name.text !== method
-          ) {
-            return undefined;
-          }
-          const cache = mapCacheDecl(unwrap(call.expression.expression));
-          return cache ? { cache, call } : undefined;
-        };
-        const cacheHitReturn = (statement: Node): Node | undefined => {
-          if (!isIfStatement(statement) || statement.elseStatement) {
-            return undefined;
-          }
-          const body = isBlock(statement.thenStatement)
-            ? statement.thenStatement.statements.length === 1
-              ? statement.thenStatement.statements[0]
-              : undefined
-            : statement.thenStatement;
-          if (!body || !isReturnStatement(body) || !body.expression) {
-            return undefined;
-          }
-          const returned = unwrap(body.expression);
-          if (!isIdentifier(returned)) {
-            return undefined;
-          }
-          const returnedDecl = declaration(returned);
-          if (!returnedDecl) {
-            return undefined;
-          }
-          const cond = unwrap(statement.expression);
-          const sameId = (expr: Node) => isIdentifier(expr) && declaration(expr) === returnedDecl;
-          const misses = (expr: Node) =>
-            (isIdentifier(expr) && expr.text === "undefined" && !declaration(expr)) ||
-            (isBinaryExpression(cond) &&
-              cond.operatorToken.kind === SyntaxKind.ExclamationEqualsToken &&
-              expr.kind === SyntaxKind.NullKeyword);
-          if (sameId(cond)) {
-            return returnedDecl;
-          }
-          if (
-            isBinaryExpression(cond) &&
-            (cond.operatorToken.kind === SyntaxKind.ExclamationEqualsEqualsToken ||
-              cond.operatorToken.kind === SyntaxKind.ExclamationEqualsToken)
-          ) {
-            const left = unwrap(cond.left);
-            const right = unwrap(cond.right);
-            if ((sameId(left) && misses(right)) || (sameId(right) && misses(left))) {
-              return returnedDecl;
-            }
-          }
-          return undefined;
-        };
-        const factoryDeclaration = (statement: Node) =>
-          isFunctionDeclaration(statement) ||
-          isInterfaceDeclaration(statement) ||
-          isTypeAliasDeclaration(statement) ||
-          (isVariableStatement(statement) && !!(statement.declarationList.flags & NodeFlags.Const));
-        // A memoized factory is only predictable while it owns its Map. Index writes
-        // once per declaration and reject escaped maps and conditional invalidations.
-        const cachePlans = new Map<
-          Node,
-          { resets: CallExpression[]; calls: CallExpression[]; cursor: number } | null
-        >();
-        const cachePlan = (cache: VariableDeclaration, read: CallExpression, write: CallExpression, fn: Node) => {
-          if (cachePlans.has(cache)) {
-            return cachePlans.get(cache);
-          }
-          const file = cache.getSourceFile();
-          const name = cache.name.getText();
-          const factory = isVariableDeclaration(fn.parent) ? fn.parent : fn;
-          const factories = new Set<Node>([factory]);
-          const callsFactory = (expression: Node) => {
-            const callee = unwrap(expression);
-            const binding = isIdentifier(callee) && declaration(callee);
-            return binding && factories.has(binding);
-          };
-          const initializers = moduleCalls.get(file);
-          const resets: CallExpression[] = [];
-          const calls: CallExpression[] = [];
-          let valid =
-            !isVariableStatement(cache.parent.parent) ||
-            !cache.parent.parent.modifiers?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword);
-          const scan = (node: Node): void => {
-            if (!valid || isTypeNode(node)) {
-              return;
-            }
-            if (isIdentifier(node) && node.text === name && node !== cache.name && declaration(node) === cache) {
-              const access = node.parent;
-              const call = access.parent;
-              if (call === read || call === write) {
-                return;
-              }
-              if (
-                !isPropertyAccessExpression(access) ||
-                access.expression !== node ||
-                !isCallExpression(call) ||
-                call.expression !== access ||
-                !isExpressionStatement(call.parent) ||
-                call.parent.parent !== file ||
-                !(
-                  (access.name.text === "clear" && !call.arguments.length) ||
-                  (access.name.text === "delete" && call.arguments.length === 1)
-                )
-              ) {
-                valid = false;
-                return;
-              }
-              resets.push(call);
-            }
-            if (
-              isVariableDeclaration(node) &&
-              node.initializer &&
-              callsFactory(node.initializer) &&
-              constantBinding(node)
-            ) {
-              factories.add(node);
-            }
-            if (
-              isCallExpression(node) &&
-              (initializers ? initializers.has(node) : topLevelObservation(node)) &&
-              callsFactory(node.expression)
-            ) {
-              if (initializers?.get(node)) {
-                valid = false;
-                return;
-              }
-              calls.push(node);
-            }
-            node.forEachChild(scan);
-          };
-          scan(file);
-          const plan = valid ? { resets, calls, cursor: 0 } : null;
-          cachePlans.set(cache, plan);
-          return plan;
-        };
-        /** Whether two calls of a function are given the same: the same static values, or the same module declarations. */
-        const sameArguments = (...made: { call: Node; parent: Environment }[]): boolean => {
-          const [first, second] = made.map(({ call, parent }) =>
-            (isCallExpression(call) ? [...call.arguments] : []).map((argument) => {
-              const value = staticPrimitive(argument, parent);
-              if (value) {
-                return value.value;
-              }
-              const node = unwrap(argument);
-              const decl = isIdentifier(node) ? declaration(node) : undefined;
-              return decl && !parent.has(decl) && topLevelObservation(decl) ? decl : argument;
-            }),
-          );
-          return first!.length === second!.length && first!.every((value, index) => value === second![index]);
-        };
-        /** Share a factory result only for a matching read and write of the same cache entry. */
-        const memoizedReturn = (
-          statements: readonly Node[],
-          returned: Node,
-          next: Environment,
-        ): MemberValue | undefined => {
-          const write = statements.at(-1);
-          const setSite = write && isExpressionStatement(write) && mapCall(write.expression, "set");
-          if (!setSite || setSite.call.arguments.length !== 2) {
-            return undefined;
-          }
-          const result = unwrap(returned);
-          const stored = unwrap(setSite.call.arguments[1]!);
-          const decl = isIdentifier(result) && declaration(result);
-          if (
-            !decl ||
-            !isVariableDeclaration(decl) ||
-            !decl.initializer ||
-            !constantBinding(decl) ||
-            !isIdentifier(stored) ||
-            declaration(stored) !== decl
-          ) {
-            return undefined;
-          }
-          let read: Node;
-          let createNode: Node;
-          if (statements.length === 2) {
-            const hit = cacheHitReturn(statements[0]!);
-            if (!hit || !isVariableDeclaration(hit) || !hit.initializer || !constantBinding(hit)) {
-              return undefined;
-            }
-            read = hit.initializer;
-            createNode = result;
-          } else if (statements.length === 1) {
-            const init = unwrap(decl.initializer);
-            if (
-              !isBinaryExpression(init) ||
-              (init.operatorToken.kind !== SyntaxKind.QuestionQuestionToken &&
-                init.operatorToken.kind !== SyntaxKind.BarBarToken)
-            ) {
-              return undefined;
-            }
-            read = init.left;
-            createNode = init.right;
-          } else {
-            return undefined;
-          }
-          const getSite = mapCall(read, "get");
-          if (getSite?.cache !== setSite.cache || getSite.call.arguments.length !== 1) {
-            return undefined;
-          }
-          const key = staticPrimitive(setSite.call.arguments[0]!, next);
-          const lookup = staticPrimitive(getSite.call.arguments[0]!, next);
-          if (!key || !lookup || key.value !== lookup.value) {
-            return undefined;
-          }
-          const owner = owners.get(next)!;
-          const plan = cachePlan(setSite.cache, getSite.call, setSite.call, owner.fn);
-          if (!plan) {
-            return undefined;
-          }
-          const observation = outerCall(next, owner.call);
-          const file = setSite.cache.getSourceFile();
-          if (plan.resets.length && observation.getSourceFile() !== file) {
-            return undefined;
-          }
-          // Inputs can be traversed in any order. Evaluate earlier initializers first,
-          // including a call whose result is never itself attached to an input.
-          while (plan.cursor < plan.calls.length) {
-            const call = plan.calls[plan.cursor]!;
-            if (observation.getSourceFile() === file && call.pos >= observation.pos) {
-              break;
-            }
-            plan.cursor++;
-            if (!followCall(call, rootEnv)) {
-              cachePlans.set(setSite.cache, null);
-              return undefined;
-            }
-          }
-          let generation: Node = setSite.cache;
-          for (const reset of plan.resets) {
-            if (reset.pos >= observation.pos) {
-              break;
-            }
-            if (reset.arguments.length) {
-              const deleted = staticPrimitive(reset.arguments[0]!, rootEnv);
-              if (!deleted) {
-                return undefined;
-              }
-              if (deleted.value !== key.value) {
-                continue;
-              }
-            }
-            generation = reset;
-          }
-          const cacheScope = scope(setSite.cache, next);
-          const byScope = mapCaches.get(generation) ?? new Map();
-          mapCaches.set(generation, byScope);
-          const entries = byScope.get(cacheScope) ?? new Map();
-          byScope.set(cacheScope, entries);
-          const existing = entries.get(key.value);
-          if (existing) {
-            // The calls of one file run in the order of its source. Those of several files run in an order that is not known, so
-            // the entry is the same one only when every call that may have made it is given the same.
-            const maker = owners.get(existing.env)!;
-            const ordered = [observation, outerCall(existing.env, maker.call)].every(
-              (call) => call.getSourceFile() === file,
-            );
-            return ordered || sameArguments(maker, owner) ? existing : undefined;
-          }
-          const created = { node: createNode, env: next };
-          entries.set(key.value, created);
-          return created;
-        };
-        const bindingCalls = new Set<Node>();
-        /** What `use` makes of the function that a call to a local function runs, with the arguments bound to its parameters. */
-        const withCalled = <T>(
-          node: Node,
-          env: Environment,
-          synchronous: boolean,
-          use: (body: Node, env: Environment) => T | undefined,
-        ): T | undefined => {
-          if (!isCallExpression(node) || bindingCalls.has(node)) {
-            return undefined;
-          }
-          bindingCalls.add(node);
-          try {
-            let fn: Node | undefined = unwrap(node.expression);
-            let closure = env;
-            const aliases = new Set<Node>();
-            while (fn && !aliases.has(fn)) {
-              aliases.add(fn);
-              if (isVariableDeclaration(fn) && fn.initializer && constantBinding(fn)) {
-                fn = unwrap(fn.initializer);
-              } else if (isIdentifier(fn)) {
-                const decl = declaration(fn);
-                const bound = decl && (closure.get(decl) ?? destructuredValue(decl, closure));
-                fn = bound ? unwrap(bound.node) : decl;
-                if (bound) {
-                  closure = bound.env;
-                }
-              } else {
-                const member = isCallExpression(fn) ? followCall(fn, closure, true) : memberValue(fn, closure);
-                if (!member) {
-                  break;
-                }
-                fn = unwrap(member.node);
-                closure = member.env;
-              }
-            }
-            if (
-              !fn ||
-              !(
-                isArrowFunction(fn) ||
-                isFunctionExpression(fn) ||
-                isFunctionDeclaration(fn) ||
-                isMethodDeclaration(fn)
-              ) ||
-              !fn.body ||
-              (synchronous &&
-                (fn.asteriskToken || fn.modifiers?.some((modifier) => modifier.kind === SyntaxKind.AsyncKeyword)))
-            ) {
-              return undefined;
-            }
-            const byCall = calls.get(env) ?? new Map<Node, Environment>();
-            calls.set(env, byCall);
-            const next = byCall.get(node) ?? new Map(closure);
-            byCall.set(node, next);
-            owners.set(next, { fn, parent: env, closure, call: node });
-            fn.parameters.forEach((parameter, index) => {
-              bindParameter(parameter, node.arguments[index], env, next, followCall, memberValue);
-            });
-            return use(fn.body, next);
-          } finally {
-            bindingCalls.delete(node);
-          }
-        };
-        /** The expression a call to a local function returns, with the arguments bound to its parameters. */
-        const followCall = (node: Node, env: Environment, synchronous = false): MemberValue | undefined =>
-          withCalled(node, env, synchronous, (body, next) => {
-            if (!isBlock(body)) {
-              return { node: body, env: next };
-            }
-            const statements = body.statements.filter((statement) => !factoryDeclaration(statement));
-            const last = statements.at(-1);
-            if (!last || !isReturnStatement(last) || !last.expression) {
-              return undefined;
-            }
-            return statements.length === 1
-              ? { node: last.expression, env: next }
-              : memoizedReturn(statements.slice(0, -1), last.expression, next);
-          });
-        const capturedProperties = (input: Node, env: Environment, changesOnly = false) => {
-          const snapshot = localObjectAt(projectFor(input), input);
-          if (!snapshot || snapshot.uncertain || (changesOnly && !snapshot.changed)) {
-            return;
-          }
-          return [...snapshot.entries]
-            .filter(([, entry]) => entry.enumerable !== false)
-            .map(([key, entry]): ObjectProperty => ({
-              node: entry.anchor,
-              env,
-              captured: { key, ...(!entry.unreadable && { value: entry.captured ?? entry.value }) },
-            }));
-        };
-        const objectProperties = (
-          input: Node,
-          env: Environment,
-          visited = new Set<Node>(),
-          accessKey?: string,
-        ): ObjectProperty[] | undefined => {
-          const node = unwrap(input);
-          if (visited.has(node)) {
-            return undefined;
-          }
-          visited.add(node);
-          if (isIdentifier(node)) {
-            const decl = declaration(node);
-            if (!decl) {
-              return undefined;
-            }
-            const argument = env.get(decl);
-            if (argument) {
-              return objectProperties(argument.node, argument.env, visited);
-            }
-            const destructured = destructuredValue(decl, env);
-            if (destructured) {
-              return objectProperties(destructured.node, destructured.env, visited, accessKey);
-            }
-            if (isVariableDeclaration(decl) && decl.initializer && !mutated(decl, accessKey) && constantBinding(decl)) {
-              return objectProperties(decl.initializer, scope(decl, env), visited);
-            }
-            return undefined;
-          }
-          if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
-            const exported = declaration(isPropertyAccessExpression(node) ? node.name : node.argumentExpression);
-            if (
-              moduleSymbol(node.expression) &&
-              exported &&
-              isVariableDeclaration(exported) &&
-              exported.initializer &&
-              constantBinding(exported) &&
-              !mutated(exported, accessKey)
-            ) {
-              return objectProperties(exported.initializer, scope(exported, env), visited, accessKey);
-            }
-            const key = isPropertyAccessExpression(node)
-              ? node.name.text
-              : isStringLiteral(node.argumentExpression) || isNumericLiteral(node.argumentExpression)
-                ? node.argumentExpression.text
-                : undefined;
-            if (key === "members") {
-              const composed = compositionCall(node.expression, env);
-              if (composed && isCallExpression(composed.call) && composed.call.arguments[0]) {
-                return objectProperties(composed.call.arguments[0], composed.env, visited);
-              }
-            }
-            const properties = key === undefined ? undefined : objectProperties(node.expression, env, visited, key);
-            if (!properties) {
-              return undefined;
-            }
-            const selected = finalProperty(properties, key!);
-            const value = selected && finalPropertyValue(selected, key!);
-            if (value) {
-              return objectProperties(value.node, value.env, visited);
-            }
-            return undefined;
-          }
-          if (isCallExpression(node)) {
-            const target = followCall(node, env);
-            return target && objectProperties(target.node, target.env, visited);
-          }
-          if (isBinaryExpression(node) && node.operatorToken.getText() === "=") {
-            return objectProperties(node.right, env, visited);
-          }
-          if (!isObjectLiteralExpression(node)) {
-            return undefined;
-          }
-          const properties: ObjectProperty[] = [];
-          const getters = new Set<string>();
-          for (const prop of node.properties) {
-            if (isPrototypeSetter(prop)) {
-              continue;
-            }
-            if (isSpreadAssignment(prop)) {
-              const expanded = capturedProperties(prop.expression, env, true) ??
-                objectProperties(prop.expression, env, new Set(visited)) ?? [{ node: prop, env }];
-              for (const item of expanded) {
-                const name = itemKey(item);
-                if (name === undefined) {
-                  getters.clear();
-                } else {
-                  getters.delete(name);
-                }
-              }
-              properties.push(...expanded);
-              continue;
-            }
-            const name = ownPropertyKey(prop);
-            if (name === undefined) {
-              getters.clear();
-            } else if (isGetAccessorDeclaration(prop)) {
-              getters.add(name);
-            } else if (isSetAccessorDeclaration(prop) && getters.has(name)) {
-              // Replacing an accessor's setter keeps its getter.
-              continue;
-            } else {
-              getters.delete(name);
-            }
-            properties.push({ node: prop, env });
-          }
-          return properties;
-        };
-        const literalValue = (input: Node, visited = new Set<Node>()): boolean => {
-          const node = unwrap(input);
-          if (visited.has(node)) {
-            return false;
-          }
-          visited.add(node);
-          if (isStringLiteral(node) || isNumericLiteral(node) || ["true", "false", "null"].includes(node.getText())) {
-            return true;
-          }
-          if (isIdentifier(node)) {
-            const decl = declaration(node);
-            return !!(
-              decl &&
-              isVariableDeclaration(decl) &&
-              decl.initializer &&
-              constantBinding(decl) &&
-              literalValue(decl.initializer, visited)
-            );
-          }
-          if (isArrayLiteralExpression(node)) {
-            return node.elements.every((item) => !isSpreadElement(item) && literalValue(item, new Set(visited)));
-          }
-          if (isObjectLiteralExpression(node)) {
-            return node.properties.every(
-              (prop) => isPropertyAssignment(prop) && literalValue(prop.initializer, new Set(visited)),
-            );
-          }
-          return false;
-        };
-        /** The value of a property of an options object, through a shorthand's binding or argument. */
-        const propertyValue = (
-          prop: Node,
-          propEnv: Environment,
-        ): { node: Node; env: Environment; binding?: Node } | undefined => {
-          if (isPropertyAssignment(prop)) {
-            return { node: prop.initializer, env: propEnv };
-          }
-          if (!isShorthandPropertyAssignment(prop)) {
-            return undefined;
-          }
-          if (commonJsReference(projectFor(prop), prop.name, undefined, source)) {
-            return { node: prop.name, env: propEnv };
-          }
-          const decl = declaration(prop, true);
-          const argument = decl && propEnv.get(decl);
-          if (argument) {
-            return argument;
-          }
-          const destructured = destructuredValue(decl, propEnv);
-          if (destructured && decl) {
-            return { ...destructured, binding: decl };
-          }
-          if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl) && !mutated(decl)) {
-            return { node: decl.initializer, env: scope(decl, propEnv), binding: decl };
-          }
-          if (decl && isFunctionDeclaration(decl)) {
-            return { node: decl, env: scope(decl, propEnv), binding: decl };
-          }
-          return undefined;
-        };
-        const finalPropertyValue = (item: ObjectProperty, key: string): MemberValue | undefined => {
-          if (item.captured) {
-            return item.captured.value && { node: item.captured.value, env: item.env };
-          }
-          const prop = item.node;
-          if (isGetAccessorDeclaration(prop) && propertyKey(prop.name) === key) {
-            const returned = singleReturn(prop.body);
-            return returned && { node: returned, env: item.env };
-          }
-          if (isMethodDeclaration(prop) && propertyKey(prop.name) === key) {
-            return { node: prop, env: item.env };
-          }
-          return (isPropertyAssignment(prop) || isShorthandPropertyAssignment(prop)) && propertyKey(prop.name) === key
-            ? propertyValue(prop, item.env)
-            : undefined;
-        };
-        /** Reduce a declared schedule only when every part is known, including aliased durations. */
-        const scheduleText = (item: ObjectProperty) => {
-          const value = finalPropertyValue(item, "schedule");
-          const schedule = value && objectProperties(value.node, value.env);
-          if (!schedule || schedule.some((part) => itemKey(part) === undefined)) {
-            return;
-          }
-          const read = (properties: ObjectProperty[], key: string) => {
-            const property = finalProperty(properties, key);
-            const binding = property && finalPropertyValue(property, key);
-            return binding && staticPrimitive(binding.node, binding.env)?.value;
-          };
-          const every = finalProperty(schedule, "every");
-          if (!every) {
-            const cron = read(schedule, "cron");
-            const zone = read(schedule, "timeZone");
-            return typeof cron === "string" && typeof zone === "string" ? `${cron} (${zone})` : undefined;
-          }
-          const duration = isShorthandPropertyAssignment(every.node)
-            ? { node: every.node.name, env: every.env }
-            : finalPropertyValue(every, "every");
-          const fields =
-            duration &&
-            (capturedProperties(duration.node, duration.env) ?? objectProperties(duration.node, duration.env));
-          if (!fields || fields.some((part) => itemKey(part) === undefined)) {
-            return;
-          }
-          const parts: string[] = [];
-          for (const unit of ["days", "hours", "minutes", "seconds", "milliseconds"] as const) {
-            if (!finalProperty(fields, unit)) {
-              continue;
-            }
-            const count = read(fields, unit);
-            if (typeof count !== "number") {
-              return;
-            }
-            if (count) {
-              parts.push(texts.graph.duration[unit](count));
-            }
-          }
-          return parts.length ? texts.graph.every(parts.join(" ")) : undefined;
-        };
-        const isUndefinedValue = (input: Node, env: Environment, seen = new Set<Node>()): boolean => {
-          const node = unwrap(input);
-          if (seen.has(node)) {
-            return false;
-          }
-          seen.add(node);
-          if (isVoidExpression(node)) {
-            return true;
-          }
-          const imported = isIdentifier(node) && commonJsReference(projectFor(node), node, undefined, source);
-          if (imported && typeof imported.member === "string") {
-            const entry = commonJsMember(imported, node);
-            return (
-              entry?.undefinedValue === true ||
-              !!(entry?.value && isUndefinedValue(entry.value.node, entry.value.env, seen))
-            );
-          }
-          if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
-            const key = isPropertyAccessExpression(node)
-              ? node.name.text
-              : isStringLiteral(node.argumentExpression)
-                ? node.argumentExpression.text
-                : undefined;
-            const properties = key === undefined ? undefined : objectProperties(node.expression, env, new Set(), key);
-            const item = properties && key !== undefined ? finalProperty(properties, key) : undefined;
-            const value = item && key !== undefined ? finalPropertyValue(item, key) : undefined;
-            return !!value && isUndefinedValue(value.node, value.env, seen);
-          }
-          if (!isIdentifier(node)) {
-            return false;
-          }
-          const decl = declaration(node);
-          if (!decl) {
-            return node.text === "undefined";
-          }
-          const argument = env.get(decl);
-          if (argument) {
-            return isUndefinedValue(argument.node, argument.env, seen);
-          }
-          return !!(
-            isVariableDeclaration(decl) &&
-            decl.initializer &&
-            constantBinding(decl) &&
-            !mutated(decl) &&
-            isUndefinedValue(decl.initializer, scope(decl, env), seen)
-          );
-        };
-        const declaredName = (input: Node, environment: Environment): string | undefined => {
-          let current = unwrap(input);
-          let env = environment;
-          let result: string | undefined;
-          const visited = new Set<Node>();
-          while (isIdentifier(current) && !visited.has(current)) {
-            visited.add(current);
-            const decl = declaration(current);
-            if (!decl) {
-              break;
-            }
-            const argument = env.get(decl);
-            if (argument) {
-              current = unwrap(argument.node);
-              env = argument.env;
-              continue;
-            }
-            if (
-              !isVariableDeclaration(decl) ||
-              !decl.initializer ||
-              !constantBinding(decl) ||
-              !isIdentifier(decl.name)
-            ) {
-              break;
-            }
-            result = decl.name.text;
-            current = unwrap(decl.initializer);
-            env = scope(decl, env);
-          }
-          return result;
-        };
-        /** The call that an expression evaluates to, through bindings and arguments, and what `accept` says that the call is of. */
-        const callOf = <T>(
-          input: Node,
-          env: Environment,
-          accept: (call: CallExpression) => T | undefined,
-          visited = new Set<Node>(),
-        ): { call: CallExpression; env: Environment; api: T } | undefined => {
-          const node = unwrap(input);
-          if (visited.has(node)) {
-            return undefined;
-          }
-          visited.add(node);
-          if (isCallExpression(node)) {
-            const api = accept(node);
-            if (api) {
-              return { call: node, env, api };
-            }
-            const target = followCall(node, env);
-            return target ? callOf(target.node, target.env, accept, visited) : undefined;
-          }
-          if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
-            const member = memberValue(node, env);
-            return member ? callOf(member.node, member.env, accept, visited) : undefined;
-          }
-          if (!isIdentifier(node)) {
-            return undefined;
-          }
-          const decl = declaration(node);
-          const value = decl && (env.get(decl) ?? destructuredValue(decl, env));
-          if (value) {
-            return callOf(value.node, value.env, accept, visited);
-          }
-          return decl && isVariableDeclaration(decl) && decl.initializer && !mutated(decl) && constantBinding(decl)
-            ? callOf(decl.initializer, scope(decl, env), accept, visited)
-            : undefined;
-        };
-        const compositionCall = (input: Node, env: Environment) => callOf(input, env, composedApi);
-        /** Whether an expression evaluates to a definition, or to a composition of them. */
-        const isDefinition = (input: Node, env: Environment) =>
-          !!callOf(input, env, (call) => {
-            const match = apiCall(call);
-            return composedApi(call) ?? (match && makesNode(match) ? match : undefined);
-          });
-        const loaderSpecifier = (node: Node): Node | undefined => {
-          if (isArrowFunction(node) || isFunctionExpression(node)) {
-            let body: Node | undefined = node.body;
-            if (body && isBlock(body)) {
-              const only = body.statements.length === 1 ? body.statements[0] : undefined;
-              body = only && isReturnStatement(only) ? only.expression : undefined;
-            }
-            body = body && unwrap(body);
-            body = body && isAwaitExpression(body) ? unwrap(body.expression) : body;
-            return body && isCallExpression(body) && body.expression.kind === SyntaxKind.ImportKeyword
-              ? body.arguments[0]
-              : undefined;
-          }
-          return undefined;
-        };
-        /** The module that an expression names, as a namespace import or a loader of a fixed specifier does. */
-        const moduleSymbol = (node: Node): TypeScriptSymbol | undefined => {
-          const owner = projectFor(node);
-          const value = unwrap(node);
-          const target = isArrowFunction(value) || isFunctionExpression(value) ? loaderSpecifier(value) : value;
-          let symbol =
-            target && isIdentifier(target) && isShorthandPropertyAssignment(target.parent)
-              ? shorthandValue(owner, target.parent)
-              : target && symbolAt(owner, target);
-          if (symbol && symbol.flags & SymbolFlags.Alias) {
-            symbol = aliasTarget(owner, symbol);
-          }
-          return symbol && symbol.flags & SymbolFlags.ValueModule ? symbol : undefined;
-        };
-        function namespaceSpecifier(input: Node): Node | undefined {
-          const owner = projectFor(input);
-          let symbol = symbolAt(owner, input);
-          const visited = new Set<TypeScriptSymbol>();
-          while (symbol && symbol.flags & SymbolFlags.Alias && !visited.has(symbol)) {
-            visited.add(symbol);
-            if (!runtimeBinding(owner, symbol)) {
-              return undefined;
-            }
-            const decl = symbol.declarations[0]?.resolve();
-            if (
-              decl &&
-              isNamespaceImport(decl) &&
-              isImportClause(decl.parent) &&
-              isImportDeclaration(decl.parent.parent) &&
-              !isCommonJs(owner, decl.getSourceFile())
-            ) {
-              return decl.parent.parent.moduleSpecifier;
-            }
-            if (
-              decl &&
-              isNamespaceExport(decl) &&
-              isExportDeclaration(decl.parent) &&
-              !isCommonJs(owner, decl.getSourceFile())
-            ) {
-              return decl.parent.moduleSpecifier;
-            }
-            symbol = owner.checker.getImmediateAliasedSymbol(symbol);
-          }
-          return undefined;
-        }
-        /** Node adds the exports object as a default member of a CommonJS ESM namespace. */
-        const nodeCommonJsNamespace = (
-          input: Node,
-          env: Environment,
-          seen = new Set<Node>(),
-        ): ExportEntry[] | undefined => {
-          const node = unwrap(input);
-          if (seen.has(node)) {
-            return undefined;
-          }
-          seen.add(node);
-          let specifier = loaderSpecifier(node);
-          if (!specifier && isIdentifier(node)) {
-            specifier = namespaceSpecifier(node);
-            if (!specifier) {
-              const decl = declaration(node);
-              const bound = decl && (env.get(decl) ?? destructuredValue(decl, env));
-              if (bound) {
-                return nodeCommonJsNamespace(bound.node, bound.env, seen);
-              }
-              if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl) && !mutated(decl)) {
-                return nodeCommonJsNamespace(decl.initializer, scope(decl, env), seen);
-              }
-            }
-          }
-          if (!specifier || !isStringLiteral(specifier)) {
-            return undefined;
-          }
-          const runtime = importRuntime(specifier.getSourceFile().fileName, specifier.text);
-          // The checker can resolve a future .cjs path to .cts source. Node's namespace
-          // keys belong to the emitted runtime file.
-          if (!runtime) {
-            return undefined;
-          }
-          const project = projectForFile(runtime) ?? projectFor(specifier);
-          const file = project.program.getSourceFile(runtime);
-          const module = file && symbolAt(project, file);
-          if (!module || !file || !isCommonJs(project, file)) {
-            return undefined;
-          }
-          const entries = commonJsNamedEntries({ source: file, project, module }, node);
-          const replacement = entries.find(({ name }) => name === "module.exports")!;
-          return [...entries, { ...replacement, name: "default" }].sort((a, b) => (a.name < b.name ? -1 : 1));
-        };
-        const resolveSources = (
-          input: Node,
-          context: Environment,
-          visited = new Set<Node>(),
-        ): { node: Node; env: Environment } | undefined => {
-          const value = unwrap(input);
-          if (visited.has(value)) {
-            return undefined;
-          }
-          visited.add(value);
-          if (isArrayLiteralExpression(value)) {
-            return { node: value, env: context };
-          }
-          if (isIdentifier(value)) {
-            const decl = declaration(value);
-            const argument = decl && context.get(decl);
-            if (argument) {
-              return resolveSources(argument.node, argument.env, visited);
-            }
-            if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl) && !mutated(decl)) {
-              return resolveSources(decl.initializer, scope(decl, context), visited);
-            }
-          }
-          const called = followCall(value, context);
-          return called ? resolveSources(called.node, called.env, visited) : undefined;
-        };
-        /** Follow local bindings before resolving the import's CommonJS value. */
-        function commonJsObject(
-          input: Node,
-          env: Environment,
-          seen = new Set<Node>(),
-        ): ReturnType<typeof commonJsReference> {
-          const node = unwrap(input);
-          if (seen.has(node)) {
-            return undefined;
-          }
-          seen.add(node);
-          const imported = commonJsReference(projectFor(node), node, undefined, source);
-          if (imported || !isIdentifier(node)) {
-            return imported;
-          }
-          const decl = declaration(node);
-          const bound = decl && (env.get(decl) ?? destructuredValue(decl, env));
-          if (bound) {
-            return commonJsObject(bound.node, bound.env, seen);
-          }
-          if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl) && !mutated(decl)) {
-            return commonJsObject(decl.initializer, scope(decl, env), seen);
-          }
-          return undefined;
-        }
-        function commonJsMember(
-          reference: NonNullable<ReturnType<typeof commonJsObject>>,
-          at: Node,
-        ): ExportEntry | undefined {
-          const { member, module, project, source, esmNamed } = reference;
-          if (typeof member !== "string") {
-            return undefined;
-          }
-          if (!esmNamed) {
-            return moduleEntries(module, at, project).entries.find((entry) => entry.name === member);
-          }
-          const state = commonJsState(source, project);
-          const raw = commonJsObjectExports(source, project);
-          const entry = raw.get(member);
-          if (entry) {
-            return commonJsValue(project, member, entry);
-          }
-          if (state.uncertain) {
-            return commonJsValue(project, member, undefined);
-          }
-          // Node's named CommonJS exports survive deletion as undefined namespace values.
-          return { name: member, value: undefined, declaration: source, undefinedValue: true };
-        }
-        function commonJsSelected(reference: NonNullable<ReturnType<typeof commonJsObject>>, at: Node) {
-          return commonJsMember(reference, at)?.value;
-        }
-        const memberValue = (
-          node: Node,
-          env = rootEnv,
-          exportedObject?: ReturnType<typeof commonJsObject>,
-        ): MemberValue | undefined => {
-          if (!isPropertyAccessExpression(node) && !isElementAccessExpression(node)) {
-            return undefined;
-          }
-          const key = isPropertyAccessExpression(node) ? node.name.text : elementKey(node.argumentExpression);
-          if (key === undefined) {
-            return undefined;
-          }
-          const commonJs = exportedObject ?? commonJsObject(node.expression, env);
-          if (commonJs?.member !== undefined) {
-            const namespace = commonJsNamespace(commonJs, node);
-            if (namespace) {
-              const member = namespace.entries.find((entry) => entry.name === key)?.value;
-              return member && { ...member, key };
-            }
-            const selected = commonJsSelected(commonJs, node);
-            const properties = selected && objectProperties(selected.node, selected.env, new Set(), key);
-            const item = properties && finalProperty(properties, key);
-            const value = item && finalPropertyValue(item, key);
-            return value && { ...value, key };
-          }
-          if (commonJs) {
-            const member = moduleEntries(commonJs.module, node, commonJs.project).entries.find(
-              (entry) => entry.name === key,
-            );
-            return member?.value && { ...member.value, key };
-          }
-          if (key === "members") {
-            const composed = compositionCall(node.expression, env);
-            if (composed && isCallExpression(composed.call) && composed.call.arguments[0]) {
-              return { node: composed.call.arguments[0], env: composed.env, key };
-            }
-          }
-          const properties = objectProperties(node.expression, env, new Set(), key);
-          if (properties) {
-            const item = finalProperty(properties, key);
-            const value = item && finalPropertyValue(item, key);
-            return value && { ...value, key };
-          }
-          if (isElementAccessExpression(node) && /^(0|[1-9]\d*)$/.test(key)) {
-            const array = resolveSources(node.expression, env);
-            const element = array && tupleElement(array.node, Number(key));
-            if (array && element) {
-              return { node: element, env: array.env };
-            }
-          }
-          return undefined;
-        };
-        const moduleSource = (input: Node, context: Environment, visited = new Set<Node>()): Node | undefined => {
-          const value = unwrap(input);
-          if (visited.has(value)) {
-            return undefined;
-          }
-          visited.add(value);
-          if (isIdentifier(value)) {
-            const decl = declaration(value);
-            const argument = decl && context.get(decl);
-            if (argument) {
-              return moduleSource(argument.node, argument.env, visited);
-            }
-            return decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl) && !mutated(decl)
-              ? moduleSource(decl.initializer, scope(decl, context), visited)
-              : undefined;
-          }
-          if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
-            const selected = memberValue(value, context);
-            return selected && moduleSource(selected.node, selected.env, visited);
-          }
-          const selector = moduleSelector(value);
-          if (selector) {
-            return moduleSource(selector.source, context, visited);
-          }
-          if (isCallExpression(value)) {
-            const returned = followCall(value, context);
-            if (returned) {
-              return moduleSource(returned.node, returned.env, visited);
-            }
-          }
-          return value;
-        };
-        const isModuleSelection = (input: Node, env: Environment): boolean => {
-          const origin = moduleSource(input, env);
-          const module = origin && isCallExpression(origin) && apiCall(origin);
-          return (
-            !!module &&
-            ((module.package === "@openknot-ts/wire" && module.name === "composeModule") ||
-              (module.package === "@openknot-ts/flow" && module.name === "provideFlow") ||
-              (module.package === "@openknot-ts/behavior" && module.name === "provideBehavior"))
-          );
+          return [...bindingsOf(properties)].sort((a, b) => first.get(a.name)! - first.get(b.name)!);
         };
         /** Keep the constant that holds a node, for a node that its own declaration does not name. */
         const bindName = (id: number | undefined, holder: Node | undefined) => {
@@ -3758,79 +3785,8 @@ export async function withStaticTargets<T>(
             packageNeeds.set(id, [...(packageNeeds.get(id) ?? []), { project, contracts }]);
           }
         };
-        /** The call of a package that made the object that the callee of a call is a member of: `topology` of `topology.publisher()`. */
-        const makerOf = (
-          call: CallExpression,
-          env: Environment,
-        ): { call: CallExpression; env: Environment } | undefined => {
-          let current = unwrap(call.expression);
-          for (const visited = new Set<Node>(); !visited.has(current);) {
-            visited.add(current);
-            if (isCallExpression(current)) {
-              return { call: current, env };
-            }
-            const member = memberValue(current, env);
-            const decl = isIdentifier(current) ? declaration(current) : undefined;
-            const value = member ?? (decl && env.get(decl));
-            const variable = decl && isBindingElement(decl) ? bindingRoot(decl)?.variable : decl;
-            if (value) {
-              current = unwrap(value.node);
-              env = value.env;
-            } else if (isPropertyAccessExpression(current) || isElementAccessExpression(current)) {
-              current = unwrap(current.expression);
-            } else if (variable && isVariableDeclaration(variable) && variable.initializer && constantBinding(decl!)) {
-              current = unwrap(variable.initializer);
-              env = scope(variable, env);
-            }
-          }
-          return undefined;
-        };
-        /** What a call of a package is given: its arguments, the members of those that are objects, and what the calls before it were given. */
-        const givenTo = (call: CallExpression, env: Environment): { name: string; node: Node; env: Environment }[] => {
-          const maker = makerOf(call, env);
-          return [
-            ...call.arguments.flatMap((argument) => [
-              { name: argument.getText(), node: argument, env },
-              ...(objectProperties(argument, env) ?? []).flatMap((item) => {
-                const name = itemKey(item);
-                const value = name === undefined ? undefined : finalPropertyValue(item, name);
-                return name !== undefined && value ? [{ name, node: value.node, env: value.env }] : [];
-              }),
-            ]),
-            ...(maker ? givenTo(maker.call, maker.env) : []),
-          ];
-        };
-        /**
-         * What of what a package was given is the port of the definition that a call of it makes, and what its requirements, as the type
-         * of the definition says. The members of its options that Wire names are read as those of any definition are.
-         */
-        const madeOf = (call: CallExpression, env: Environment) => {
-          const project = projectFor(call);
-          const { checker } = project;
-          // Only what is a definition is asked its type: the compiler has none for every expression that an option may be.
-          const typeAt = (node: Node, env: Environment) =>
-            projectFor(node) === project && isDefinition(node, env) ? checker.getTypeAtLocation(node) : undefined;
-          const definition = checker.getTypeAtLocation(call);
-          const portType = definition && typeOfMember(project, definition, "port");
-          const port =
-            portType &&
-            call.arguments.find((argument) => {
-              const type = typeAt(argument, env);
-              return type && checker.isTypeAssignableTo(type, portType);
-            });
-          const required = definition && requiredTypes(project, definition);
-          return {
-            port: port && { node: port, env },
-            requirements: required?.length
-              ? givenTo(call, env).filter(({ name, node, env }) => {
-                  const type = name === "requirements" || name === "port" ? undefined : typeAt(node, env);
-                  return type && required.some((one) => isSameType(project, one, type));
-                })
-              : [],
-          };
-        };
-        const walk = (input: Node, env: Environment, label?: string, providerMember = false): number | undefined => {
-          const id = walkValue(input, env, label, providerMember);
+        const walk = (input: Node, env: Environment, label?: string): number | undefined => {
+          const id = walkValue(input, env, label);
           let value = input;
           while (value.parent && unwrapExpression(value.parent) === unwrapExpression(value)) {
             value = value.parent;
@@ -3838,151 +3794,38 @@ export async function withStaticTargets<T>(
           bindName(id, value.parent);
           return id;
         };
-        const walkValue = (
-          input: Node,
-          env: Environment,
-          label: string | undefined,
-          providerMember: boolean,
-        ): number | undefined => {
-          const node = unwrap(input);
-          if (active.has(node)) {
+        const walkValue = (input: Node, env: Environment, label: string | undefined): number | undefined => {
+          const node = unwrapExpression(input);
+          // A value that is made of itself has none; the same expression of another call is another value.
+          const walking = active.get(node) ?? new Set();
+          const caller = owners.get(env)?.call;
+          if (walking.has(caller)) {
             unknown(node);
             return undefined;
           }
-          active.add(node);
-          const previousPlugSource = plugSource;
+          active.set(node, walking.add(caller));
           try {
-            if (sourcePolicy) {
-              const namespace = nodeCommonJsNamespace(node, env);
-              if (namespace) {
-                walkModuleEntries({ entries: namespace, uncertain: undefined }, node, false);
-                return undefined;
-              }
-              const raw = commonJsObject(node, env);
-              if (raw) {
-                const namespace = commonJsNamespace(raw, node);
-                if (namespace) {
-                  walkModuleEntries(namespace, node, true);
-                } else if (raw.member === undefined) {
-                  walkModule(raw.module, node, raw.project, true);
-                } else {
-                  const selected = commonJsSelected(raw, node);
-                  if (selected) {
-                    walk(selected.node, selected.env);
-                    if (sourcePolicy.name === "provideFlow" && graph.inputs) {
-                      collectInputs(selected.node, selected.env);
-                    }
-                  } else {
-                    unknown(node);
-                  }
-                }
-                return undefined;
-              }
-            }
-            if (isIdentifier(node)) {
-              const api = openKnotApi(projectFor(node), node);
-              if (api?.package === "@openknot-ts/flow" && api.name === "defaultUnitOfWork") {
-                const id = defaultUow(node);
-                if (!id) {
-                  unknown(node);
-                }
-                return id;
-              }
-              const loaded = moduleSymbol(node);
-              if (loaded) {
-                if (!providerMember) {
-                  walkModule(loaded, node);
-                }
-                return undefined;
-              }
-              const decl = declaration(node);
-              if (!decl) {
-                unknown(node);
-                return undefined;
-              }
-              if (isExportAssignment(decl)) {
-                return walk(decl.expression, env, label, providerMember);
-              }
-              const argument = env.get(decl);
-              if (argument) {
-                return walk(argument.node, argument.env, label ?? node.getText(), providerMember);
-              }
-              const destructured = destructuredValue(decl, env);
-              if (destructured) {
-                const id = walk(destructured.node, destructured.env, label ?? node.getText(), providerMember);
-                bindName(id, decl);
-                return id;
-              }
-              if (isVariableDeclaration(decl) && decl.initializer && !mutated(decl) && constantBinding(decl)) {
-                return walk(decl.initializer, scope(decl, env), label ?? node.getText(), providerMember);
-              }
-              unknown(node);
-              return undefined;
-            }
-            if (isArrowFunction(node) || isFunctionExpression(node)) {
-              if (providerMember) {
-                return undefined;
-              }
-              // A loader of a fixed module provides what the module exports.
-              const loaded = moduleSymbol(node);
-              if (loaded) {
-                walkModule(loaded, node);
-              } else {
+            if (isIdentifier(node) && isApi(openKnotApi(projectFor(node), node), "flow", "defaultUnitOfWork")) {
+              const id = defaultUow(node);
+              if (!id) {
                 unknown(node);
               }
-              return undefined;
+              return id;
             }
-            if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
-              const exportedObject = commonJsObject(node.expression, env);
-              if (exportedObject) {
-                const member = memberValue(node, env, exportedObject);
-                if (member) {
-                  return walk(member.node, member.env, label ?? member.key, providerMember);
-                }
-                unknown(node);
-                return undefined;
-              }
-              const decl =
-                declaration(node) ??
-                (moduleSymbol(node.expression)
-                  ? declaration(isPropertyAccessExpression(node) ? node.name : node.argumentExpression)
-                  : undefined);
-              if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl) && !mutated(decl)) {
-                return walk(decl.initializer, scope(decl, env), label ?? node.getText(), providerMember);
-              }
-              const destructured = destructuredValue(decl, env);
-              if (destructured) {
-                return walk(destructured.node, destructured.env, label ?? node.getText(), providerMember);
-              }
-              const value = memberValue(node, env);
-              if (value) {
-                return walk(value.node, value.env, label ?? value.key, providerMember);
-              }
-              unknown(node);
-              return undefined;
-            }
-            if (isBinaryExpression(node) && node.operatorToken.getText() === "=") {
-              // An assignment evaluates to the value that it assigns.
-              return walk(node.right, env, label, providerMember);
-            }
-            if (
-              isBinaryExpression(node) &&
-              node.operatorToken.kind === SyntaxKind.CommaToken &&
-              isIdentifier(unwrap(node.left))
-            ) {
-              return walk(node.right, env, label, providerMember);
+            const value = isCallExpression(node) ? undefined : step(node, env)?.value;
+            if (value) {
+              const id = walk(value.node, value.env, label ?? (isIdentifier(node) ? node.text : value.key));
+              bindName(id, value.binding);
+              return id;
             }
             if (isBinaryExpression(node) && ["||", "??", "&&"].includes(node.operatorToken.getText())) {
               // A definition is always an object, so the first operand decides: `||` and `??` yield it, `&&` yields the second.
-              const left = walk(node.left, env, label, providerMember);
+              const left = walk(node.left, env, label);
               if (left === undefined) {
                 unknown(node);
                 return undefined;
               }
-              return node.operatorToken.getText() === "&&" ? walk(node.right, env, label, providerMember) : left;
-            }
-            if (providerMember && (isArrayLiteralExpression(node) || isObjectLiteralExpression(node))) {
-              return undefined;
+              return node.operatorToken.getText() === "&&" ? walk(node.right, env, label) : left;
             }
             if (isArrayLiteralExpression(node)) {
               for (const item of node.elements) {
@@ -3991,42 +3834,12 @@ export async function withStaticTargets<T>(
               return undefined;
             }
             if (isObjectLiteralExpression(node)) {
-              const properties = new Set<string>();
-              // Later properties replace earlier ones. An unresolved spread can replace every earlier key.
-              for (const item of [...objectProperties(node, env)!].reverse()) {
-                const { node: prop } = item;
-                if (isSpreadAssignment(prop)) {
-                  unknown(prop);
-                  break;
-                }
-                if (isGetAccessorDeclaration(prop)) {
-                  const key = propertyKey(prop.name);
-                  if (key === undefined) {
-                    unknown(prop);
-                    break;
-                  }
-                  if (!properties.has(key)) {
-                    properties.add(key);
-                    unknown(prop);
-                  }
-                  continue;
-                }
-                if (item.captured || isPropertyAssignment(prop) || isShorthandPropertyAssignment(prop)) {
-                  const key = itemKey(item);
-                  if (key === undefined) {
-                    unknown(prop);
-                    break;
-                  }
-                  if (properties.has(key)) {
-                    continue;
-                  }
-                  properties.add(key);
-                  const value = finalPropertyValue(item, key);
-                  if (value) {
-                    walk(value.node, value.env, key);
-                  } else {
-                    unknown(prop);
-                  }
+              for (const { item, name } of bindingsOf(literalProperties(node, env))) {
+                const value = finalPropertyValue(item, name);
+                if (value) {
+                  walk(value.node, value.env, name);
+                } else {
+                  unknown(item.node);
                 }
               }
               return undefined;
@@ -4034,9 +3847,6 @@ export async function withStaticTargets<T>(
             if (isCallExpression(node)) {
               const match = apiCall(node);
               const selector = moduleSelector(node);
-              if (providerMember && (selector || isModuleSelection(node, env))) {
-                return undefined;
-              }
               if (selector) {
                 const previousObservation = mutationObservation;
                 const previousSelectionObservation = selectionObservation;
@@ -4044,7 +3854,7 @@ export async function withStaticTargets<T>(
                 try {
                   if (isModuleSelection(selector.source, env)) {
                     const argument = node.arguments[0];
-                    const enabled = argument && selector.name === "when" ? switchValue(argument, env) : undefined;
+                    const enabled = argument && selector.name === "when" ? primitive(argument, env)?.value : undefined;
                     if (enabled === true) {
                       return walk(selector.source, env);
                     }
@@ -4063,38 +3873,28 @@ export async function withStaticTargets<T>(
                     graph.inputs = [];
                     inputSources = new Map();
                     /** Whether every element of an exclude list is identified: a module, a node or a nested selection. */
-                    const excludeList = (input: Node, context: Environment, listed = new Set<Node>()): boolean => {
-                      const resolved = resolveSources(input, context);
-                      if (!resolved || !isArrayLiteralExpression(resolved.node) || listed.has(resolved.node)) {
-                        return false;
-                      }
-                      listed.add(resolved.node);
-                      let identified = true;
-                      for (const item of resolved.node.elements) {
-                        if (isSpreadElement(item)) {
-                          identified = excludeList(item.expression, resolved.env, new Set(listed)) && identified;
-                        } else if (isModuleSelection(item, resolved.env)) {
-                          walk(item, resolved.env);
-                        } else {
-                          const id = walk(item, resolved.env);
-                          if (id === undefined) {
-                            identified = false;
-                          } else {
+                    const excludeList = (input: Node): boolean =>
+                      elementsOf(input, env)
+                        ?.map((item) => {
+                          if (item.spread) {
+                            return false;
+                          }
+                          const id = walk(item.node, item.env);
+                          if (id !== undefined) {
                             recordProvider(id);
                           }
-                        }
-                      }
-                      return identified;
-                    };
+                          return id !== undefined || isModuleSelection(item.node, item.env);
+                        })
+                        .every(Boolean) ?? false;
                     // What the argument selects is decided only when the argument is known: its helper says so, or it is a boolean.
                     let known = false;
                     const { available: selected } = captureProviders(() => {
                       if (argument) {
                         known =
                           selector.name === "includeOnly"
-                            ? collectInputs(argument, env)
+                            ? provide(argument, env)
                             : selector.name === "exclude"
-                              ? excludeList(argument, env)
+                              ? excludeList(argument)
                               : typeof enabled === "boolean";
                       }
                     });
@@ -4161,16 +3961,8 @@ export async function withStaticTargets<T>(
                 memberIds(node, env);
                 return undefined;
               }
-              // providePlugs also accepts implemented units and resources, not only plug definitions.
-              const listedPlug =
-                plugSource &&
-                match?.package === "@openknot-ts/wire" &&
-                ["plug", "unit", "resource", "decorate"].includes(match.name);
-              if (listedPlug) {
-                plugSource = false;
-              }
-              if (match && match.name === "defineApplication" && match.package === "@openknot-ts/wire") {
-                if (isCallExpression(match.call) && match.call.arguments[0]) {
+              if (match && isApi(match, "wire", "defineApplication")) {
+                if (match.call.arguments[0]) {
                   const priorObservation = mutationObservation;
                   mutationObservation = match.call;
                   const options = match.call.arguments[0];
@@ -4192,28 +3984,17 @@ export async function withStaticTargets<T>(
                       }
                       if (graph.inputs && key !== "inputs" && key !== "modules") {
                         const entries: NonNullable<GraphNode["sections"]>[number]["entries"] = [];
-                        const collect = (node: Node, context: Environment, visited: Set<Node>) => {
-                          const array = resolveSources(node, context);
-                          if (array && isArrayLiteralExpression(array.node) && !visited.has(array.node)) {
-                            const next = new Set(visited).add(array.node);
-                            for (const item of array.node.elements) {
-                              collect(isSpreadElement(item) ? item.expression : item, array.env, next);
-                            }
-                            return;
-                          }
-                          const id = array ? undefined : walk(node, context);
-                          entries.push({ name: node.getText().slice(0, 160), ...(id === undefined ? {} : { id }) });
-                        };
-                        collect(value.node, value.env, new Set());
+                        for (const item of elementsOf(value.node, value.env) ?? [value]) {
+                          const id = walk(item.node, item.env);
+                          entries.push({
+                            name: item.node.getText().slice(0, 160),
+                            ...(id === undefined ? {} : { id }),
+                          });
+                        }
                         (graph.composition ??= []).push({ name: key, entries });
                         continue;
                       }
-                      walk(value.node, value.env, key);
-                      if (graph.inputs && key === "inputs") {
-                        collectInputs(value.node, value.env);
-                      } else if (graph.inputs && key === "modules") {
-                        collectListedProviders(value.node, value.env);
-                      }
+                      provide(value.node, value.env);
                     }
                   } finally {
                     mutationObservation = priorObservation;
@@ -4221,7 +4002,7 @@ export async function withStaticTargets<T>(
                 }
                 return undefined;
               }
-              if (match?.package === "@openknot-ts/behavior" && match.name === "standalone") {
+              if (isApi(match, "behavior", "standalone")) {
                 // Each standalone call is a separate use of the operation, even when both
                 // calls resolve to the same operation declaration.
                 const instanceEnv = new Map(env);
@@ -4229,8 +4010,8 @@ export async function withStaticTargets<T>(
                 if (owner) {
                   owners.set(instanceEnv, owner);
                 }
-                const previousRoot = instanceRoot;
-                instanceRoot = instanceEnv;
+                const previousRoot = rootScope;
+                rootScope = instanceEnv;
                 try {
                   const id = node.arguments[0] ? walk(node.arguments[0], instanceEnv, label) : undefined;
                   const instance = definitionAt(id);
@@ -4261,98 +4042,37 @@ export async function withStaticTargets<T>(
                   }
                   return id;
                 } finally {
-                  instanceRoot = previousRoot;
+                  rootScope = previousRoot;
                 }
               }
-              if (
-                match &&
-                ((match.package === "@openknot-ts/flow" && match.name === "provideFlow") ||
-                  (match.package === "@openknot-ts/behavior" && match.name === "provideBehavior"))
-              ) {
-                if (node.arguments[0]) {
-                  const resolvedSources = resolveSources(node.arguments[0], env);
-                  const sources = resolvedSources?.node;
-                  const sourceEnv = resolvedSources?.env ?? env;
-                  const previousComposition = compositionObservation;
-                  compositionObservation = outerCall(env, node);
-                  const allowed = match.name === "provideFlow" ? flowSourceKinds : new Set(["operation", "unit"]);
-                  try {
-                    if (sources && isArrayLiteralExpression(sources)) {
-                      const invalid = invalidCompositionSource(sources, sourceEnv, match.name);
-                      if (invalid !== undefined) {
-                        if (!graph.problems.includes(invalid)) {
-                          graph.problems.push(invalid);
-                        }
-                        return undefined;
-                      }
-                      for (const item of sources.elements) {
-                        if (isSpreadElement(item)) {
-                          if (graph.inputs) {
-                            collectInputs(item.expression, sourceEnv);
-                          }
-                          continue;
-                        }
-                        if (commonJsObject(item, sourceEnv)) {
-                          continue;
-                        }
-                        const group = compositionCall(item, sourceEnv);
-                        const namespace = !group && objectProperties(item, sourceEnv);
-                        if (group) {
-                          const composition = group.api;
-                          const validGroup =
-                            match.name === "provideFlow"
-                              ? composition?.package === "@openknot-ts/flow" ||
-                                (composition?.package === "@openknot-ts/behavior" && composition.name === "reader")
-                              : composition?.package === "@openknot-ts/behavior" && composition.name === "operation";
-                          if (!validGroup) {
-                            graph.problems.push(`${match.name} received an invalid composition: ${item.getText()}`);
-                          }
-                        } else if (!isArrowFunction(unwrap(item)) && !namespace) {
-                          const id = walk(item, sourceEnv);
-                          const candidate = definitionAt(id);
-                          if (candidate) {
-                            recordProvider(candidate.id);
-                          }
-                          if (
-                            match.name === "provideFlow" &&
-                            graph.inputs &&
-                            candidate &&
-                            inputKinds.has(candidate.kind)
-                          ) {
-                            addInput(candidate.id);
-                          }
-                          if (candidate && !allowed.has(candidate.kind)) {
-                            graph.problems.push(`${match.name} does not accept ${candidate.kind}: ${item.getText()}`);
-                          }
-                        }
-                        if ((group || namespace) && match.name === "provideFlow" && graph.inputs) {
-                          collectInputs(item, sourceEnv);
-                        }
-                      }
-                    }
-                    const previousPolicy = sourcePolicy;
-                    sourcePolicy = { name: match.name, allowed };
-                    try {
-                      walk(node.arguments[0], env);
-                    } finally {
-                      sourcePolicy = previousPolicy;
-                    }
-                  } finally {
-                    compositionObservation = previousComposition;
+              const composer = match && composerOf(match);
+              if (composer) {
+                const list = node.arguments[0];
+                const previous = compositionObservation;
+                compositionObservation = outerCall(env, node);
+                try {
+                  const sources = list && elementsOf(list, env);
+                  const rejected = sources && rejection(composer, sources);
+                  if (rejected !== undefined) {
+                    report(rejected, node);
+                  } else if (sources) {
+                    provide(list, env);
+                  } else {
+                    unknown(list ?? node);
                   }
-                } else {
-                  unknown(node);
+                } finally {
+                  compositionObservation = previous;
                 }
                 return undefined;
               }
-              const callee = unwrap(node.expression);
+              const callee = unwrapExpression(node.expression);
               const receiver =
                 ((isPropertyAccessExpression(callee) && callee.name.text === "requiredBy") ||
-                  (isElementAccessExpression(callee) && elementKey(callee.argumentExpression) === "requiredBy")) &&
+                  (isElementAccessExpression(callee) && elementKey(callee.argumentExpression, env) === "requiredBy")) &&
                 isModuleSelection(callee.expression, env)
                   ? callee.expression
                   : undefined;
-              if (receiver || (match?.package === "@openknot-ts/wire" && match.name === "requiredBy")) {
+              if (receiver || isApi(match, "wire", "requiredBy")) {
                 if (receiver) {
                   // A method activation makes the receiver's providers available and takes its roots from the arguments.
                   const start = graph.definitions.length;
@@ -4377,7 +4097,7 @@ export async function withStaticTargets<T>(
                 );
                 return undefined;
               }
-              if (match && match.package === "@openknot-ts/wire" && match.name === "composeModule") {
+              if (isApi(match, "wire", "composeModule")) {
                 const options = node.arguments[0] && objectProperties(node.arguments[0], env);
                 if (!options) {
                   unknown(node);
@@ -4396,30 +4116,18 @@ export async function withStaticTargets<T>(
                     const previous = compositionObservation;
                     compositionObservation = outerCall(env, node);
                     try {
-                      collectProviderNamespaces(value.node, value.env);
+                      provideNamespaces(value.node, value.env);
                     } finally {
                       compositionObservation = previous;
                     }
                   } else {
-                    walk(value.node, value.env);
+                    provide(value.node, value.env);
                   }
                 }
                 return undefined;
               }
-              if (match && match.package === "@openknot-ts/wire" && match.name === "providePlugs") {
-                plugSource = true;
-                if (node.arguments[0]) {
-                  walk(node.arguments[0], env);
-                } else {
-                  unknown(node);
-                }
-                return undefined;
-              }
-              if (match && makesNode(match)) {
-                if (plugSource) {
-                  unknown(node);
-                  return undefined;
-                }
+              const kind = match && kindOf(match);
+              if (match && kind) {
                 if (!match.complete) {
                   unknown(node);
                   return undefined;
@@ -4427,9 +4135,6 @@ export async function withStaticTargets<T>(
                 const instances = seen.get(node) ?? new Map<Environment, number>();
                 const prior = instances.get(env);
                 if (prior) {
-                  if (listedPlug) {
-                    recordProvider(prior);
-                  }
                   const existing = definitionAt(prior);
                   if (label && existing && !tagged.has(prior) && !existing.names.includes(label)) {
                     existing.names.push(label);
@@ -4461,22 +4166,16 @@ export async function withStaticTargets<T>(
                   id,
                   ...instanceOf(env),
                   ...(maker ? { made: madeAs(maker), ...boundTo(maker) } : {}),
-                  kind:
-                    match.package === "@openknot-ts/flow" && match.name === "hook"
-                      ? "flow-hook"
-                      : (kindOf[match.name] ?? match.name),
+                  kind,
                   names: [...(match.named === undefined ? [] : [match.named]), ...(label ? [label] : [])],
                   binding: "unknown",
                   lifetime: "unknown",
                   dependencies: [],
                   references: [],
                   decorations: [],
-                  ...(loc ? { location: loc } : {}),
+                  location: loc,
                 };
                 graph.definitions.push(entry);
-                if (listedPlug) {
-                  recordProvider(id);
-                }
                 const declared: {
                   section: string;
                   name: string;
@@ -4527,79 +4226,68 @@ export async function withStaticTargets<T>(
                     suborder,
                   });
                 };
-                if (match.package === "@openknot-ts/flow" && match.name === "expose") {
+                if (isApi(match, "flow", "expose")) {
                   const output = exposureOutput(projectFor(node), node);
                   if (output) {
                     record("output", "output", undefined, -1, 0, undefined, output.value, undefined, output.fields);
                   }
                 }
+                const call: CallExpression = node;
+                const handles = isApi(match, "flow", "command", "query");
+                const operates = isApi(match, "behavior", "operation");
+                const isModel = isApi(match, "behavior", "model");
+                /** What the type arguments of the call say, of a definition whose types are not those of a package. */
+                const types = match.call.typeArguments ?? [];
+                const recordType = (name: string, type: Node | undefined, position: number, fields?: Field[]) => {
+                  if (type) {
+                    record(name, name, undefined, -1, position, undefined, type.getText(), undefined, fields);
+                  }
+                };
                 // Curried factories declare their contracts on the first call.
-                const handler = match.package === "@openknot-ts/flow" && ["command", "query"].includes(match.name);
                 if (
-                  (handler ||
-                    (match.package === "@openknot-ts/flow" && ["guard", "hook", "expose"].includes(match.name)) ||
-                    (match.package === "@openknot-ts/behavior" && match.name === "operation")) &&
+                  (handles || operates || isApi(match, "flow", "guard", "hook", "expose")) &&
                   !match.declared &&
-                  isCallExpression(match.call) &&
                   !match.call.arguments.length
                 ) {
-                  const [input, output, events] = match.call.typeArguments ?? [];
-                  if ((handler || match.name === "operation") && output) {
-                    record("output", "output", undefined, -1, 1, undefined, output.getText());
-                  }
-                  if (match.name === "operation" && events) {
-                    record("event type", "event type", undefined, -1, 2, undefined, events.getText());
-                  }
-                  if (input) {
-                    const fields = inputFields(input);
-                    record("input", "input", undefined, -1, 0, undefined, input.getText(), undefined, fields);
-                  }
+                  const [input, output, events] = types;
+                  recordType("input", input, 0, input && inputFields(input));
+                  recordType("output", handles || operates ? output : undefined, 1);
+                  recordType("event type", operates ? events : undefined, 2);
                 }
                 // What a type argument of the call says about the node: the types of a port, and the state of a model.
-                const typeArgumentNames =
-                  match.package === "@openknot-ts/flow" &&
-                  ["publisher", "listener", "topic", "broadcast"].includes(match.name)
-                    ? match.name === "topic"
-                      ? ["key type", "message type"]
-                      : ["message type"]
-                    : match.package === "@openknot-ts/behavior" && match.name === "model"
-                      ? ["state"]
-                      : undefined;
-                if (typeArgumentNames && isCallExpression(match.call)) {
-                  const typeArguments = match.call.typeArguments;
-                  for (const [index, name] of typeArgumentNames.entries()) {
-                    const argument = typeArguments?.[index];
-                    if (argument) {
-                      record(name, name, undefined, -1, index, undefined, argument.getText());
-                    }
-                  }
+                if (isModel) {
+                  recordType("state", types[0], 0);
+                } else if (isApi(match, "flow", "topic")) {
+                  recordType("key type", types[0], 0);
+                  recordType("message type", types[1], 1);
+                } else if (isApi(match, "flow", "publisher", "listener", "broadcast")) {
+                  recordType("message type", types[0], 0);
                 }
                 // The contract of a reader or of a function writer is the function type that its call declares: what it takes
                 // and what it returns, when that type is resolved to one function.
-                const contractType =
+                if (
+                  types[0] &&
                   !match.declared &&
-                  ((match.package === "@openknot-ts/behavior" && match.name === "reader") ||
-                    (match.package === "@openknot-ts/flow" && match.name === "writer")) &&
-                  isCallExpression(match.call)
-                    ? match.call.typeArguments?.[0]
-                    : undefined;
-                if (contractType) {
-                  const contract = functionContract(projectFor(node), contractType);
+                  (isApi(match, "behavior", "reader") || isApi(match, "flow", "writer"))
+                ) {
+                  const contract = functionContract(projectFor(node), types[0]);
                   for (const [index, name] of (["input", "output"] as const).entries()) {
-                    const value = contract[name];
-                    if (value !== undefined) {
-                      record(name, name, undefined, -1, index, undefined, value);
+                    if (contract[name] !== undefined) {
+                      record(name, name, undefined, -1, index, undefined, contract[name]);
                     }
                   }
                 }
                 // A publisher has no arguments, so that what it publishes is read here, where it is made. Only the primitive says it:
                 // a function that makes a publisher, and has no source to follow, says no more than that it does.
-                if (match.package === "@openknot-ts/flow" && match.name === "publisher" && !match.declared) {
+                if (isApi(match, "flow", "publisher") && !match.declared) {
                   entry.events = publisherEvents(projectFor(node), node);
+                }
+                if (isApi(match, "flow", "listener") && !match.declared) {
+                  entry.listens = listenerEvents(projectFor(node), node);
                 }
                 // A decoration says its target first, and its options after it. The target says the decoration back, once the
                 // modules are read (see `describe`).
-                const decorating = match.package === "@openknot-ts/wire" && match.name === "decorate";
+                const decorating = isApi(match, "wire", "decorate");
                 /** A port is a definition, or a composition of them: the plug implements each member. */
                 const recordPorts = (value: MemberValue, order: number) => {
                   const composed = compositionCall(value.node, value.env);
@@ -4632,644 +4320,386 @@ export async function withStaticTargets<T>(
                     record("target", "target", walked, node.arguments[0].getStart());
                   }
                 }
-                if (options && match.package === "@openknot-ts/flow" && match.name === "writer") {
+                const writes = isApi(match, "flow", "writer");
+                if (options && writes) {
                   const model = walk(options, env);
                   const target = definitionAt(model);
                   if (target?.kind === "model") {
-                    record("model", target.names[0] ?? "model", model, options.getStart());
-                    entry.dependencies.push({ name: "model", id: model!, optional: false });
+                    record("model", nodeName(target), model, options.getStart());
+                    entry.dependencies.push({ name: "model", id: target.id, optional: false });
                   }
                 }
-                const typedError = match.package === "@openknot-ts/behavior" && match.name === "error";
-                if (typedError && options && isStringLiteral(options)) {
-                  record("type", "type", undefined, 0, 0, undefined, options.text);
-                }
-                if (typedError && isCallExpression(node)) {
-                  const expected = declaredExpected(projectFor(node), node);
+                const typedError = isApi(match, "behavior", "error");
+                if (typedError) {
+                  const type = errorType(node, env);
+                  if (type !== undefined) {
+                    record("type", "type", undefined, 0, 0, undefined, type);
+                  }
+                  const expected = isExpectedError(node, env);
                   if (expected !== undefined) {
                     entry.expected = expected;
                   }
                 }
-                if (options && !typedError && !(match.package === "@openknot-ts/flow" && match.name === "writer")) {
-                  const properties = objectProperties(options, env);
-                  if (!properties) {
-                    unknown(options);
-                  } else {
-                    const propertyOrder = new Map(properties.map((item, index) => [item.node, index]));
-                    const effective = [...properties].reverse();
-                    const arrayEdges = (
-                      value: Node,
-                      valueEnv: Environment,
-                      relation: string,
-                      order: number,
-                      visited = new Set<Node>(),
-                      sequence = { value: 0 },
-                    ): void => {
-                      const current = unwrap(value);
-                      if (visited.has(current)) {
-                        unknown(current);
-                        return;
-                      }
-                      visited.add(current);
-                      if (isIdentifier(current)) {
-                        const decl = declaration(current);
-                        const argument = decl && valueEnv.get(decl);
-                        if (argument) {
-                          return arrayEdges(argument.node, argument.env, relation, order, visited, sequence);
-                        }
-                        if (
-                          decl &&
-                          isVariableDeclaration(decl) &&
-                          decl.initializer &&
-                          constantBinding(decl) &&
-                          !mutated(decl)
-                        ) {
-                          return arrayEdges(
-                            decl.initializer,
-                            scope(decl, valueEnv),
-                            relation,
-                            order,
-                            visited,
-                            sequence,
-                          );
-                        }
-                      }
-                      if (!isArrayLiteralExpression(current)) {
-                        unknown(current);
-                        return;
-                      }
-                      for (const item of current.elements) {
-                        if (isSpreadElement(item)) {
-                          arrayEdges(item.expression, valueEnv, relation, order, new Set(visited), sequence);
-                          continue;
-                        }
-                        const dependency = walk(item, valueEnv);
-                        record(relation, relation, dependency, order, sequence.value++);
-                        entry.dependencies.push({
-                          name: relation,
-                          optional: false,
-                          ...(dependency ? { id: dependency } : {}),
-                        });
-                      }
-                    };
-                    const addUnit = (value?: MemberValue, order = properties.length) => {
-                      const explicit = value && !isUndefinedValue(value.node, value.env);
-                      const dependency = explicit ? walk(value.node, value.env, "unitOfWork") : defaultUow(node);
-                      if (value || dependency) {
-                        record("unitOfWork", explicit ? "unitOfWork" : "defaultUnitOfWork", dependency, order);
-                      }
-                      entry.dependencies.push({
-                        name: "unitOfWork",
-                        optional: false,
-                        ...(dependency ? { id: dependency } : {}),
-                      });
-                      if (!dependency && !explicit) {
-                        graph.problems.push(
-                          `Default unitOfWork is unresolved at ${node.getSourceFile().fileName}:${node.getSourceFile().getLineAndCharacterOfPosition(node.getStart()).line + 1}.`,
-                        );
-                      }
-                    };
-                    const handledRelations = new Set<string>();
-                    let uncertainRelations = false;
-                    for (const item of effective) {
-                      const prop = item.node;
-                      if (isSpreadAssignment(prop)) {
-                        uncertainRelations = true;
-                        unknown(prop);
-                        break;
-                      }
-                      if (
-                        isMethodDeclaration(prop) ||
-                        isGetAccessorDeclaration(prop) ||
-                        isSetAccessorDeclaration(prop)
-                      ) {
-                        const key = propertyKey(prop.name);
-                        if (key === undefined) {
-                          uncertainRelations = true;
-                          unknown(prop);
-                          break;
-                        }
-                        if (!handledRelations.has(key)) {
-                          handledRelations.add(key);
-                          if (key === "unitOfWork" || key === "capabilities" || key === "hooks") {
-                            unknown(prop);
-                          }
-                        }
-                        continue;
-                      }
-                      if (!item.captured && !isPropertyAssignment(prop) && !isShorthandPropertyAssignment(prop)) {
-                        continue;
-                      }
-                      const key = itemKey(item);
-                      if (key === undefined) {
-                        uncertainRelations = true;
-                        unknown(prop);
-                        break;
-                      }
-                      if (handledRelations.has(key)) {
-                        continue;
-                      }
-                      handledRelations.add(key);
-                      const handlerUow =
-                        match.package === "@openknot-ts/flow" &&
-                        ["command", "query"].includes(match.name) &&
-                        key === "unitOfWork";
-                      const modelCapabilities =
-                        match.package === "@openknot-ts/behavior" && match.name === "model" && key === "capabilities";
-                      const uowHooks =
-                        match.package === "@openknot-ts/flow" && match.name === "unitOfWork" && key === "hooks";
-                      if (!handlerUow && !modelCapabilities && !uowHooks) {
-                        continue;
-                      }
-                      handled.add(key);
-                      const value = finalPropertyValue(item, key);
-                      if (!value) {
-                        unknown(prop);
-                        continue;
-                      }
-                      if (handlerUow) {
-                        addUnit(value, propertyOrder.get(prop)!);
-                      } else if (modelCapabilities) {
-                        arrayEdges(value.node, value.env, "capabilities", propertyOrder.get(prop)!);
-                      } else {
-                        const phases = objectProperties(value.node, value.env);
-                        if (!phases) {
-                          unknown(value.node);
-                          continue;
-                        }
-                        for (const phaseName of hookPhases) {
-                          const phase = finalProperty(phases, phaseName);
-                          if (!phase) {
-                            continue;
-                          }
-                          const hooks = finalPropertyValue(phase, phaseName);
-                          if (hooks) {
-                            arrayEdges(
-                              hooks.node,
-                              hooks.env,
-                              `hooks.${phaseName}`,
-                              propertyOrder.get(prop)! + phases.indexOf(phase) / 1000000,
-                            );
-                          } else {
-                            unknown(phase.node);
-                          }
-                        }
-                      }
-                    }
-                    if (
-                      match.package === "@openknot-ts/flow" &&
-                      ["command", "query"].includes(match.name) &&
-                      !uncertainRelations &&
-                      !handledRelations.has("unitOfWork")
-                    ) {
-                      addUnit();
-                    }
-                    if (match.package === "@openknot-ts/wire" && match.name === "plug") {
-                      for (const item of effective) {
-                        const prop = item.node;
-                        if (isSpreadAssignment(prop)) {
-                          unknown(prop);
-                          break;
-                        }
-                        if (
-                          isMethodDeclaration(prop) ||
-                          isGetAccessorDeclaration(prop) ||
-                          isSetAccessorDeclaration(prop)
-                        ) {
-                          const key = propertyKey(prop.name);
-                          if (key === undefined) {
-                            unknown(prop);
-                            break;
-                          }
-                          if (key === "port") {
-                            unknown(prop);
-                            break;
-                          }
-                          continue;
-                        }
-                        if (!isPropertyAssignment(prop) && !isShorthandPropertyAssignment(prop)) {
-                          continue;
-                        }
-                        const key = propertyKey(prop.name);
-                        if (key === undefined) {
-                          unknown(prop);
-                          break;
-                        }
-                        if (key !== "port") {
-                          continue;
-                        }
-                        handled.add("port");
-                        const value = propertyValue(prop, item.env);
-                        if (!value) {
-                          unknown(prop);
-                          break;
-                        }
-                        recordPorts(value, propertyOrder.get(prop)!);
-                        break;
-                      }
-                    }
-                    if (match.package === "@openknot-ts/flow" && (!loc?.name || entry.instance)) {
-                      const tagItem = finalProperty(properties, "tag");
-                      const tagValue = tagItem && finalPropertyValue(tagItem, "tag");
-                      const resolvedTag = tagValue && staticPrimitive(tagValue.node, tagValue.env);
-                      if (typeof resolvedTag?.value === "string" && resolvedTag.value.trim()) {
-                        if (loc) {
-                          delete loc.name;
-                        }
-                        entry.names = [resolvedTag.value];
-                        delete entry.made;
-                        tagged.add(id);
-                      }
-                    }
-                    if (match.package === "@openknot-ts/flow" && inputKinds.has(match.name)) {
-                      for (const key of ["handler", "view", "guards"]) {
-                        if (key === "view" && match.name !== "expose") {
-                          continue;
-                        }
-                        if (key === "guards" && !["expose", "topic", "broadcast"].includes(match.name)) {
-                          continue;
-                        }
-                        const item = finalProperty(properties, key);
-                        if (!item) {
-                          continue;
-                        }
-                        handled.add(key);
-                        const value = finalPropertyValue(item, key);
-                        if (!value) {
-                          unknown(item.node);
-                          continue;
-                        }
-                        const order = propertyOrder.get(item.node)!;
-                        if (key !== "guards") {
-                          const binding = value.binding;
-                          const name =
-                            declaredName(value.node, value.env) ??
-                            (binding && isVariableDeclaration(binding) && isIdentifier(binding.name)
-                              ? binding.name.text
-                              : undefined);
-                          const dependency = walk(value.node, value.env, name);
-                          const actual = definitionAt(dependency);
-                          // expose wraps a forwarded reader in a query with its default scope.
-                          if (match.name === "expose" && key === "handler" && actual?.kind === "reader") {
-                            addUnit();
-                          }
-                          record(key, name ?? actual?.names[0] ?? key, dependency, order);
-                          entry.dependencies.push({
-                            name: key,
-                            optional: false,
-                            ...(dependency ? { id: dependency } : {}),
-                          });
-                          continue;
-                        }
-                        const guards = objectProperties(value.node, value.env);
-                        if (!guards) {
-                          unknown(value.node);
-                          continue;
-                        }
-                        for (const { item: guard, name, index } of bindingsOf(guards)) {
-                          const binding = finalPropertyValue(guard, name);
-                          if (!binding) {
-                            unknown(guard.node);
-                            continue;
-                          }
-                          const dependency = walk(binding.node, binding.env, name);
-                          bindName(dependency, binding.binding);
-                          record("guards", name, dependency, order, index, guard.node);
-                          if (dependency) {
-                            entry.references.push(dependency);
-                          }
-                        }
-                      }
-                    }
-                    const requirementsItem = finalProperty(properties, "requirements");
-                    if (requirementsItem) {
-                      handled.add("requirements");
-                      const value = finalPropertyValue(requirementsItem, "requirements");
-                      const requirements = value && objectProperties(value.node, value.env);
-                      if (!requirements) {
-                        unknown(value?.node ?? requirementsItem.node);
-                      } else {
-                        const order = propertyOrder.get(requirementsItem.node)!;
-                        for (const { item: requirement, name, index } of bindingsOf(requirements)) {
-                          const binding = finalPropertyValue(requirement, name);
-                          if (!binding) {
-                            unknown(requirement.node);
-                            if (isShorthandPropertyAssignment(requirement.node)) {
-                              needThrough(id, requirement.node.name);
-                            }
-                            record("requirements", name, undefined, order, index);
-                            entry.dependencies.push({ name, optional: false });
-                            continue;
-                          }
-                          const expression = unwrap(binding.node);
-                          const api =
-                            isCallExpression(expression) && openKnotApi(projectFor(expression), expression.expression);
-                          const optional =
-                            api &&
-                            api.package === "@openknot-ts/wire" &&
-                            api.name === "optional" &&
-                            isCallExpression(expression) &&
-                            expression.arguments[0];
-                          const dependency = walk(optional || expression, binding.env, name);
-                          bindName(dependency, binding.binding);
-                          if (dependency === undefined && !optional) {
-                            needThrough(id, expression);
-                          }
-                          record("requirements", name, dependency, order, index);
-                          entry.dependencies.push({
-                            name,
-                            optional: !!optional,
-                            ...(dependency ? { id: dependency } : {}),
-                          });
-                        }
-                      }
-                    }
-                    const implementation = finalProperty(properties, "run");
-                    if (implementation) {
-                      const body = isMethodDeclaration(implementation.node)
-                        ? implementation.node.body
-                        : finalPropertyValue(implementation, "run")?.node;
-                      if (body && (isBlock(body) || isFunctionLikeDeclaration(body))) {
-                        // An error that `run` fails with, `failure(X())`, is told apart from one that it throws, `throw X()`.
-                        const failures = failureTypes(projectFor(implementation.node), implementation.node);
-                        for (const { section, name, id, at } of raisedIn(body, implementation.env, failures)) {
-                          record(section, name, id, propertyOrder.get(implementation.node)!, at);
-                        }
-                      }
-                    }
-                    if (match.package === "@openknot-ts/behavior" && match.name === "operation") {
-                      const run = finalProperty(properties, "run");
-                      const found = new Map<Node, number | undefined>();
-                      if (
-                        run &&
-                        (isPropertyAssignment(run.node) || isMethodDeclaration(run.node)) &&
-                        propertyKey(run.node.name) === "run"
-                      ) {
-                        const visitModel = (current: Node): void => {
-                          if (isTypeNode(current)) {
-                            return;
-                          }
-                          const access = memberAccess(current);
-                          const resolved = access && modelReceiver(access.receiver, run.env);
-                          if (resolved) {
-                            const { decl, actual, env: receiverEnv } = resolved;
-                            let model = found.get(decl);
-                            if (!found.has(decl)) {
-                              model = walk(actual, receiverEnv);
-                              found.set(decl, model);
-                              const name = actual.getText();
-                              record("models", name, model, propertyOrder.get(run.node)!, current.getStart());
-                              entry.dependencies.push({ name, optional: false, ...(model ? { id: model } : {}) });
-                            }
-                            // The same factory body can refer to a different model at every call.
-                            const target = definitionAt(model);
-                            const member = target && access.key && membersOfModel(target).get(access.key);
-                            if (member) {
-                              recordUse(member, { id: entry.id });
-                            }
-                          }
-                          current.forEachChild(visitModel);
-                        };
-                        visitModel(run.node);
-                      } else if (run) {
-                        unknown(run.node);
-                      }
-                      const project = projectFor(node);
-                      // The model that the outcome of the operation is the state of is a model that it has, as one that its run
-                      // refers to is.
-                      const models = declaredInProject(project).flatMap(({ declaration, api }) =>
-                        isVariableDeclaration(declaration) &&
-                        api?.package === "@openknot-ts/behavior" &&
-                        api.name === "model"
-                          ? [declaration]
-                          : [],
-                      );
-                      const outcomes = modelsOfOutcome(project, node, models);
-                      // If several models share a state, prefer the declarations actually used by this run.
-                      const inferred = outcomes.length === 1 && !found.has(outcomes[0]!) ? outcomes : [];
-                      for (const model of inferred) {
-                        if (isIdentifier(model.name) && model.initializer) {
-                          const id = walk(model.initializer, scope(model, env), model.name.text);
-                          record("models", model.name.text, id, node.getStart());
-                          entry.dependencies.push({
-                            name: model.name.text,
-                            optional: false,
-                            ...(id ? { id } : {}),
-                          });
-                        }
-                      }
-                      // What a generic factory was given as the model of the outcome is one too, whether or not the run calls it.
-                      for (const [parameter, given] of env) {
-                        const model =
-                          isParameterDeclaration(parameter) &&
-                          callOf(given.node, given.env, (call) => {
-                            const api = apiCall(call);
-                            return api?.package === "@openknot-ts/behavior" && api.name === "model" ? api : undefined;
-                          });
-                        if (model && isOfOutcome(project, node, parameter.name)) {
-                          const id = walk(given.node, given.env);
-                          if (id !== undefined && !entry.dependencies.some((edge) => edge.id === id)) {
-                            const name = nodeName(definitionAt(id)!);
-                            record("models", name, id, node.getStart());
-                            entry.dependencies.push({ name, optional: false, id });
-                          }
-                        }
-                      }
-                      entry.events = operationEvents(project, node, run?.node);
-                      if (run && operationChanges(project, run.node)) {
-                        entry.changes = true;
-                      }
-                      entry.raises = run ? outcomeErrors(run.node, env) : [];
-                      // The models that the declared return type is: a `typeof` of a declaration whose initializer is a
-                      // `model()` call, and that has a node. A return type that says no declaration is none.
-                      entry.returns = returnedValues(project, node, run?.node).flatMap((value) => {
-                        const api = value.initializer && apiCall(value.initializer);
-                        if (
-                          !isIdentifier(value.name) ||
-                          !value.initializer ||
-                          api?.package !== "@openknot-ts/behavior" ||
-                          api.name !== "model"
-                        ) {
-                          return [];
-                        }
-                        const id = walk(value.initializer, scope(value, env), value.name.text);
-                        const target = definitionAt(id);
-                        return target
-                          ? [
-                              {
-                                name: value.name.text,
-                                id: target.id,
-                                ...(target.location
-                                  ? { source: { file: target.location.file, line: target.location.line } }
-                                  : {}),
-                              },
-                            ]
-                          : [];
-                      });
-                    }
-                    if (match.package === "@openknot-ts/flow" && match.name === "listener" && !match.declared) {
-                      entry.listens = listenerEvents(projectFor(node), node);
-                    }
-                    // Model members can be an object literal or the runtime exports of a module.
-                    const modelDescribed = match.package === "@openknot-ts/behavior" && match.name === "model";
-                    if (modelDescribed) {
-                      const modelValue = (item: ObjectProperty, key: string) =>
-                        isShorthandPropertyAssignment(item.node)
-                          ? { node: item.node.name, env: item.env }
-                          : finalPropertyValue(item, key);
-                      for (const key of ["mutations", "queries"]) {
-                        handled.add(key);
-                        const item = finalProperty(properties, key);
-                        const value = item && modelValue(item, key);
-                        if (!value) {
-                          continue;
-                        }
-                        for (const [position, member] of modelMembers(value).entries()) {
-                          const site = member.declaration ?? member.value?.node;
-                          if (!site || member.undefinedValue) {
-                            continue;
-                          }
-                          const body = member.value?.node ?? site;
-                          const memberEnv = member.value?.env ?? value.env;
-                          const addOwner = (target: Node) => {
-                            const owners = memberOwners.get(target) ?? [];
-                            if (
-                              !owners.some((old) => old.id === id && old.section === key && old.name === member.name)
-                            ) {
-                              owners.push({ id, section: key, name: member.name });
-                            }
-                            memberOwners.set(target, owners);
-                          };
-                          addOwner(site);
-                          const reference = unwrap(body);
-                          const target = isIdentifier(reference)
-                            ? declaration(reference)
-                            : isPropertyAccessExpression(reference)
-                              ? declaration(reference.name)
-                              : undefined;
-                          if (target && (isFunctionDeclaration(target) || isVariableDeclaration(target))) {
-                            addOwner(target);
-                          }
-                          if (body !== site) {
-                            addOwner(body);
-                            if (body.parent && isVariableDeclaration(body.parent)) {
-                              addOwner(body.parent);
-                            }
-                          }
-                          const raised = isFunctionLikeDeclaration(body) ? raisedIn(body, memberEnv) : [];
-                          record(
-                            key,
-                            member.name,
-                            undefined,
-                            propertyOrder.get(item!.node)!,
-                            position,
-                            site,
-                            sourcePreview(site),
-                            {
-                              errors: outcomeErrors(site, memberEnv).flatMap(({ id }) =>
-                                id === undefined ? [] : [id],
-                              ),
-                              throws: raised.filter(({ section }) => section === "throws").map(({ id }) => id),
-                            },
-                          );
-                        }
-                      }
-                      const invariants = finalProperty(properties, "invariants");
-                      const declaredInvariants = invariants && modelValue(invariants, "invariants");
-                      const kind = declaredInvariants && invariantsKind(projectFor(node), declaredInvariants.node);
-                      handled.add("invariants");
-                      if (kind && declaredInvariants) {
-                        record(
-                          "invariants",
-                          unwrap(declaredInvariants.node).getText(),
-                          undefined,
-                          propertyOrder.get(invariants!.node)!,
-                          0,
-                          undefined,
-                          kind,
-                        );
-                      }
-                    }
-                    {
-                      for (const item of effective) {
-                        const prop = item.node;
-                        const key = itemKey(item);
-                        if (key === undefined) {
-                          break;
-                        }
-                        if (finalProperty(properties, key) !== item) {
-                          continue;
-                        }
-                        if (
-                          !(
-                            isPropertyAssignment(prop) ||
-                            isShorthandPropertyAssignment(prop) ||
-                            isMethodDeclaration(prop)
-                          )
-                        ) {
-                          continue;
-                        }
-                        if (handled.has(key)) {
-                          continue;
-                        }
-                        const schedule =
-                          entry.kind === "scheduler" && key === "schedule" ? scheduleText(item) : undefined;
-                        const value =
-                          schedule ?? (isPropertyAssignment(prop) ? prop.initializer.getText() : prop.getText());
-                        declared.push({
-                          section: key,
-                          name: key,
-                          value: value.replace(/\s+/g, " ").slice(0, 160),
-                          order: propertyOrder.get(prop)!,
-                          suborder: propertyOrder.get(prop)!,
-                        });
-                      }
-                    }
-                  }
+                const properties = options && !typedError && !writes ? objectProperties(options, env) : undefined;
+                if (options && !typedError && !writes && !properties) {
+                  unknown(options);
+                }
+                if (properties) {
+                  recordOptions(properties);
                 }
                 declared.sort((a, b) => a.order - b.order || a.suborder - b.suborder);
-                {
-                  // What the operation and the exposure relate to, by the nodes that they refer to.
-                  const related = (section: string) =>
-                    declared.flatMap((item) => {
-                      const target = item.section === section && item.id ? definitionAt(item.id) : undefined;
-                      return target ? [{ item, target }] : [];
-                    });
-                  const sourceOfNode = (target: GraphNode) =>
-                    target.location ? { source: { file: target.location.file, line: target.location.line } } : {};
-                  if (match.package === "@openknot-ts/behavior" && match.name === "operation") {
-                    entry.models = related("models").map(({ item, target }) => ({
-                      name: item.name,
-                      id: target.id,
-                      ...sourceOfNode(target),
-                    }));
-                  }
+                if (operates) {
+                  entry.models = declared.flatMap(({ section, name, id }) => {
+                    const target = section === "models" ? definitionAt(id) : undefined;
+                    return target ? [{ name, id: target.id, ...placeOf(target) }] : [];
+                  });
                 }
-                {
-                  const sections: NonNullable<GraphNode["sections"]> = [];
-                  entry.sections = sections;
-                  for (const item of declared) {
-                    let section = sections.find((value) => value.name === item.section);
-                    if (!section) {
-                      section = { name: item.section, entries: [] };
-                      sections.push(section);
-                    }
-                    section.entries.push({
-                      name: item.name,
-                      ...(item.id ? { id: item.id } : {}),
-                      ...(item.value !== undefined ? { value: item.value } : {}),
-                      ...(item.fields ? { fields: item.fields } : {}),
-                      ...(item.errors ? { errors: item.errors } : {}),
-                      ...(item.throws ? { throws: item.throws } : {}),
-                      ...(item.source ? { source: item.source } : {}),
-                    });
+                const sections: NonNullable<GraphNode["sections"]> = [];
+                entry.sections = sections;
+                for (const item of declared) {
+                  let section = sections.find((value) => value.name === item.section);
+                  if (!section) {
+                    section = { name: item.section, entries: [] };
+                    sections.push(section);
                   }
+                  section.entries.push({
+                    name: item.name,
+                    ...(item.id ? { id: item.id } : {}),
+                    ...(item.value !== undefined ? { value: item.value } : {}),
+                    ...(item.fields ? { fields: item.fields } : {}),
+                    ...(item.errors ? { errors: item.errors } : {}),
+                    ...(item.throws ? { throws: item.throws } : {}),
+                    ...(item.source ? { source: item.source } : {}),
+                  });
                 }
                 return id;
+
+                /** What the options of the call say of the node. */
+                function recordOptions(properties: ObjectProperty[]): void {
+                  const orders = new Map(properties.map((item, index) => [item, index]));
+                  /** An option that the graph reads, which is a problem when it is there and its value is not known. */
+                  const option = (key: string) => {
+                    const found = property(properties, key);
+                    if (!found) {
+                      return undefined;
+                    }
+                    handled.add(key);
+                    if (!found.value) {
+                      unknown(found.item.node);
+                    }
+                    return { ...found, order: orders.get(found.item)! };
+                  };
+                  const depend = (name: string, dependency: number | undefined, optional = false) =>
+                    entry.dependencies.push({ name, optional, ...(dependency ? { id: dependency } : {}) });
+                  let position = 0;
+                  const recordList = ({ node, env }: MemberValue, relation: string, order: number) => {
+                    const elements = elementsOf(node, env);
+                    if (!elements) {
+                      unknown(node);
+                    }
+                    for (const element of elements ?? []) {
+                      if (element.spread) {
+                        unknown(element.node);
+                        continue;
+                      }
+                      const dependency = walk(element.node, element.env);
+                      record(relation, relation, dependency, order, position++);
+                      depend(relation, dependency);
+                    }
+                  };
+                  const recordUnitOfWork = (value?: MemberValue, order = properties.length) => {
+                    const explicit = value && !isUndefined(value.node, value.env);
+                    const dependency = explicit ? walk(value.node, value.env, "unitOfWork") : defaultUow(call);
+                    if (value || dependency) {
+                      record("unitOfWork", explicit ? "unitOfWork" : "defaultUnitOfWork", dependency, order);
+                    }
+                    depend("unitOfWork", dependency);
+                    if (!dependency && !explicit) {
+                      report(texts.analysis.defaultUnitOfWork, call);
+                    }
+                  };
+                  if (handles) {
+                    const unit = option("unitOfWork");
+                    if (!unit) {
+                      recordUnitOfWork();
+                    } else if (unit.value) {
+                      recordUnitOfWork(unit.value, unit.order);
+                    }
+                  }
+                  const capabilities = isModel ? option("capabilities") : undefined;
+                  if (capabilities?.value) {
+                    recordList(capabilities.value, "capabilities", capabilities.order);
+                  }
+                  const hooks = isApi(match, "flow", "unitOfWork") ? option("hooks") : undefined;
+                  if (hooks?.value) {
+                    const phases = objectProperties(hooks.value.node, hooks.value.env);
+                    if (!phases) {
+                      unknown(hooks.value.node);
+                    }
+                    for (const { item, name } of inOrder(phases ?? [])) {
+                      const value = finalPropertyValue(item, name);
+                      if (!value) {
+                        unknown(item.node);
+                      } else if (hookPhases.some((phase) => phase === name)) {
+                        recordList(value, `hooks.${name}`, hooks.order);
+                      }
+                    }
+                  }
+                  const port = isApi(match, "wire", "plug") ? option("port") : undefined;
+                  if (port?.value) {
+                    recordPorts(port.value, port.order);
+                  }
+                  if (match!.package === "@openknot-ts/flow" && (!loc.name || entry.instance)) {
+                    const tag = property(properties, "tag")?.value;
+                    const text = tag && primitive(tag.node, tag.env)?.value;
+                    if (typeof text === "string" && text.trim()) {
+                      delete loc.name;
+                      entry.names = [text];
+                      delete entry.made;
+                      tagged.add(id);
+                    }
+                  }
+                  if (inputKinds.has(kind!)) {
+                    const wrapped = isApi(match, "flow", "expose") ? ["handler", "view"] : ["handler"];
+                    for (const key of wrapped) {
+                      const found = option(key);
+                      if (!found?.value) {
+                        continue;
+                      }
+                      const { value, order } = found;
+                      const label = declaredName(value.node, value.env);
+                      const dependency = walk(value.node, value.env, label);
+                      const actual = definitionAt(dependency);
+                      // expose wraps a forwarded reader in a query with its default scope.
+                      if (key === "handler" && actual?.kind === "reader" && isApi(match, "flow", "expose")) {
+                        recordUnitOfWork();
+                      }
+                      record(key, actual ? nodeName(actual) : (label ?? key), dependency, order);
+                      depend(key, dependency);
+                    }
+                  }
+                  const guards = isApi(match, "flow", "expose", "topic", "broadcast") ? option("guards") : undefined;
+                  if (guards?.value) {
+                    const listed = objectProperties(guards.value.node, guards.value.env);
+                    if (!listed) {
+                      unknown(guards.value.node);
+                    }
+                    for (const { item, name, index } of bindingsOf(listed ?? [])) {
+                      const value = finalPropertyValue(item, name);
+                      if (!value) {
+                        unknown(item.node);
+                        continue;
+                      }
+                      const dependency = walk(value.node, value.env, name);
+                      record("guards", name, dependency, guards.order, index, item.node);
+                      if (dependency) {
+                        entry.references.push(dependency);
+                      }
+                    }
+                  }
+                  const requirements = option("requirements");
+                  if (requirements?.value) {
+                    const listed = objectProperties(requirements.value.node, requirements.value.env);
+                    if (!listed) {
+                      unknown(requirements.value.node);
+                    }
+                    for (const { item, name, index } of bindingsOf(listed ?? [])) {
+                      const value = finalPropertyValue(item, name);
+                      if (!value) {
+                        unknown(item.node);
+                        record("requirements", name, undefined, requirements.order, index);
+                        depend(name, undefined);
+                        continue;
+                      }
+                      const expression = unwrapExpression(value.node);
+                      const optional =
+                        isCallExpression(expression) &&
+                        isApi(openKnotApi(projectFor(expression), expression.expression), "wire", "optional")
+                          ? expression.arguments[0]
+                          : undefined;
+                      const dependency = walk(optional ?? expression, value.env, name);
+                      if (dependency === undefined && !optional) {
+                        needThrough(id, expression);
+                      }
+                      record("requirements", name, dependency, requirements.order, index);
+                      depend(name, dependency, !!optional);
+                    }
+                  }
+                  const run = property(properties, "run");
+                  const body = run?.value && functionOf(run.value.node, run.value.env);
+                  const project = projectFor(call);
+                  // What the checker of the node types `run` at: its function, or else the option, for a function of another program.
+                  const typedRun = body && projectFor(body.as) === project ? body.as : run?.item.node;
+                  const runOrder = run ? orders.get(run.item)! : 0;
+                  if (body && typedRun) {
+                    // An error that `run` fails with, `failure(X())`, is told apart from one that it throws, `throw X()`.
+                    for (const { section, name, id, at } of raisedIn(
+                      body.as,
+                      body.env,
+                      failureTypes(project, typedRun),
+                    )) {
+                      record(section, name, id, runOrder, at);
+                    }
+                  }
+                  if (operates) {
+                    const found = new Map<Node, number | undefined>();
+                    const recordModel = (
+                      { node: model, env: context }: MemberValue,
+                      name: string,
+                      order: number,
+                      at?: number,
+                    ) => {
+                      const dependency = walk(model, context, name);
+                      const target = definitionAt(dependency);
+                      if (target && entry.dependencies.some((edge) => edge.id === target.id)) {
+                        return dependency;
+                      }
+                      const called = target ? nodeName(target) : name;
+                      record("models", called, dependency, order, at);
+                      depend(called, dependency);
+                      return dependency;
+                    };
+                    const visitModel = (current: Node): void => {
+                      if (isTypeNode(current)) {
+                        return;
+                      }
+                      const access = memberAccess(current);
+                      const receiver = access && modelReceiver(access.object, body!.env);
+                      if (receiver) {
+                        let model = found.get(receiver.node);
+                        if (!found.has(receiver.node)) {
+                          model = recordModel(receiver, access.object.getText(), runOrder, current.getStart());
+                          found.set(receiver.node, model);
+                        }
+                        // The same factory body can refer to a different model at every call.
+                        const target = definitionAt(model);
+                        const member = target && access.name && membersOfModel(target).get(access.name);
+                        if (member) {
+                          recordUse(member, { id: entry.id });
+                        }
+                      }
+                      current.forEachChild(visitModel);
+                    };
+                    if (body) {
+                      visitModel(body.as);
+                    } else if (run) {
+                      unknown(run.value?.node ?? run.item.node);
+                    }
+                    // The model that the outcome of the operation is the state of is a model that it has, as one that its run
+                    // refers to is.
+                    const outcomes = modelsOfOutcome(
+                      project,
+                      call,
+                      declaredInProject(project).flatMap(({ declaration, api }) =>
+                        isVariableDeclaration(declaration) && isApi(api, "behavior", "model") ? [declaration] : [],
+                      ),
+                    );
+                    // If several models share a state, prefer the declarations actually used by this run.
+                    const [outcome, another] = outcomes;
+                    if (outcome?.initializer && !another && isIdentifier(outcome.name)) {
+                      recordModel(
+                        { node: outcome.initializer, env: scope(outcome, env) },
+                        outcome.name.text,
+                        call.getStart(),
+                      );
+                    }
+                    // What a generic factory was given as the model of the outcome is one too, whether or not the run calls it.
+                    for (const [parameter, given] of env) {
+                      const model =
+                        isParameterDeclaration(parameter) && callOf(given.node, given.env, (call) => modelApi(call));
+                      if (model && isOfOutcome(project, call, parameter.name)) {
+                        recordModel({ node: model.call, env: model.env }, parameter.name.getText(), call.getStart());
+                      }
+                    }
+                    entry.events = operationEvents(project, call, typedRun);
+                    if (typedRun && operationChanges(project, typedRun)) {
+                      entry.changes = true;
+                    }
+                    entry.raises = typedRun ? outcomeErrors(typedRun, env) : [];
+                    // The models that the declared return type is: a `typeof` of a declaration whose initializer is a
+                    // `model()` call, and that has a node. A return type that says no declaration is none.
+                    entry.returns = returnedValues(project, call, typedRun).flatMap((value) => {
+                      if (!isIdentifier(value.name) || !value.initializer || !modelApi(value.initializer)) {
+                        return [];
+                      }
+                      const target = definitionAt(walk(value.initializer, scope(value, env), value.name.text));
+                      return target ? [{ name: value.name.text, id: target.id, ...placeOf(target) }] : [];
+                    });
+                  }
+                  // Model members can be an object literal or the runtime exports of a module.
+                  if (isModel) {
+                    for (const key of ["mutations", "queries"]) {
+                      const members = option(key);
+                      if (members?.value) {
+                        recordMembers(key, members.value, members.order);
+                      }
+                    }
+                    const invariants = option("invariants");
+                    const value = invariants?.value?.node;
+                    const checked = value && invariantsKind(projectFor(call), value);
+                    if (invariants && checked) {
+                      const text = unwrapExpression(value).getText();
+                      record("invariants", text, undefined, invariants.order, 0, undefined, checked);
+                    }
+                  }
+                  for (const { item, name } of bindingsOf(properties)) {
+                    const { node: written, captured } = item;
+                    const assigned = isPropertyAssignment(written) ? written.initializer : written;
+                    if (handled.has(name) || isGetAccessorDeclaration(written) || isSetAccessorDeclaration(written)) {
+                      continue;
+                    }
+                    const schedule = kind === "scheduler" && name === "schedule" ? scheduleText(item) : undefined;
+                    const text = schedule ?? (captured ? captured.value : assigned)?.getText();
+                    if (text !== undefined) {
+                      const order = orders.get(item)!;
+                      record(name, name, undefined, order, order, undefined, text.replace(/\s+/g, " ").slice(0, 160));
+                    }
+                  }
+                }
+                /** The functions that a model has as its mutations or as its queries. */
+                function recordMembers(section: string, { node: object, env: context }: MemberValue, order: number) {
+                  const members = objectProperties(object, context);
+                  // A map with a member that has no known name is not enumerated: any of the others may be another than it seems.
+                  const open = members ? members.find((item) => itemKey(item) === undefined)?.node : object;
+                  if (open) {
+                    unknown(open);
+                    return;
+                  }
+                  for (const [position, { item, name }] of inOrder(members!).entries()) {
+                    const { node: site, env: memberEnv, captured } = item;
+                    const value = finalPropertyValue(item, name);
+                    const body = value?.node ?? site;
+                    // A module exports more than the functions of the model.
+                    if (captured && (captured.plain || !isCallable(body))) {
+                      continue;
+                    }
+                    const addOwner = (target: Node) => {
+                      const owners = memberOwners.get(target) ?? [];
+                      if (!owners.some((old) => old.id === id && old.section === section && old.name === name)) {
+                        owners.push({ id, section, name });
+                      }
+                      memberOwners.set(target, owners);
+                    };
+                    addOwner(site);
+                    // The member is its function too, and each name that the function has on the way to it.
+                    for (const { node, binding } of valuesOf(body, value?.env ?? memberEnv)) {
+                      addOwner(node);
+                      if (binding) {
+                        addOwner(binding);
+                      }
+                    }
+                    const fn = functionOf(body, value?.env ?? memberEnv);
+                    const raised = fn ? raisedIn(fn.as, fn.env) : [];
+                    record(section, name, undefined, order, position, site, sourcePreview(site), {
+                      errors: outcomeErrors(site, memberEnv).flatMap(({ id }) => (id === undefined ? [] : [id])),
+                      throws: raised.filter(({ section }) => section === "throws").map(({ id }) => id),
+                    });
+                  }
+                }
               }
               const target = followCall(node, env);
               if (target) {
-                return walk(target.node, target.env, label, providerMember);
+                return walk(target.node, target.env, label);
               }
               unknown(node);
               return undefined;
@@ -5277,8 +4707,7 @@ export async function withStaticTargets<T>(
             unknown(node);
             return undefined;
           } finally {
-            active.delete(node);
-            plugSource = previousPlugSource;
+            walking.delete(caller);
           }
         };
         /**
@@ -5288,7 +4717,12 @@ export async function withStaticTargets<T>(
          * which this one is. Walking a definition makes its node, as it does for what any knot requires.
          */
         const outcomeErrors = (run: Node, env: Environment): ErrorRelation[] =>
-          operationErrors(projectFor(run), run, (type) => errorIndex().get(type)?.length ?? 0).map((error) => {
+          operationErrors(
+            projectFor(run),
+            run,
+            (type) => errorIndex().get(type)?.length ?? 0,
+            (definition) => isExpectedError(definition.initializer, scope(definition, env)),
+          ).map((error) => {
             const candidates = errorIndex().get(error.type) ?? [];
             const definition =
               candidates.find((candidate) => {
@@ -5306,7 +4740,7 @@ export async function withStaticTargets<T>(
               ? {
                   ...error,
                   ...(defined.expected === undefined ? {} : { expected: defined.expected }),
-                  ...(defined.location ? { source: { file: defined.location.file, line: defined.location.line } } : {}),
+                  ...placeOf(defined),
                   id: defined.id,
                 }
               : error;
@@ -5332,46 +4766,36 @@ export async function withStaticTargets<T>(
               return;
             }
             if (failures?.size) {
-              withCalled(current, env, false, (called, calledEnv) => {
-                if (followed.has(called)) {
-                  return;
-                }
-                for (const raised of raisedIn(called, calledEnv, failures, followed)) {
-                  if (raised.section === "errors" && raised.type !== undefined && failures.has(raised.type)) {
-                    add({ ...raised, at: current.getStart() });
-                  }
-                }
-              });
-            }
-            const api = isCallExpression(current) && openKnotApi(projectFor(current), current.expression);
-            const candidate = isThrowStatement(current)
-              ? current.expression
-              : api && api.package === "@openknot-ts/behavior" && api.name === "failure" && isCallExpression(current)
-                ? current.arguments[0]
-                : undefined;
-            const invocation = candidate && unwrap(candidate);
-            if (invocation && isCallExpression(invocation)) {
-              const declarationNode = declaration(invocation.expression);
-              const factory =
-                declarationNode &&
-                isVariableDeclaration(declarationNode) &&
-                constantBinding(declarationNode) &&
-                !mutated(declarationNode) &&
-                declarationNode.initializer &&
-                apiCall(declarationNode.initializer);
-              if (factory && factory.package === "@openknot-ts/behavior" && factory.name === "error") {
-                const id = walk(invocation.expression, env);
-                const type = isCallExpression(factory.call) ? factory.call.arguments[0] : undefined;
-                if (id !== undefined) {
-                  add({
-                    section: isThrowStatement(current) ? "throws" : "errors",
-                    name: invocation.expression.getText(),
-                    id,
-                    at: current.getStart(),
-                    ...(type && isStringLiteral(type) ? { type: type.text } : {}),
-                  });
+              const called = isCallExpression(current) ? enter(current, env) : undefined;
+              const raisings =
+                called && !followed.has(called.fn) ? raisedIn(called.fn, called.env, failures, followed) : [];
+              for (const raised of raisings) {
+                if (raised.section === "errors" && raised.type !== undefined && failures.has(raised.type)) {
+                  add({ ...raised, at: current.getStart() });
                 }
               }
+            }
+            const candidate = isThrowStatement(current)
+              ? current.expression
+              : isCallExpression(current) &&
+                  isApi(openKnotApi(projectFor(current), current.expression), "behavior", "failure")
+                ? current.arguments[0]
+                : undefined;
+            const invocation = candidate && unwrapExpression(candidate);
+            const error =
+              invocation && isCallExpression(invocation)
+                ? callOf(invocation.expression, env, (call) => isApi(apiCall(call), "behavior", "error") || undefined)
+                : undefined;
+            const id = error && walk((invocation as CallExpression).expression, env);
+            if (id !== undefined) {
+              const type = errorType(error!.call, error!.env);
+              add({
+                section: isThrowStatement(current) ? "throws" : "errors",
+                name: (invocation as CallExpression).expression.getText(),
+                id,
+                at: current.getStart(),
+                ...(type !== undefined && { type }),
+              });
             }
             current.forEachChild(visit);
           };
@@ -5379,8 +4803,8 @@ export async function withStaticTargets<T>(
           return found;
         };
         /** Walk the members of a composition call, and name the definitions that they are. */
-        const memberIds = (call: Node, env: Environment): number[] => {
-          const members = isCallExpression(call) && call.arguments[0] && objectProperties(call.arguments[0], env);
+        const memberIds = (call: CallExpression, env: Environment): number[] => {
+          const members = call.arguments[0] && objectProperties(call.arguments[0], env);
           if (!members) {
             unknown(call);
             return [];
@@ -5388,35 +4812,9 @@ export async function withStaticTargets<T>(
           const ids: number[] = [];
           // What the composition groups: its members, and the compositions that are among them.
           const grouped: number[] = [];
-          const names = new Set<string>();
-          for (const item of [...members].reverse()) {
-            if (isSpreadAssignment(item.node)) {
-              unknown(item.node);
-              break;
-            }
-            if (
-              !isPropertyAssignment(item.node) &&
-              !isShorthandPropertyAssignment(item.node) &&
-              !isMethodDeclaration(item.node) &&
-              !isGetAccessorDeclaration(item.node) &&
-              !isSetAccessorDeclaration(item.node)
-            ) {
-              continue;
-            }
-            const key = propertyKey(item.node.name);
-            if (key === undefined) {
-              unknown(item.node);
-              break;
-            }
-            if (names.has(key)) {
-              continue;
-            }
-            names.add(key);
-            if (finalProperty(members, key) !== item) {
-              continue;
-            }
-            const value = propertyValue(item.node, item.env);
-            const id = value && walk(value.node, value.env, key);
+          for (const { item, name } of bindingsOf(members)) {
+            const value = finalPropertyValue(item, name);
+            const id = value && walk(value.node, value.env, name);
             if (!value) {
               unknown(item.node);
             } else if (id !== undefined) {
@@ -5439,7 +4837,7 @@ export async function withStaticTargets<T>(
          * as they are.
          */
         const nodeOf = (input: Node, env: Environment): number | undefined => {
-          const node = unwrap(input);
+          const node = unwrapExpression(input);
           if (apiCall(node) || composedApi(node)) {
             const { instance } = instanceOf(env);
             return [...(seen.get(node) ?? composed.get(node) ?? [])].find(
@@ -5485,1028 +4883,170 @@ export async function withStaticTargets<T>(
             location: location(variable ?? call, true, false, call),
           });
         };
-        const collectListedProviders = (input: Node, env: Environment, visited = new Set<Node>()): void => {
-          const value = unwrap(input);
-          if (visited.has(value)) {
-            return;
-          }
-          visited.add(value);
-          if (isArrayLiteralExpression(value)) {
-            for (const item of value.elements) {
-              collectListedProviders(isSpreadElement(item) ? item.expression : item, env, new Set(visited));
-            }
-            return;
-          }
-          if (isIdentifier(value)) {
-            const decl = declaration(value);
-            const bound = decl && env.get(decl);
-            if (bound) {
-              return collectListedProviders(bound.node, bound.env, visited);
-            }
-            if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl) && !mutated(decl)) {
-              return collectListedProviders(decl.initializer, scope(decl, env), visited);
-            }
-          }
-          if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
-            const selected = memberValue(value, env);
-            if (selected) {
-              return collectListedProviders(selected.node, selected.env, visited);
-            }
-          }
-          if (compositionCall(value, env)) {
-            collectInputs(value, env);
-            return;
-          }
-          if (isCallExpression(value)) {
-            const target = followCall(value, env);
-            if (target) {
-              return collectListedProviders(target.node, target.env, visited);
-            }
-          }
-          const id = walk(value, env);
-          const definition = definitionAt(id);
-          if (definition) {
-            recordProvider(definition.id);
-            if (inputKinds.has(definition.kind)) {
-              addInput(definition.id);
-            }
-          }
-        };
-        /** Wire lists the enumerable members of each namespace, without descending into member data. */
-        function collectProviderNamespaces(input: Node, env: Environment, seen = new Set<Node>()): void {
-          const node = unwrap(input);
-          if (seen.has(node)) {
-            unknown(node);
-            return;
-          }
-          seen.add(node);
-          const array = resolveSources(node, env);
-          if (array && isArrayLiteralExpression(array.node)) {
-            for (const element of array.node.elements) {
-              if (isSpreadElement(element)) {
-                collectProviderNamespaces(element.expression, array.env, new Set(seen));
-              } else {
-                collectNamespace(element, array.env);
-              }
-            }
-          } else {
-            collectNamespace(node, env);
-          }
-
-          function collectNamespace(input: Node, env: Environment): void {
-            const members = new Map<string, { value: MemberValue | undefined; at: Node; ignored?: true }>();
-            readNamespace(input, env, new Set());
-            for (const [name, { value, at, ignored }] of members) {
-              if (ignored) {
-                continue;
-              }
-              const imported = value && commonJsObject(value.node, value.env);
-              const entry = imported && typeof imported.member === "string" && commonJsMember(imported, at);
-              if (entry && (entry.undefinedValue || entry.invalidFlow)) {
-                continue;
-              }
-              const selected = entry ? entry.value : value;
-              if (!selected) {
-                unknown(at);
-                continue;
-              }
-              if (primitiveValue(unwrap(selected.node), selected.env)) {
-                continue;
-              }
-              const id = walk(selected.node, selected.env, name, true);
-              const definition = definitionAt(id);
-              if (definition) {
-                recordProvider(definition.id);
-                if (graph.inputs && inputKinds.has(definition.kind)) {
-                  addInput(definition.id);
-                }
-              }
-            }
-            function uncertain(at: Node): void {
-              // An unknown spread or key may overwrite every preceding member.
-              members.clear();
-              unknown(at);
-            }
-            function readNamespace(input: Node, env: Environment, visited: Set<Node>): void {
-              const node = unwrap(input);
-              if (visited.has(node)) {
-                uncertain(node);
-                return;
-              }
-              visited.add(node);
-              const nativeNamespace = nodeCommonJsNamespace(node, env);
-              const commonJs = nativeNamespace ? undefined : commonJsObject(node, env);
-              const namespace = commonJs && commonJsNamespace(commonJs, node);
-              if (commonJs?.member !== undefined && !namespace) {
-                const selected = commonJsSelected(commonJs, node);
-                if (selected) {
-                  readNamespace(selected.node, selected.env, visited);
-                } else {
-                  uncertain(node);
-                }
-                return;
-              }
-              const module =
-                !nativeNamespace && (commonJs?.module ?? (isIdentifier(node) ? moduleSymbol(node) : undefined));
-              const exports = nativeNamespace
-                ? { entries: nativeNamespace, uncertain: false }
-                : module && (namespace ?? moduleEntries(module, node, commonJs?.project));
-              if (exports) {
-                const { entries, uncertain: unresolved } = exports;
-                if (unresolved) {
-                  uncertain(node);
-                }
-                for (const { name, value, declaration, enumerable, undefinedValue, invalidFlow } of entries) {
-                  if (enumerable !== false) {
-                    members.set(name, {
-                      value,
-                      at: declaration ?? node,
-                      ...((undefinedValue || invalidFlow) && { ignored: true }),
-                    });
-                  }
-                }
-                return;
-              }
-              const properties = objectProperties(node, env);
-              if (properties) {
-                for (const item of properties) {
-                  const prop = item.node;
-                  if (isSpreadAssignment(prop)) {
-                    readNamespace(prop.expression, item.env, new Set(visited));
-                  } else {
-                    const name = itemKey(item);
-                    if (name === undefined) {
-                      uncertain(prop);
-                    } else {
-                      members.set(name, { value: finalPropertyValue(item, name), at: prop });
-                    }
-                  }
-                }
-                return;
-              }
-              if (isIdentifier(node)) {
-                const decl = declaration(node);
-                const bound = decl && (env.get(decl) ?? destructuredValue(decl, env));
-                if (bound) {
-                  return readNamespace(bound.node, bound.env, visited);
-                }
-                if (
-                  decl &&
-                  isVariableDeclaration(decl) &&
-                  decl.initializer &&
-                  constantBinding(decl) &&
-                  !mutated(decl)
-                ) {
-                  return readNamespace(decl.initializer, scope(decl, env), visited);
-                }
-              }
-              uncertain(node);
-            }
-          }
-        }
-
-        const collectInputs = (input: Node, env: Environment, visited = new Set<Node>()): boolean => {
-          const value = unwrap(input);
-          if (visited.has(value)) {
-            unknown(value);
-            return false;
-          }
-          visited.add(value);
-          if (isArrayLiteralExpression(value)) {
-            let known = true;
-            for (const item of value.elements) {
-              known = collectInputs(isSpreadElement(item) ? item.expression : item, env, new Set(visited)) && known;
-            }
-            return known;
-          }
-          if (isObjectLiteralExpression(value)) {
-            const properties = objectProperties(value, env);
-            let known = true;
-            for (const item of properties ?? []) {
-              if (!item.captured && !(isPropertyAssignment(item.node) || isShorthandPropertyAssignment(item.node))) {
-                continue;
-              }
-              const key = itemKey(item);
-              if (key === undefined || finalProperty(properties!, key) !== item) {
-                continue;
-              }
-              const member = finalPropertyValue(item, key);
-              if (member) {
-                known = collectInputs(member.node, member.env, new Set(visited)) && known;
-              }
-            }
-            return known;
-          }
-          if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
-            const selected = memberValue(value, env);
-            if (selected) {
-              return collectInputs(selected.node, selected.env, visited);
-            }
-          }
-          const composed = compositionCall(value, env);
-          if (composed) {
-            const members = memberIds(composed.call, composed.env);
-            const source = nodeOf(composed.call, composed.env);
+        /** Walks what a module lists: the definitions are its providers, and the ports among them its inputs. It tells whether each is known. */
+        const provide = (input: Node, env: Environment, label?: string): boolean => {
+          const { composition, elements, members } = sortOf(input, env);
+          if (composition) {
+            const ids = memberIds(composition.call, composition.env);
+            const source = nodeOf(composition.call, composition.env);
             // A group of input ports is declared by what lists it, whether or not it has members; a group of anything else is no input.
             if (
               graph.inputs &&
               source !== undefined &&
-              inputKinds.has(composed.api.name) &&
+              inputKinds.has(composition.api.name) &&
               !inputSources.has(source)
             ) {
               inputSources.set(source, new Set());
             }
-            for (const id of members.reverse()) {
-              const node = definitionAt(id);
-              if (node) {
-                recordProvider(id);
-              }
-              if (node && inputKinds.has(node.kind)) {
-                addInput(id, source);
-              }
+            for (const id of ids.reverse()) {
+              listProvider(id, source);
             }
             // A composition is identified, and its members are the fact of their own nodes.
             return true;
           }
-          if (isIdentifier(value)) {
-            const decl = declaration(value);
-            const argument = decl && env.get(decl);
-            if (argument) {
-              return collectInputs(argument.node, argument.env, visited);
-            }
-            const destructured = destructuredValue(decl, env);
-            if (destructured) {
-              return collectInputs(destructured.node, destructured.env, visited);
-            }
-            if (
-              decl &&
-              isVariableDeclaration(decl) &&
-              decl.initializer &&
-              constantBinding(decl) &&
-              !mutated(decl) &&
-              (isArrayLiteralExpression(unwrap(decl.initializer)) ||
-                isObjectLiteralExpression(unwrap(decl.initializer)) ||
-                isIdentifier(unwrap(decl.initializer)) ||
-                isPropertyAccessExpression(unwrap(decl.initializer)) ||
-                isElementAccessExpression(unwrap(decl.initializer)))
-            ) {
-              return collectInputs(decl.initializer, scope(decl, env), visited);
-            }
+          if (elements) {
+            return elements
+              .map(({ node, env, spread }) => {
+                if (spread) {
+                  unknown(node);
+                }
+                return !spread && provide(node, env);
+              })
+              .every(Boolean);
           }
-          if (isCallExpression(value)) {
-            const target = followCall(value, env);
-            if (target) {
-              return collectInputs(target.node, target.env, visited);
-            }
+          if (members) {
+            const bindings = inOrder(members);
+            return bindings
+              .map(({ item, name }) => {
+                const value = finalPropertyValue(item, name);
+                if (!value) {
+                  unknown(item.node);
+                }
+                return !!value && provide(value.node, value.env, name);
+              })
+              .every(Boolean);
           }
-          // `walk` returns the id of a node that it has pushed to the graph, so an id is a node and none is an unknown.
-          const id = walk(value, env, isPropertyAccessExpression(value) ? value.name.text : undefined);
-          const node = definitionAt(id);
-          if (!node) {
-            unknown(value);
-            return false;
+          const id = walk(input, env, label);
+          if (id !== undefined) {
+            listProvider(id);
           }
-          recordProvider(node.id);
-          if (inputKinds.has(node.kind)) {
-            addInput(node.id);
-          }
-          // The call that made the node is the boundary: what it could not resolve inside is a problem of the node.
-          return true;
+          return id !== undefined;
         };
-        const moduleExportValue = (decl: Node | undefined, env: Environment): MemberValue | undefined => {
-          if (decl && isExportAssignment(decl) && !decl.isExportEquals) {
-            return { node: decl.expression, env };
+        const listProvider = (id: number, source?: number) => {
+          recordProvider(id);
+          if (inputKinds.has(definitionAt(id)!.kind)) {
+            addInput(id, source);
           }
-          if (decl && isBinaryExpression(decl) && decl.operatorToken.kind === SyntaxKind.EqualsToken) {
-            return { node: decl.right, env };
-          }
-          if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl) && !mutated(decl)) {
-            return { node: decl.initializer, env: scope(decl, env) };
-          }
-          return destructuredValue(decl, env);
         };
-        type ExportEntry = {
-          name: string;
-          value: MemberValue | undefined;
-          declaration: Node | undefined;
-          commonJs?: true;
-          enumerable?: boolean;
-          undefinedValue?: true;
-          invalidFlow?: true;
-          origin?: string;
-        };
-        function commonJsValue(
-          owner: ReturnType<typeof projectFor>,
-          name: string,
-          entry: Parameters<typeof commonJsEntryValue>[1],
-        ): ExportEntry {
-          const current = commonJsEntryValue(owner, entry);
-          const resolved = current && sourceDeclaration(current.anchor, true);
-          const mapped = resolved && moduleExportValue(resolved, rootEnv);
-          return {
-            name,
-            value:
-              current?.undefinedValue || current?.emittedMarker
-                ? undefined
-                : current?.captured && current.captured !== unwrap(current.value)
-                  ? { node: current.captured, env: rootEnv }
-                  : (mapped ?? (current && { node: current.value, env: rootEnv })),
-            declaration: resolved ?? entry?.anchor,
-            commonJs: true,
-            enumerable: entry?.enumerable !== false,
-            ...(current?.undefinedValue && { undefinedValue: true }),
-            ...(current?.emittedMarker && { invalidFlow: true }),
-          };
-        }
-        function applyCommonJsMutations(
-          entries: Map<string, ExportEntry>,
-          file: string,
-          at: Node,
-          member?: string,
-        ): boolean {
-          const observation = compositionObservation ?? at;
-          const context = observation.getSourceFile();
-          const identity = commonJsObjectKey(file, member);
-          const changed = new Set<string>();
-          let escaped = false;
-          const apply = (dependency: string, before?: Node) => {
-            if (file === dependency && member === undefined) {
-              return;
-            }
-            const owner = projectForFile(dependency);
-            const source = owner?.program.getSourceFile(dependency);
-            const writes = source && owner && commonJsState(source, owner, before).mutations.get(identity);
-            if (!writes || !owner) {
-              return;
-            }
-            if (writes.unknown) {
-              escaped = true;
-              for (const [name, entry] of entries) {
-                entries.set(name, { ...entry, value: undefined, commonJs: true });
-              }
-            }
-            for (const [name, entry] of writes.entries) {
-              if (!before && changed.has(name)) {
-                entries.set(name, commonJsValue(owner, name, undefined));
-              } else if (entry) {
-                entries.set(name, commonJsValue(owner, name, entry));
-              } else {
-                entries.delete(name);
-              }
-              changed.add(name);
-            }
-          };
-          if (member !== undefined && file !== context.fileName) {
-            apply(file);
-            changed.clear();
-          }
-          for (const dependency of reachableModules(projectFor(observation), observation)) {
-            if (dependency !== context.fileName && dependency !== file) {
-              apply(dependency);
-            }
-          }
-          apply(context.fileName, observation);
-          return escaped;
-        }
-        function namespaceProperties(properties: ObjectProperty[], commonJs = false) {
-          const entries = new Map<string, ExportEntry>();
-          let uncertain = false;
-          for (const property of properties) {
-            const { node } = property;
-            const name = itemKey(property);
-            if (name === undefined) {
-              uncertain = true;
-              entries.clear();
-            } else if (finalProperty(properties, name) === property) {
-              entries.set(name, {
-                name,
-                value: finalPropertyValue(property, name),
-                declaration: node,
-                ...(commonJs && { commonJs: true }),
-              });
-            }
-          }
-          return { entries, uncertain };
-        }
-
-        function commonJsNamespace(reference: NonNullable<ReturnType<typeof commonJsObject>>, at: Node) {
-          if (reference.member !== "default") {
-            return undefined;
-          }
-          const selected = commonJsSelected(reference, at);
-          const properties = selected && objectProperties(selected.node, selected.env);
-          if (!properties) {
-            return undefined;
-          }
-          const { entries, uncertain } = namespaceProperties(properties, true);
-          const mutated = applyCommonJsMutations(entries, reference.source.fileName, at, reference.member);
-          return { entries: [...entries.values()], uncertain: uncertain || mutated };
-        }
-
-        function sourceNamespace(input: Node, env: Environment, seen = new Set<Node>()): ExportEntry[] | undefined {
-          const node = unwrap(input);
-          if (seen.has(node)) {
-            return undefined;
-          }
-          seen.add(node);
-          const commonJs = commonJsObject(node, env);
-          if (commonJs) {
-            return commonJs.member === undefined
-              ? moduleEntries(commonJs.module, node, commonJs.project).entries.filter(
-                  (entry) => entry.enumerable !== false,
-                )
-              : commonJsNamespace(commonJs, node)?.entries.filter((entry) => entry.enumerable !== false);
-          }
-          const module = moduleSymbol(node);
-          if (module) {
-            const entries = moduleEntries(module, node).entries.filter((entry) => entry.enumerable !== false);
-            return entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-          }
-          const properties = objectProperties(node, env);
-          if (properties) {
-            return [...namespaceProperties(properties).entries.values()];
-          }
-          if (isIdentifier(node)) {
-            const decl = declaration(node);
-            const bound = decl && (env.get(decl) ?? destructuredValue(decl, env));
-            if (bound) {
-              return sourceNamespace(bound.node, bound.env, seen);
-            }
-            if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl) && !mutated(decl)) {
-              return sourceNamespace(decl.initializer, scope(decl, env), seen);
-            }
-          }
-          return undefined;
-        }
-
-        /** A model enumerates its own functions, including namespace imports and their spreads. */
-        function modelMembers(value: MemberValue): ExportEntry[] {
-          const exported = (node: Node, env: Environment) =>
-            sourceNamespace(node, env)?.filter(({ declaration, value }) => {
-              const member = value?.node ?? declaration;
-              if (!member) {
-                return false;
-              }
-              if (isFunctionLikeDeclaration(member)) {
-                return true;
-              }
-              const { checker } = projectFor(member);
-              const type = checker.getTypeAtLocation(member);
-              return !!type && checker.getSignaturesOfType(type, SignatureKind.Call).length > 0;
-            });
-          const literal = objectProperties(value.node, value.env);
-          if (!literal) {
-            return exported(value.node, value.env) ?? [];
-          }
-          const members = new Map<string, ExportEntry>();
-          for (const item of literal) {
-            const name = itemKey(item);
-            if (name !== undefined) {
-              members.set(name, { name, declaration: item.node, value: finalPropertyValue(item, name) });
+        /** Wire lists the enumerable members of each namespace, and passes over those that are no definitions. */
+        const provideNamespaces = (input: Node, env: Environment): void => {
+          for (const { node, env: context, spread } of elementsOf(input, env) ?? [
+            { node: input, env, spread: false },
+          ]) {
+            const members = spread ? undefined : objectProperties(node, context);
+            if (!members) {
+              unknown(node);
               continue;
             }
-            const spread = isSpreadAssignment(item.node) ? exported(item.node.expression, item.env) : undefined;
-            if (!spread) {
-              unknown(item.node);
-              return [];
-            }
-            for (const member of spread) {
-              members.set(member.name, member);
-            }
-          }
-          return [...members.values()];
-        }
-
-        function invalidFlowEntry(entry: ExportEntry): boolean {
-          return !!(
-            entry.undefinedValue ||
-            entry.invalidFlow ||
-            (entry.value && invalidFlowMember(entry.value.node, entry.value.env))
-          );
-        }
-
-        function primitiveValue(node: Node, env: Environment): boolean {
-          return (
-            isUndefinedValue(node, env) ||
-            isNumericLiteral(node) ||
-            isBigIntLiteral(node) ||
-            (isPrefixUnaryExpression(node) &&
-              (node.operator === SyntaxKind.ExclamationToken ||
-                ([SyntaxKind.MinusToken, SyntaxKind.PlusToken, SyntaxKind.TildeToken].includes(node.operator) &&
-                  literalValue(node.operand)))) ||
-            isStringLiteral(node) ||
-            isNoSubstitutionTemplateLiteral(node) ||
-            node.kind === SyntaxKind.TrueKeyword ||
-            node.kind === SyntaxKind.FalseKeyword ||
-            node.kind === SyntaxKind.NullKeyword
-          );
-        }
-
-        function invalidFlowMember(input: Node, env: Environment, seen = new Set<Node>()): boolean {
-          const node = unwrap(input);
-          if (seen.has(node)) {
-            return false;
-          }
-          seen.add(node);
-          if (primitiveValue(node, env) || isArrayLiteralExpression(node) || isFunctionLikeDeclaration(node)) {
-            return true;
-          }
-          const group = compositionCall(node, env)?.api;
-          if (group?.package === "@openknot-ts/behavior" && group.name === "operation") {
-            return true;
-          }
-          if (
-            isObjectLiteralExpression(node) &&
-            node.properties.every(
-              (property) =>
-                !isSpreadAssignment(property) &&
-                !("name" in property && isComputedPropertyName(property.name)) &&
-                !isPrototypeSetter(property),
-            )
-          ) {
-            return true;
-          }
-          const match = apiCall(node);
-          if (match && match.complete && (flow.has(match.name) || behavior.has(match.name) || wire.has(match.name))) {
-            return !flowSourceKinds.has(match.name);
-          }
-          const imported = commonJsObject(node, env);
-          if (imported && typeof imported.member === "string") {
-            const entry = commonJsMember(imported, node);
-            return !!(
-              entry &&
-              (entry.undefinedValue ||
-                entry.invalidFlow ||
-                (entry.value && invalidFlowMember(entry.value.node, entry.value.env, seen)))
-            );
-          }
-          if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
-            const member = memberValue(node, env);
-            return !!member && invalidFlowMember(member.node, member.env, seen);
-          }
-          if (isIdentifier(node)) {
-            const decl = declaration(node);
-            if (decl && isFunctionDeclaration(decl)) {
-              return true;
-            }
-            const bound = decl && (env.get(decl) ?? destructuredValue(decl, env));
-            if (bound) {
-              return invalidFlowMember(bound.node, bound.env, seen);
-            }
-            if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl) && !mutated(decl)) {
-              return invalidFlowMember(decl.initializer, scope(decl, env), seen);
-            }
-          }
-          return false;
-        }
-
-        function invalidCompositionSource(
-          sources: Node,
-          env: Environment,
-          name: string,
-          seen = new Set<Node>(),
-          spreadArray = false,
-        ): string | undefined {
-          if (!isArrayLiteralExpression(sources) || seen.has(sources)) {
-            return undefined;
-          }
-          seen.add(sources);
-          for (const item of sources.elements) {
-            if (isSpreadElement(item)) {
-              const spread = resolveSources(item.expression, env);
-              const invalid = spread && invalidCompositionSource(spread.node, spread.env, name, new Set(seen), true);
-              if (invalid !== undefined) {
-                return invalid;
+            for (const { item, name } of inOrder(members)) {
+              const value = finalPropertyValue(item, name);
+              if (value) {
+                const { kind, plain, fn, members, elements } = sortOf(value.node, value.env);
+                if (!plain && !fn && !members && !elements && kind !== "module") {
+                  provide(value.node, value.env, name);
+                }
+              } else if (!item.captured?.plain) {
+                unknown(item.node);
               }
-              const value = !spread && (moduleSource(item.expression, env) ?? unwrap(item.expression));
-              if (value && (isStringLiteral(value) || isNoSubstitutionTemplateLiteral(value)) && value.text.length) {
-                return `${name}() received an invalid source.`;
-              }
-              if (
-                value &&
-                (isObjectLiteralExpression(value) ||
-                  (!isStringLiteral(value) && !isNoSubstitutionTemplateLiteral(value) && primitiveValue(value, env)))
-              ) {
-                return `${name}() source spread is not iterable: ${item.expression.getText()}.`;
+            }
+          }
+        };
+        /** Why a function that composes a module throws for its sources, as Wire checks them, as far as the source tells what they are. */
+        const rejection = ({ name, kinds, compositions }: Composer, sources: Element[]): string | undefined => {
+          const accepts = ({ kind, composition }: Sort): boolean | undefined =>
+            kind ? kinds.has(kind) : composition && compositions.has(composition.api.name);
+          for (const { node, env, absent, spread } of sources) {
+            if (node.kind === SyntaxKind.OmittedExpression && !absent) {
+              return texts.analysis.loaderExpected(name);
+            }
+            const sort: Sort = absent ? { plain: true } : sortOf(node, env);
+            const text = spread && primitive(node, env)?.value;
+            if (spread && typeof text !== "string") {
+              if (sort.plain || sort.members) {
+                return texts.analysis.notIterable(name, node.getText());
               }
               continue;
             }
-            const namespace = nodeCommonJsNamespace(item, env);
-            if (name !== "provideFlow") {
-              const invalid = namespace?.find((entry) => entry.invalidFlow || entry.undefinedValue);
-              if (invalid) {
-                return `${name}() received an invalid export '${invalid.name}'.`;
-              }
-              continue;
+            if (text !== "" && (sort.plain || sort.elements)) {
+              return texts.analysis.invalidSource(name);
             }
-            const direct = moduleSource(item, env) ?? unwrap(item);
-            if (direct.kind === SyntaxKind.OmittedExpression) {
-              return spreadArray
-                ? `${name}() received an invalid source.`
-                : `${name}() expects a module namespace from an import loader.`;
+            // Wire takes an object for a definition by its `kind`, whoever makes it.
+            const written = sort.members && property(sort.members, "kind")?.value;
+            const kind = sort.kind ?? (written && primitive(written.node, written.env)?.value);
+            if (accepts(sort) === false || (typeof kind === "string" && !kinds.has(kind))) {
+              const given = kind ?? `${sort.composition!.api.name} composition`;
+              return texts.analysis.notAccepted(name, String(given), node.getText());
             }
-            const group = composedApi(direct);
-            if (group?.package === "@openknot-ts/behavior" && group.name === "operation") {
-              return `${name} does not accept operation composition: ${item.getText()}`;
-            }
-            const api = apiCall(direct);
-            if (
-              api?.complete &&
-              (flow.has(api.name) || behavior.has(api.name) || wire.has(api.name)) &&
-              !flowSourceKinds.has(api.name)
-            ) {
-              return `${name} does not accept ${api.name}: ${item.getText()}`;
-            }
-            if (primitiveValue(direct, env) || isArrayLiteralExpression(direct)) {
-              return `${name}() received an invalid source.`;
-            }
-            for (const entry of namespace ?? sourceNamespace(item, env) ?? []) {
-              if (invalidFlowEntry(entry)) {
-                return `${name}() received an invalid export '${entry.name}'.`;
+            for (const { item, name: key } of inOrder(sort.members ?? [])) {
+              const value = finalPropertyValue(item, key);
+              const member: Sort = value
+                ? sortOf(value.node, value.env)
+                : { ...(item.captured?.plain && { plain: true }) };
+              const known = member.members?.every((item) => itemKey(item) !== undefined);
+              if (member.plain || member.fn || member.elements || known || accepts(member) === false) {
+                return texts.analysis.invalidExport(name, key);
               }
             }
           }
           return undefined;
-        }
+        };
 
-        function exportedDeclaration(project: ReturnType<typeof projectFor>, exported: TypeScriptSymbol) {
-          const symbol = exported.flags & SymbolFlags.Alias ? aliasTarget(project, exported) : exported;
-          return symbol.valueDeclaration?.resolve() ?? symbol.declarations[0]?.resolve();
-        }
-
-        function commonJsNamedEntries(
-          ref: NonNullable<ReturnType<typeof commonJsObject>>,
-          at: Node,
-          seen = new Set<string>(),
-        ): ExportEntry[] {
-          const { source, project, module } = ref;
-          if (seen.has(source.fileName)) {
-            return [];
+        /** What an override gives, as the source of a value that is a constant, or an array or an object of them, writes it. */
+        const overrideText = (input: Node, env: Environment): string | undefined => {
+          const constant = primitive(input, env);
+          if (constant) {
+            return primitiveText(constant.value);
           }
-          seen.add(source.fileName);
-          const entries = new Map<string, ExportEntry>();
-          const raw = commonJsObjectExports(source, project);
-          const state = commonJsState(source, project);
-          const forwarded = state.forwarded?.file;
-          const owner = forwarded && projectForFile(forwarded);
-          const target = owner && owner.program.getSourceFile(forwarded);
-          const targetModule = target && symbolAt(owner, target);
-          let replacement: ExportEntry | undefined;
-          if (owner && target && targetModule && isCommonJs(owner, target)) {
-            for (const entry of commonJsNamedEntries(
-              { source: target, project: owner, module: targetModule },
-              at,
-              seen,
-            )) {
-              if (entry.name === "module.exports") {
-                replacement = entry;
-              } else {
-                entries.set(entry.name, entry);
-              }
-            }
-          }
-          for (const exported of moduleExports(project, module)) {
-            const { name } = exported;
-            if (name === "default" || !runtimeExport(project, module, exported)) {
-              continue;
-            }
-            if (commonJsShadowsExport(state, raw, name)) {
-              const entry = commonJsMember({ ...ref, member: name, esmNamed: true }, at);
-              if (entry) {
-                entries.set(name, entry);
-              }
+          const elements = elementsOf(input, env);
+          const members = elements ? undefined : objectProperties(input, env);
+          const values: (MemberValue | undefined)[] | undefined =
+            elements ?? members?.map((item) => finalPropertyValue(item, itemKey(item) ?? ""));
+          return values?.every((value) => value && overrideText(value.node, value.env) !== undefined)
+            ? valueAs(input, env, (node) =>
+                isArrayLiteralExpression(node) || isObjectLiteralExpression(node) ? node : undefined,
+              )?.as.getText()
+            : undefined;
+        };
+        const applyOverrides = (input: Node, env: Environment): void => {
+          for (const { node, env: context, spread } of elementsOf(input, env) ?? [{ node: input, env, spread: true }]) {
+            if (spread) {
+              unknown(node);
             } else {
-              const declaration = exportedDeclaration(project, exported);
-              const decl = declaration && sourceDeclaration(declaration);
-              entries.set(name, { name, declaration, value: moduleExportValue(decl, rootEnv) });
+              applyOverride(node, context);
             }
           }
-          // Node retains statically detected names even when module.exports is replaced.
-          const addRemovedNames = (node: Node): void => {
-            if (isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.EqualsToken) {
-              const left = unwrap(node.left);
-              if (
-                isPropertyAccessExpression(left) &&
-                isIdentifier(left.expression) &&
-                left.expression.text === "exports"
-              ) {
-                const name = left.name.text;
-                if (state.suppressed.has(name) && !raw.has(name)) {
-                  entries.set(name, { name, value: undefined, declaration: source, undefinedValue: true });
-                }
-              }
-            }
-            node.forEachChild(addRemovedNames);
-          };
-          if (state.suppressed.size) {
-            source.forEachChild(addRemovedNames);
-          }
-          const marker = raw.get("__esModule");
-          if (marker) {
-            entries.set("__esModule", commonJsValue(project, "__esModule", marker));
-          } else if (state.suppressed.has("__esModule")) {
-            entries.set("__esModule", {
-              name: "__esModule",
-              value: undefined,
-              declaration: source,
-              undefinedValue: true,
-            });
-          }
-          entries.set("module.exports", {
-            name: "module.exports",
-            value: state.replacement ? { node: state.replacement, env: rootEnv } : replacement?.value,
-            declaration: source,
-            commonJs: true,
-            ...((replacement?.invalidFlow || (!state.replacement && !state.uncertain)) && { invalidFlow: true }),
-          });
-          return [...entries.values()].map((entry) => ({
-            ...entry,
-            enumerable: true,
-            origin: commonJsObjectKey(source.fileName, entry.name),
-          }));
-        }
-
-        function starBindings(
-          module: TypeScriptSymbol,
-          project: ReturnType<typeof projectFor>,
-          at: Node,
-          seen: Set<TypeScriptSymbol>,
-        ) {
-          const file = symbolSource(module);
-          const bindings = new Map<string, ExportEntry | null>();
-          for (const statement of file?.statements ?? []) {
-            if (
-              !isExportDeclaration(statement) ||
-              statement.exportClause ||
-              !statement.moduleSpecifier ||
-              !isStringLiteral(statement.moduleSpecifier) ||
-              !runtimeModuleEdge(project, statement)
-            ) {
-              continue;
-            }
-            const literal = statement.moduleSpecifier;
-            const target = symbolAt(project, literal);
-            const runtime = importRuntime(literal.getSourceFile().fileName, literal.text);
-            const runtimeOwner = (runtime && projectForFile(runtime)) || project;
-            const runtimeFile = runtime && runtimeOwner.program.getSourceFile(runtime);
-            const runtimeSymbol = runtimeFile && symbolAt(runtimeOwner, runtimeFile);
-            const imported = runtimeSymbol ? runtimeFile : target && symbolSource(target);
-            const owner = runtimeSymbol ? runtimeOwner : project;
-            const dependency = runtimeSymbol || target;
-            if (!dependency || !imported) {
-              continue;
-            }
-            const exports = isCommonJs(owner, imported)
-              ? {
-                  entries: commonJsNamedEntries({ project: owner, module: dependency, source: imported }, at),
-                  ambiguous: undefined,
-                }
-              : moduleEntries(dependency, at, owner, new Set(seen));
-            for (const name of exports.ambiguous ?? []) {
-              bindings.set(name, null);
-            }
-            for (const entry of exports.entries) {
-              if (entry.name === "default") {
-                continue;
-              }
-              const first = bindings.get(entry.name);
-              if (first === undefined) {
-                bindings.set(entry.name, entry);
-              } else if (first && first.origin !== entry.origin) {
-                // ResolveExport reports an ambiguity for different bindings even when their values are equal.
-                bindings.set(entry.name, null);
-              }
-            }
-          }
-          return bindings;
-        }
-
-        /** The effective runtime exports and their values in declaration order. */
-        function moduleEntries(
-          module: TypeScriptSymbol,
-          at: Node,
-          project = projectFor(at),
-          seen = new Set<TypeScriptSymbol>(),
-        ): { entries: ExportEntry[]; uncertain: boolean | undefined; ambiguous?: string[] } {
-          if (seen.has(module)) {
-            return { entries: [], uncertain: undefined };
-          }
-          seen.add(module);
-          const moduleFile = symbolSource(module);
-          const commonJs =
-            moduleFile && isCommonJs(project, moduleFile) ? commonJsState(moduleFile, project) : undefined;
-          const raw = commonJs && moduleFile && commonJsObjectExports(moduleFile, project);
-          const entries = new Map<string, ExportEntry>();
-          for (const [name, entry] of raw || []) {
-            entries.set(name, commonJsValue(project, name, entry));
-          }
-          const stars =
-            moduleFile && !moduleFile.isDeclarationFile && !commonJs
-              ? starBindings(module, project, at, seen)
-              : undefined;
-          for (const exported of moduleExports(project, module)) {
-            if (
-              !runtimeExport(project, module, exported) ||
-              commonJsShadowsExport(commonJs, raw || undefined, exported.name)
-            ) {
-              continue;
-            }
-            const declaredHere = exported.declarations.some(
-              (handle) => handle.resolve()?.getSourceFile() === moduleFile,
-            );
-            if (!declaredHere && stars?.has(exported.name)) {
-              continue;
-            }
-            const declaration = exportedDeclaration(project, exported);
-            const reference = commonJsReference(project, exported, module, source);
-            const origin =
-              reference?.esmNamed &&
-              typeof reference.member === "string" &&
-              (!declaration || declaration.getSourceFile() === reference.source)
-                ? commonJsObjectKey(reference.source.fileName, reference.member)
-                : declaration
-                  ? candidateKey(declaration)
-                  : commonJsObjectKey(moduleFile?.fileName ?? "", exported.name);
-            if (
-              typeof reference?.member === "string" &&
-              reference.member !== "default" &&
-              reference.module !== module
-            ) {
-              const entry = commonJsMember(reference, at);
-              if (entry) {
-                entries.set(exported.name, { ...entry, name: exported.name, enumerable: true, origin });
-              }
-              continue;
-            }
-            const decl = declaration && sourceDeclaration(declaration);
-            entries.set(exported.name, {
-              name: exported.name,
-              origin,
-              value: moduleExportValue(decl, rootEnv),
-              declaration,
-            });
-          }
-          for (const [name, entry] of stars ?? []) {
-            if (entry && !entries.has(name)) {
-              entries.set(name, entry);
-            }
-          }
-          const ambiguous = [...(stars ?? [])].flatMap(([name, entry]) =>
-            entry === null && !entries.has(name) ? [name] : [],
-          );
-          const uncertain =
-            commonJs && moduleFile && (applyCommonJsMutations(entries, moduleFile.fileName, at) || commonJs.uncertain);
-          // The namespace of a module has its names sorted, as the namespace that Wire lists is; what CommonJS assigns is in its order.
-          const named = [...entries.values()];
-          return {
-            entries: commonJs ? named : named.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
-            uncertain,
-            ambiguous,
-          };
-        }
-
-        /** Walk what a module exports as definitions. */
-        function walkModule(module: TypeScriptSymbol, at: Node, project = projectFor(at), raw = false): void {
-          walkModuleEntries(moduleEntries(module, at, project), at, raw);
-        }
-        function walkModuleEntries(
-          { entries, uncertain }: ReturnType<typeof moduleEntries>,
-          at: Node,
-          raw: boolean,
-        ): void {
-          if (uncertain) {
-            unknown(at);
-          }
-          for (const { name, value, declaration, commonJs, enumerable, undefinedValue, invalidFlow } of entries) {
-            if (undefinedValue || invalidFlow || (raw && enumerable === false)) {
-              continue;
-            }
-            if (commonJs && value) {
-              if (isUndefinedValue(value.node, value.env)) {
-                continue;
-              }
-              walk(value.node, value.env, name);
-              if (sourcePolicy?.name === "provideFlow" && graph.inputs) {
-                collectInputs(value.node, value.env);
-              }
-              continue;
-            }
-            if (value) {
-              const id = walk(value.node, value.env, name);
-              const entry = definitionAt(id);
-              if (sourcePolicy && entry) {
-                recordProvider(entry.id);
-              }
-              if (sourcePolicy?.name === "provideFlow" && graph.inputs && entry && inputKinds.has(entry.kind)) {
-                addInput(entry.id);
-              }
-              if (sourcePolicy && entry && !sourcePolicy.allowed.has(entry.kind)) {
-                graph.problems.push(`${sourcePolicy.name} does not accept ${entry.kind}: ${name}`);
-              } else if (sourcePolicy && !entry) {
-                const group = compositionCall(value.node, value.env);
-                const api = group?.api;
-                if (group && sourcePolicy.name === "provideFlow" && graph.inputs) {
-                  collectInputs(value.node, value.env);
-                }
-                const valid =
-                  sourcePolicy.name === "provideFlow"
-                    ? (api?.package === "@openknot-ts/flow" && ["expose", "writer"].includes(api.name)) ||
-                      (api?.package === "@openknot-ts/behavior" && api.name === "reader")
-                    : api?.package === "@openknot-ts/behavior" && api.name === "operation";
-                if (!valid) {
-                  unknown(declaration ?? value.node);
-                }
-              }
-            } else if (commonJs) {
-              unknown(at);
-              if (declaration) {
-                unknown(declaration);
-              }
-            } else if (declaration) {
-              unknown(declaration);
-            }
-          }
-        }
-        function resolveOverrideValue(input: Node, env: Environment, seen = new Set<Node>()): string | undefined {
-          const node = unwrap(input);
-          if (seen.has(node)) {
-            return undefined;
-          }
-          seen.add(node);
-          if (isIdentifier(node)) {
-            const decl = declaration(node);
-            const arg = decl && env.get(decl);
-            if (arg) {
-              return resolveOverrideValue(arg.node, arg.env, seen);
-            }
-            if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl)) {
-              return resolveOverrideValue(decl.initializer, scope(decl, env), seen);
-            }
-            return undefined;
-          }
-          return literalValue(node) ? node.getText() : undefined;
-        }
-        function applyOverrides(input: Node, env: Environment, seen = new Set<Node>()): void {
-          const node = unwrap(input);
-          if (seen.has(node)) {
-            unknown(node);
-            return;
-          }
-          seen.add(node);
-          if (isIdentifier(node)) {
-            const decl = declaration(node);
-            const arg = decl && env.get(decl);
-            if (arg) {
-              return applyOverrides(arg.node, arg.env, seen);
-            }
-            if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl) && !mutated(decl)) {
-              return applyOverrides(decl.initializer, scope(decl, env), seen);
-            }
-          }
-          if (isArrayLiteralExpression(node)) {
-            for (const item of node.elements) {
-              applyOverrides(isSpreadElement(item) ? item.expression : item, env, new Set(seen));
-            }
-            return;
-          }
-          let target: { node: Node; env: Environment } | undefined;
-          let value: { node: Node; env: Environment } | undefined;
-          if (
-            isCallExpression(node) &&
-            apiCall(node)?.name === "override" &&
-            apiCall(node)?.package === "@openknot-ts/wire"
-          ) {
-            if (node.arguments[0]) {
-              target = { node: node.arguments[0], env };
-            }
-            if (node.arguments[1]) {
-              value = { node: node.arguments[1], env };
-            }
-          } else {
-            const props = objectProperties(node, env);
-            if (props) {
-              const targetProperty = finalProperty(props, "target");
-              const valueProperty = finalProperty(props, "value");
-              target = targetProperty && finalPropertyValue(targetProperty, "target");
-              value = valueProperty && finalPropertyValue(valueProperty, "value");
-            }
-          }
-          const id = target && walk(target.node, target.env);
-          const entry = definitionAt(id);
+        };
+        const applyOverride = (input: Node, env: Environment): void => {
+          const call = callOf(input, env, (call) => isApi(apiCall(call), "wire", "override") || undefined);
+          const [first, second] = call?.call.arguments ?? [];
+          const properties = call ? undefined : objectProperties(input, env);
+          const target = first && call ? { node: first, env: call.env } : property(properties ?? [], "target")?.value;
+          const value = second && call ? { node: second, env: call.env } : property(properties ?? [], "value")?.value;
+          const entry = definitionAt(target && walk(target.node, target.env));
           if (!entry) {
-            unknown(target?.node ?? node);
+            unknown(target?.node ?? input);
             return;
           }
           entry.binding = "override";
-          const resolved = value && resolveOverrideValue(value.node, value.env);
-          if (resolved === undefined) {
+          const text = value && overrideText(value.node, value.env);
+          if (text === undefined) {
             delete entry.overrideValue;
-            unknown(value?.node ?? node);
+            unknown(value?.node ?? input);
           } else {
-            entry.overrideValue = resolved;
+            entry.overrideValue = text;
           }
-        }
-        return { describe, memberValue, followCall };
+        };
+        return { describe };
 
         function ensureRoots(): void {
           if (!rootsWalked) {
@@ -6720,10 +5260,10 @@ export async function withStaticTargets<T>(
           }
         }
         // A destructured member belongs to the code that uses the binding, not its declaration.
-        function memberAccess(node: Node): { receiver: Node; key: string | undefined } | undefined {
+        function memberAccess(node: Node): MemberRead | undefined {
           let fn: Node;
           if (isCallExpression(node)) {
-            fn = unwrap(node.expression);
+            fn = unwrapExpression(node.expression);
             // Direct member expressions are visited separately, including references passed as callbacks.
             if (!isIdentifier(fn)) {
               return;
@@ -6731,13 +5271,13 @@ export async function withStaticTargets<T>(
           } else if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
             // Binding a member to a local name is not a use. Resolve it at the call site.
             let parent = node.parent;
-            while (unwrap(parent) === node) {
+            while (unwrapExpression(parent) === node) {
               parent = parent.parent;
             }
             if (
               isVariableDeclaration(parent) &&
               parent.initializer &&
-              unwrap(parent.initializer) === node &&
+              unwrapExpression(parent.initializer) === node &&
               isIdentifier(parent.name) &&
               constantBinding(parent)
             ) {
@@ -6750,73 +5290,33 @@ export async function withStaticTargets<T>(
           const visited = new Set<Node>();
           while (isIdentifier(fn)) {
             const decl = declaration(fn);
-            if (!decl || visited.has(decl) || !constantBinding(decl)) {
+            if (!decl || visited.has(decl)) {
               return;
             }
             visited.add(decl);
-            if (isBindingElement(decl) && isObjectBindingPattern(decl.parent)) {
-              const variable = decl.parent.parent;
-              if (isVariableDeclaration(variable) && variable.initializer) {
-                const name = decl.propertyName ?? decl.name;
-                return { receiver: variable.initializer, key: name && propertyKey(name) };
-              }
+            if (isBindingElement(decl)) {
+              return readOf(decl);
             }
-            if (!isVariableDeclaration(decl) || !decl.initializer) {
+            const initial = initialOf(decl);
+            if (!initial) {
               return;
             }
-            fn = unwrap(decl.initializer);
+            fn = unwrapExpression(initial);
           }
-          if (isPropertyAccessExpression(fn)) {
-            return { receiver: fn.expression, key: fn.name.text };
-          }
-          if (isElementAccessExpression(fn)) {
-            return { receiver: fn.expression, key: elementKey(fn.argumentExpression) };
-          }
-          return undefined;
+          return readOf(fn);
         }
-        function modelReceiver(receiver: Node, env: Environment) {
-          let actual = unwrap(receiver);
-          const visited = new Set<Node>();
-          while (!visited.has(actual)) {
-            visited.add(actual);
-            const decl =
-              declaration(actual) ??
-              ((isPropertyAccessExpression(actual) || isElementAccessExpression(actual)) &&
-              moduleSymbol(actual.expression)
-                ? declaration(isPropertyAccessExpression(actual) ? actual.name : actual.argumentExpression)
-                : undefined);
-            if (!decl) {
-              return;
-            }
-            const bound = env.get(decl);
-            if (bound) {
-              actual = unwrap(bound.node);
-              env = bound.env;
-              continue;
-            }
-            if (!isVariableDeclaration(decl) || !decl.initializer || !constantBinding(decl)) {
-              return;
-            }
-            const init = unwrap(decl.initializer);
-            if (isCallExpression(init)) {
-              const api = apiCall(init);
-              return api?.package === "@openknot-ts/behavior" && api.name === "model"
-                ? { decl, actual, env }
-                : undefined;
-            }
-            actual = init;
-          }
-          return undefined;
+        /** The model that an expression evaluates to. */
+        function modelReceiver(receiver: Node, env: Environment): MemberValue | undefined {
+          return valueAs(receiver, env, modelApi);
         }
         // Resolve the receiver before matching a member. Two models may export the same name.
-        function indexMemberUses(declared: Map<Node, number>, packages: ReadonlySet<string>) {
+        function indexMemberUses(declared: Iterable<number>, packages: ReadonlySet<string>) {
           if (!memberOwners.size) {
             return;
           }
-          const models = new Map<string, Map<string, Member>>();
           const membersById = new Map<number, Map<string, Member>>();
           const names = new Set<string>();
-          for (const [node, id] of declared) {
+          for (const id of declared) {
             const model = definitionAt(id);
             if (model?.kind !== "model") {
               continue;
@@ -6825,7 +5325,6 @@ export async function withStaticTargets<T>(
             for (const name of members.keys()) {
               names.add(name);
             }
-            models.set(candidateKey(node), members);
             membersById.set(id, members);
           }
           const callers = new Map<string, MemberUse[]>();
@@ -6895,9 +5394,9 @@ export async function withStaticTargets<T>(
               }
             }
             const access = memberAccess(node);
-            if (access?.key && names.has(access.key)) {
-              const model = modelReceiver(access.receiver, rootEnv);
-              const member = model && models.get(candidateKey(model.decl))?.get(access.key);
+            if (access?.name && names.has(access.name)) {
+              const model = modelReceiver(access.object, rootEnv);
+              const member = model && membersById.get(nodeOf(model.node, model.env) ?? 0)?.get(access.name);
               if (member) {
                 addUse(node, member);
               }
@@ -6916,6 +5415,7 @@ export async function withStaticTargets<T>(
         }
 
         function describe(target: Target): Graph {
+          rootScope = rootEnv;
           ensureRoots();
           // Walk declarations after the roots so that reached nodes retain their identities and provider selection.
           const walked = graph.definitions.length;
@@ -6937,7 +5437,7 @@ export async function withStaticTargets<T>(
           declareAll(filesOf(new Set([...all].filter((directory) => !held.has(directory)))));
           settle();
           implementNeeds();
-          indexMemberUses(declaredAs, all);
+          indexMemberUses(declaredAs.values(), all);
           // What the roots walked and no selection took out is wired. A target that is a package has no container, so what its own
           // packages declare is wired.
           const reachable = wiredFrom(roots ? owned : walked);
@@ -6970,7 +5470,7 @@ export async function withStaticTargets<T>(
           const inputs = new Set(graph.inputs);
           if (graph.inputs) {
             const effective = graph.inputs;
-            const declared = [...inputSources.keys()].filter((id) => definitionAt(id));
+            const declared = [...inputSources.keys()];
             if (declared.length !== effective.length || declared.some((id, at) => id !== effective[at])) {
               graph.declaredInputs = declared;
             }
@@ -6978,21 +5478,12 @@ export async function withStaticTargets<T>(
           const entries = graph.definitions
             .filter(({ id }) => providers.roots.has(id) && !inputs.has(id))
             .map((node) => ({ name: nodeName(node), id: node.id }));
-          for (const section of graph.composition ?? []) {
-            for (const entry of section.entries) {
-              if (entry.id !== undefined && !definitionAt(entry.id)) {
-                delete entry.id;
-              }
-            }
-          }
           if (entries.length) {
             (graph.composition ??= []).unshift({ name: "providers", entries });
           }
           return graph;
         }
       };
-      let standaloneAnalysis: ReturnType<typeof createAnalysis> | undefined;
-      const discoveryAnalysis = () => (standaloneAnalysis ??= createAnalysis(source, new Map()));
       const ranks = new Map<string, number>();
       const short = relative(root, file).replaceAll("\\", "/");
       /** The names that a declaration binds, in source order: its name, or those of the elements of its pattern, however deep. */
@@ -7068,84 +5559,19 @@ export async function withStaticTargets<T>(
         targets.push(target);
         analyses.set(target, analysis);
       };
-      const literalState = (input: Node, seen = new Set<Node>()): { truthy: boolean; nullish: boolean } | undefined => {
-        const node = unwrapExpression(input);
-        if (seen.has(node)) {
-          return undefined;
-        }
-        seen.add(node);
-        if (isIdentifier(node)) {
-          const decl = declaration(node);
-          if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl)) {
-            return literalState(decl.initializer, seen);
-          }
-        }
-        if (node.kind === SyntaxKind.NullKeyword) {
-          return { truthy: false, nullish: true };
-        }
-        if (node.kind === SyntaxKind.TrueKeyword || node.kind === SyntaxKind.FalseKeyword) {
-          return { truthy: node.kind === SyntaxKind.TrueKeyword, nullish: false };
-        }
-        if (isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node)) {
-          return { truthy: node.text.length > 0, nullish: false };
-        }
-        if (isNumericLiteral(node)) {
-          return { truthy: Number(node.text.replaceAll("_", "")) !== 0, nullish: false };
-        }
-        return undefined;
-      };
-      const switchValue = (
+      const literalState = (
         input: Node,
-        env: Environment,
-        seen = new Set<Node>(),
-      ): string | number | boolean | null | undefined => {
-        const node = unwrapExpression(input);
-        if (seen.has(node)) {
-          return undefined;
-        }
-        seen.add(node);
-        if (isIdentifier(node)) {
-          const decl = declaration(node);
-          const bound = decl && env.get(decl);
-          if (bound) {
-            return switchValue(bound.node, bound.env, seen);
-          }
-          if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl)) {
-            return switchValue(decl.initializer, env, seen);
-          }
-        }
-        if (isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node)) {
-          return node.text;
-        }
-        if (isNumericLiteral(node)) {
-          return Number(node.text.replaceAll("_", ""));
-        }
-        if (
-          isPrefixUnaryExpression(node) &&
-          (node.operator === SyntaxKind.MinusToken || node.operator === SyntaxKind.PlusToken)
-        ) {
-          const value = switchValue(node.operand, env, seen);
-          if (typeof value === "number") {
-            return node.operator === SyntaxKind.MinusToken ? -value : value;
-          }
-        }
-        if (node.kind === SyntaxKind.TrueKeyword) {
-          return true;
-        }
-        if (node.kind === SyntaxKind.FalseKeyword) {
-          return false;
-        }
-        if (node.kind === SyntaxKind.NullKeyword) {
-          return null;
-        }
-        return undefined;
+        env: Environment = rootScope,
+      ): { truthy: boolean; nullish: boolean } | undefined => {
+        const constant = primitive(input, env);
+        return constant && { truthy: !!constant.value, nullish: (constant.value ?? undefined) === undefined };
       };
       const switchStart = (
         statement: SwitchStatement,
         env: Environment,
-        evaluate?: (expression: Node, uncertain: boolean) => void,
+        evaluate: (expression: Node, uncertain: boolean) => void,
       ): number | undefined => {
-        const value = switchValue(statement.expression, env);
+        const value = primitive(statement.expression, env);
         let uncertain = value === undefined;
         let fallback = -1;
         for (const [index, clause] of statement.caseBlock.clauses.entries()) {
@@ -7153,65 +5579,15 @@ export async function withStaticTargets<T>(
             fallback = index;
             continue;
           }
-          evaluate?.(clause.expression, uncertain);
-          const candidate = switchValue(clause.expression, env);
+          evaluate(clause.expression, uncertain);
+          const candidate = primitive(clause.expression, env);
           if (candidate === undefined) {
             uncertain = true;
-          } else if (value !== undefined && candidate === value) {
+          } else if (value && candidate.value === value.value) {
             return uncertain ? undefined : index;
           }
         }
         return uncertain ? undefined : fallback;
-      };
-      const emptyIterable = (input: Node, env: Environment = new Map(), seen = new Set<Node>()): boolean => {
-        const value = unwrapExpression(input);
-        if (isArrayLiteralExpression(value)) {
-          return value.elements.length === 0;
-        }
-        if (!isIdentifier(value) || seen.has(value)) {
-          return false;
-        }
-        seen.add(value);
-        const decl = declaration(value);
-        const bound = decl && env.get(decl);
-        if (bound) {
-          return emptyIterable(bound.node, bound.env, seen);
-        }
-        if (
-          !decl ||
-          !isVariableDeclaration(decl) ||
-          !decl.initializer ||
-          !constantBinding(decl) ||
-          !emptyIterable(decl.initializer, env, seen)
-        ) {
-          return false;
-        }
-        let changed = false;
-        const scan = (current: Node): void => {
-          if (
-            isCallExpression(current) &&
-            isPropertyAccessExpression(current.expression) &&
-            isIdentifier(current.expression.expression) &&
-            ["push", "unshift", "splice", "fill", "copyWithin"].includes(current.expression.name.text) &&
-            declaration(current.expression.expression) === decl
-          ) {
-            changed = true;
-          }
-          if (
-            isBinaryExpression(current) &&
-            isElementAccessExpression(current.left) &&
-            isIdentifier(current.left.expression) &&
-            current.operatorToken.kind === SyntaxKind.EqualsToken &&
-            declaration(current.left.expression) === decl
-          ) {
-            changed = true;
-          }
-          if (!changed) {
-            current.forEachChild(scan);
-          }
-        };
-        scan(decl.getSourceFile());
-        return !changed;
       };
       // Only omit a catch when the reachable statements cannot throw. Everything
       // involving evaluation that we cannot prove safe keeps both paths.
@@ -7260,10 +5636,17 @@ export async function withStaticTargets<T>(
         }
         return false;
       };
+      type Loop = WhileStatement | DoStatement | ForStatement | ForOfStatement | ForInStatement;
+      const isLoop = (node: Node): node is Loop =>
+        isWhileStatement(node) ||
+        isDoStatement(node) ||
+        isForStatement(node) ||
+        isForOfStatement(node) ||
+        isForInStatement(node);
       const isShortCircuitOperator = (op: SyntaxKind) =>
         isLogicalOperator(op) || op === SyntaxKind.QuestionQuestionToken;
-      const shortCircuits = (operator: SyntaxKind, left: Node): boolean | undefined => {
-        const state = literalState(left);
+      const shortCircuits = (operator: SyntaxKind, left: Node, env: Environment): boolean | undefined => {
+        const state = literalState(left, env);
         if (!state) {
           return undefined;
         }
@@ -7273,557 +5656,366 @@ export async function withStaticTargets<T>(
             ? state.truthy
             : !state.truthy;
       };
+      /**
+       * The statement that a jump ends, in the function that it is in: for a `break` the loop, the `switch` or the labelled statement,
+       * for a `continue` the body of the loop, whose turn ends, and for a `throw` the block of the `try` that catches it.
+       */
+      const endedBy = (jump: BreakStatement | ContinueStatement | ThrowStatement): Node | undefined => {
+        const label = isThrowStatement(jump) ? undefined : jump.label?.text;
+        let inner: Node = jump;
+        for (let node = jump.parent; node && !isFunctionLikeDeclaration(node); node = node.parent) {
+          if (isThrowStatement(jump)) {
+            if (isTryStatement(node) && node.catchClause && node.tryBlock === inner) {
+              return inner;
+            }
+          } else if (label === undefined ? isLoop(node) : isLabeledStatement(node) && node.label.text === label) {
+            let ended = node;
+            while (isContinueStatement(jump) && isLabeledStatement(ended)) {
+              ended = ended.statement;
+            }
+            return isContinueStatement(jump) && isLoop(ended) ? ended.statement : ended;
+          } else if (isBreakStatement(jump) && label === undefined && isSwitchStatement(node)) {
+            return node;
+          }
+          inner = node;
+        }
+        return undefined;
+      };
+      /** What reads the parts that `runs` finds to run: a statement or an expression that decides nothing, and whether it is known to run once. */
+      type Reader = { read: (part: Node, uncertain: boolean) => void; unsure?: () => void };
+      const setBindings = (env: Environment, bindings: Environment) => {
+        env.clear();
+        for (const [key, value] of bindings) {
+          env.set(key, value);
+        }
+      };
+      /** The bindings that are the same in each. */
+      const shared = (first: Environment, ...others: Environment[]): Environment =>
+        new Map([...first].filter(([key, value]) => others.every((other) => other.get(key) === value)));
+      /** Runs what may run in the place of each other, and keeps of the bindings those that each one that goes on leaves the same. */
+      const alternatives = (env: Environment, ...branches: (() => boolean)[]): boolean => {
+        const before = new Map(env);
+        const open = branches.flatMap((branch) => {
+          setBindings(env, before);
+          return branch() ? [new Map(env)] : [];
+        });
+        const [first, ...others] = open;
+        if (first) {
+          setBindings(env, shared(first, ...others));
+        }
+        return !!first;
+      };
+      /**
+       * Reads the parts of a statement or of an expression that run, in the order in which they run, as far as constants decide it. What
+       * runs only in some cases, or in the turns of a loop, is uncertain, and so is what a jump may have passed over: `ended` has the
+       * statements that jumps end, until each is left, with the bindings that hold there. It tells whether what follows the part runs.
+       */
+      const runs = (
+        input: Node,
+        env: Environment,
+        uncertain: boolean,
+        reader: Reader,
+        ended = new Map<Node, Environment>(),
+      ): boolean => {
+        const on = (part: Node | undefined, unsure = false): boolean => {
+          if (unsure) {
+            reader.unsure?.();
+          }
+          return !part || runs(part, env, uncertain || unsure || ended.size > 0, reader, ended);
+        };
+        const list = (statements: readonly Node[], unsure = false) =>
+          statements.every((statement) => on(statement, unsure));
+        const either = (
+          truthy: boolean | undefined,
+          whenTrue: Node | undefined,
+          whenFalse: Node | undefined,
+        ): boolean =>
+          truthy === undefined
+            ? alternatives(
+                env,
+                () => on(whenTrue, true),
+                () => on(whenFalse, true),
+              )
+            : on(truthy ? whenTrue : whenFalse);
+        /** Leaves a statement, which jumps may have ended too. */
+        const leave = (statement: Node, reached: boolean): boolean => {
+          const bindings = ended.get(statement);
+          if (!bindings) {
+            return reached;
+          }
+          ended.delete(statement);
+          setBindings(env, reached ? shared(env, bindings) : bindings);
+          return true;
+        };
+        /** Runs a turn of a loop whose turns are not counted, and tells whether it may end by itself. */
+        const turn = (body: Node, next?: Node): boolean => {
+          let ends = false;
+          alternatives(
+            env,
+            () => true,
+            () => (ends = leave(body, on(body, true)) && on(next, true)),
+          );
+          return ends;
+        };
+        const node = unwrapExpression(input);
+        if (isReturnStatement(node)) {
+          on(node.expression);
+          return false;
+        }
+        if (isThrowStatement(node) || isBreakStatement(node) || isContinueStatement(node)) {
+          if (isThrowStatement(node)) {
+            on(node.expression);
+          }
+          const statement = endedBy(node);
+          if (statement) {
+            const bindings = ended.get(statement);
+            ended.set(statement, bindings ? shared(env, bindings) : new Map(env));
+          }
+          return false;
+        }
+        if (isBlock(node) || isSourceFile(node)) {
+          return list(node.statements);
+        }
+        if (isLabeledStatement(node)) {
+          return leave(node, on(node.statement));
+        }
+        if (isIfStatement(node)) {
+          on(node.expression);
+          return either(literalState(node.expression, env)?.truthy, node.thenStatement, node.elseStatement);
+        }
+        if (isConditionalExpression(node)) {
+          on(node.condition);
+          return either(literalState(node.condition, env)?.truthy, node.whenTrue, node.whenFalse);
+        }
+        if (isBinaryExpression(node) && isShortCircuitOperator(node.operatorToken.kind)) {
+          on(node.left);
+          const skipped = shortCircuits(node.operatorToken.kind, node.left, env);
+          return either(skipped, undefined, node.right);
+        }
+        if (isTryStatement(node)) {
+          const { tryBlock, catchClause } = node;
+          const goesOn =
+            catchClause && mayThrow(tryBlock)
+              ? alternatives(
+                  env,
+                  () => {
+                    const reached = on(tryBlock);
+                    ended.delete(tryBlock);
+                    return reached;
+                  },
+                  () => on(catchClause.block, true),
+                )
+              : on(tryBlock);
+          return on(node.finallyBlock) && goesOn;
+        }
+        if (isSwitchStatement(node)) {
+          on(node.expression);
+          const { clauses } = node.caseBlock;
+          const start = switchStart(node, env, on);
+          return leave(
+            node,
+            start === undefined
+              ? alternatives(
+                  env,
+                  ...clauses.map((clause) => () => list(clause.statements, true)),
+                  ...(clauses.every(isCaseClause) ? [() => true] : []),
+                )
+              : start < 0 || list(clauses.slice(start).flatMap((clause) => [...clause.statements])),
+          );
+        }
+        if (isWhileStatement(node) || isForStatement(node)) {
+          const condition = isForStatement(node) ? node.condition : node.expression;
+          if (isForStatement(node)) {
+            on(node.initializer);
+          }
+          on(condition);
+          const truthy = condition ? literalState(condition, env)?.truthy : true;
+          if (truthy === false) {
+            return true;
+          }
+          turn(node.statement, isForStatement(node) ? node.incrementor : undefined);
+          return leave(node, !truthy);
+        }
+        if (isDoStatement(node)) {
+          const truthy = literalState(node.expression, env)?.truthy;
+          return leave(
+            node,
+            truthy === false
+              ? leave(node.statement, on(node.statement)) && on(node.expression)
+              : turn(node.statement, node.expression) && !truthy,
+          );
+        }
+        if (isForOfStatement(node) || isForInStatement(node)) {
+          on(node.expression);
+          if (!isForOfStatement(node) || elementsOf(node.expression, env)?.length !== 0) {
+            turn(node.statement);
+          }
+          return leave(node, true);
+        }
+        if (!(isCallExpression(node) && node.questionDotToken && literalState(node.expression, env)?.nullish)) {
+          reader.read(input, uncertain);
+        }
+        return true;
+      };
+      /** Whether a function writes to one of its bindings before a node of its body. */
+      const writtenBefore = (binding: Node, at: Node): boolean => {
+        let fn: Node | undefined = binding.parent;
+        while (fn && !isFunctionLikeDeclaration(fn)) {
+          fn = fn.parent;
+        }
+        let written = false;
+        const scan = (node: Node): void => {
+          if (written || node.getStart() >= at.getStart() || isFunctionLikeDeclaration(node)) {
+            return;
+          }
+          const target = writeTarget(node);
+          if (target) {
+            forEachWriteTarget(target, (value) => {
+              written ||= writtenBinding(projectFor(value), value) === binding;
+            });
+          }
+          node.forEachChild(scan);
+        };
+        if (fn && isLocalFunction(fn)) {
+          fn.body.forEachChild(scan);
+        }
+        return written;
+      };
+      /** What a statement that is an expression makes of the bindings of the function that it is in. */
+      const rebind = (expression: Node, env: Environment): void => {
+        /** Forgets each binding that a part of the program names, since it may be written there. */
+        const forget = (node: Node): void => {
+          if (isIdentifier(node)) {
+            env.delete(declaration(node)!);
+          } else {
+            node.forEachChild(forget);
+          }
+        };
+        if (!env.size) {
+          return;
+        }
+        if (isBinaryExpression(expression) && expression.operatorToken.kind === SyntaxKind.EqualsToken) {
+          const target = isIdentifier(expression.left) ? declaration(expression.left) : undefined;
+          if (target && env.has(target)) {
+            env.set(target, { node: expression.right, env: new Map(env) });
+          } else if (isPropertyAccessExpression(expression.left) || isElementAccessExpression(expression.left)) {
+            forget(expression.left.expression);
+          }
+        } else if (
+          isCallExpression(expression) &&
+          !openKnotApi(projectFor(expression), expression.expression) &&
+          !isObjectKeysRead(projectFor(expression), expression)
+        ) {
+          expression.arguments.forEach(forget);
+          const called = functionOf(expression.expression, env);
+          if (called) {
+            forget(called.as.body);
+          }
+        }
+      };
+      /** Finds the launches that a part of a program runs, for the call of its module that `origin` is. */
+      const discover = (part: Node, origin: Node, env: Environment, stack: Set<Node>, issues: Set<string>): boolean =>
+        runs(part, env, false, {
+          unsure: () => issues.add(texts.analysis.wrapperControlFlow),
+          read: (input) => {
+            const read = (part: Node) => discover(part, origin, env, stack, issues);
+            const node = unwrapExpression(input);
+            const list = isVariableStatement(node) ? node.declarationList : node;
+            if (isVariableDeclarationList(list)) {
+              for (const { initializer } of list.declarations) {
+                if (initializer) {
+                  read(initializer);
+                }
+              }
+            } else if (isExpressionStatement(node)) {
+              read(node.expression);
+              rebind(unwrapExpression(node.expression), env);
+            } else if (isAwaitExpression(node) || isVoidExpression(node)) {
+              read(node.expression);
+            } else if (isCallExpression(node)) {
+              node.arguments.forEach(read);
+              discoverCall(node, origin, env, stack, issues);
+            }
+          },
+        });
       const discoverCall = (
-        call: Node,
+        current: CallExpression,
         origin: Node,
         env: Environment,
         stack: Set<Node>,
         issues: Set<string>,
       ): void => {
-        const unwrapped = unwrapExpression(call);
-        const current =
-          isAwaitExpression(unwrapped) || isVoidExpression(unwrapped)
-            ? unwrapExpression(unwrapped.expression)
-            : unwrapped;
-        if (isConditionalExpression(current)) {
-          const state = literalState(current.condition);
-          if (state?.truthy !== false) {
-            discoverCall(current.whenTrue, origin, env, stack, issues);
-          }
-          if (state?.truthy !== true) {
-            discoverCall(current.whenFalse, origin, env, stack, issues);
-          }
-          if (!state) {
+        for (const { node: callee, env: context } of valuesOf(current.expression, env)) {
+          const binding = isIdentifier(callee) ? declaration(callee) : undefined;
+          if (binding && context.has(binding) && writtenBefore(binding, current)) {
             issues.add(texts.analysis.wrapperControlFlow);
-          }
-          return;
-        }
-        if (isBinaryExpression(current)) {
-          const op = current.operatorToken.kind;
-          if (isShortCircuitOperator(op)) {
-            const left = unwrapExpression(current.left);
-            discoverCall(left, origin, env, stack, issues);
-            const skip = shortCircuits(op, left);
-            if (!skip) {
-              if (skip === undefined) {
-                issues.add(texts.analysis.wrapperControlFlow);
-              }
-              discoverCall(current.right, origin, env, stack, issues);
-            }
-          }
-          return;
-        }
-        if (!isCallExpression(current)) {
-          return;
-        }
-        if (current.questionDotToken && literalState(current.expression)?.nullish === true) {
-          return;
-        }
-        if (current !== origin) {
-          current.arguments.forEach((argument) => {
-            discoverCall(argument, origin, env, stack, issues);
-          });
-        }
-        let callee: Node = unwrapExpression(current.expression);
-        let calleeEnv = env;
-        const visitedCallees = new Set<Node>();
-        const reassigned = (binding: Node, at: Node): boolean => {
-          const fn = binding.parent;
-          if (!isFunctionLikeDeclaration(fn) || !fn.body) {
-            return false;
-          }
-          let changed = false;
-          const target = (node: Node): void => {
-            if (isShorthandPropertyAssignment(node) && declaration(node, true) === binding) {
-              changed = true;
-            } else if (isIdentifier(node) && declaration(node) === binding) {
-              changed = true;
-            } else {
-              node.forEachChild(target);
-            }
-          };
-          const scan = (node: Node): void => {
-            if (changed || node.getStart() >= at.getStart() || isFunctionLikeDeclaration(node)) {
-              return;
-            }
-            if (
-              isBinaryExpression(node) &&
-              /^(?:=|\+=|-=|\*=|\/=|\?\?=|\|\|=|&&=)$/.test(node.operatorToken.getText())
-            ) {
-              target(node.left);
-            } else if (isPrefixUnaryExpression(node) || isPostfixUnaryExpression(node)) {
-              target(node.operand);
-            }
-            node.forEachChild(scan);
-          };
-          fn.body.forEachChild(scan);
-          return changed;
-        };
-        while (calleeEnv.size > 0 && isIdentifier(callee) && !visitedCallees.has(callee)) {
-          visitedCallees.add(callee);
-          const target = declaration(callee);
-          const argument = target && calleeEnv.get(target);
-          if (!argument) {
-            break;
-          }
-          if (target && reassigned(target, current)) {
             return;
           }
-          callee = unwrapExpression(argument.node);
-          calleeEnv = argument.env;
-        }
-        const match = openKnotApi(projectFor(callee), callee, origin);
-        if (match?.package === "@openknot-ts/wire" && match.name === "runApplication" && current.arguments[0]) {
-          const startupEnv = new Map(env);
-          const { name, invocation } = launchOf(startAnchor(origin), startedApplication(origin));
-          add(
-            origin,
-            name,
-            "app",
-            () => createAnalysis(current.arguments[0]!, startupEnv, current.arguments[1], undefined, true),
-            invocation,
-            declarationBody(current, current),
-          );
-          return;
-        }
-        let fn =
-          isArrowFunction(callee) || isFunctionExpression(callee) || isCallExpression(callee)
-            ? callee
-            : declaration(callee);
-        const aliases = new Set<Node>();
-        while (fn && !aliases.has(fn)) {
-          aliases.add(fn);
-          if (isVariableDeclaration(fn) && fn.initializer && constantBinding(fn)) {
-            fn = unwrapExpression(fn.initializer);
-          } else if (isPropertyAssignment(fn)) {
-            fn = unwrapExpression(fn.initializer);
-          } else if (isIdentifier(fn)) {
-            const binding = declaration(fn);
-            const argument = binding && calleeEnv.get(binding);
-            fn = argument ? unwrapExpression(argument.node) : binding;
-            if (argument) {
-              calleeEnv = argument.env;
-            }
-          } else if (isCallExpression(fn)) {
-            const returned = discoveryAnalysis().followCall(fn, calleeEnv, true);
-            if (!returned) {
-              break;
-            }
-            fn = unwrapExpression(returned.node);
-            calleeEnv = returned.env;
-          } else {
-            break;
+          const [application, overrides] = current.arguments;
+          if (application && isApi(openKnotApi(projectFor(callee), callee, origin), "wire", "runApplication")) {
+            const startupEnv = new Map(env);
+            const { name, invocation } = launchOf(startAnchor(origin), startedApplication(origin));
+            add(
+              origin,
+              name,
+              "app",
+              () => createAnalysis(application, startupEnv, overrides, undefined, true),
+              invocation,
+              declarationBody(current, current),
+            );
+            return;
           }
         }
-        if (
-          !fn ||
-          !(isArrowFunction(fn) || isFunctionExpression(fn) || isFunctionDeclaration(fn) || isMethodDeclaration(fn)) ||
-          !fn.body ||
-          inClass(fn)
-        ) {
+        const called = enter(current, env);
+        if (!called || inClass(called.fn) || ("asteriskToken" in called.fn && called.fn.asteriskToken)) {
           return;
         }
-        if (fn.asteriskToken) {
-          return;
-        }
+        const { fn } = called;
         if (stack.has(fn) || stack.size >= 16) {
           issues.add(texts.analysis.wrapperRecursion);
           return;
         }
-        const next = new Map(calleeEnv);
-        fn.parameters.forEach((parameter, index) => {
-          bindParameter(parameter, current.arguments[index], env, next, discoveryAnalysis().followCall);
-        });
+        // What the body assigns to its parameters is told by the order of its statements, and is not of the call elsewhere.
+        const next = new Map(called.env);
+        owners.set(next, owners.get(called.env)!);
+        entering.add(current);
         const nested = new Set(stack).add(fn);
-        const follow = (expression: Node) => discoverCall(expression, origin, next, nested, issues);
-        if (!isBlock(fn.body)) {
-          follow(fn.body);
-        } else {
-          const visitStatement = (statement: Node): boolean => {
-            if (isBreakStatement(statement) || isContinueStatement(statement)) {
-              return true;
-            } else if (isThrowStatement(statement)) {
-              follow(statement.expression);
-              return true;
-            } else if (isReturnStatement(statement) && statement.expression) {
-              follow(statement.expression);
-              return true;
-            } else if (isReturnStatement(statement)) {
-              return true;
-            } else if (isExpressionStatement(statement)) {
-              follow(statement.expression);
-              if (!next.size) {
-                return false;
-              }
-              const expression = unwrapExpression(statement.expression);
-              if (
-                isBinaryExpression(expression) &&
-                expression.operatorToken.kind === SyntaxKind.EqualsToken &&
-                isIdentifier(expression.left)
-              ) {
-                const target = declaration(expression.left);
-                if (target && next.has(target)) {
-                  next.set(target, { node: expression.right, env: new Map(next) });
-                }
-              } else if (
-                isBinaryExpression(expression) &&
-                expression.operatorToken.kind === SyntaxKind.EqualsToken &&
-                (isPropertyAccessExpression(expression.left) || isElementAccessExpression(expression.left))
-              ) {
-                let target: Node = expression.left.expression;
-                while (isPropertyAccessExpression(target) || isElementAccessExpression(target)) {
-                  target = target.expression;
-                }
-                if (isIdentifier(target)) {
-                  const binding = declaration(target);
-                  if (binding) {
-                    next.delete(binding);
-                  }
-                }
-              } else if (
-                isCallExpression(expression) &&
-                !openKnotApi(projectFor(expression), expression.expression) &&
-                !isObjectKeysRead(projectFor(expression), expression)
-              ) {
-                const invalidate = (node: Node): void => {
-                  if (!next.size) {
-                    return;
-                  }
-                  if (isIdentifier(node)) {
-                    const target = declaration(node);
-                    if (target) {
-                      next.delete(target);
-                    }
-                  } else {
-                    node.forEachChild(invalidate);
-                  }
-                };
-                expression.arguments.forEach(invalidate);
-                if (!next.size) {
-                  return false;
-                }
-                let called = declaration(expression.expression);
-                if (called && isVariableDeclaration(called) && called.initializer) {
-                  called = unwrapExpression(called.initializer);
-                }
-                if (called && isFunctionLikeDeclaration(called) && called.body) {
-                  invalidate(called.body);
-                }
-              }
-            } else if (isVariableStatement(statement)) {
-              for (const variable of statement.declarationList.declarations) {
-                if (variable.initializer) {
-                  follow(variable.initializer);
-                }
-              }
-            } else if (isBlock(statement)) {
-              for (const child of statement.statements) {
-                if (visitStatement(child)) {
-                  return true;
-                }
-              }
-            } else if (isTryStatement(statement)) {
-              const before = new Map(next);
-              const completed = visitStatement(statement.tryBlock);
-              const catchReachable = !!statement.catchClause && mayThrow(statement.tryBlock);
-              if (statement.catchClause && catchReachable) {
-                issues.add(texts.analysis.wrapperControlFlow);
-                const afterTry = new Map(next);
-                next.clear();
-                for (const [key, value] of before) {
-                  next.set(key, value);
-                }
-                visitStatement(statement.catchClause.block);
-                for (const key of new Set([...before.keys(), ...afterTry.keys(), ...next.keys()])) {
-                  if (!afterTry.has(key) || afterTry.get(key) !== next.get(key)) {
-                    next.delete(key);
-                  }
-                }
-              }
-              const finallyCompleted = statement.finallyBlock ? visitStatement(statement.finallyBlock) : false;
-              return finallyCompleted || (completed && !catchReachable);
-            } else if (isSwitchStatement(statement)) {
-              follow(statement.expression);
-              const start = switchStart(statement, next, (expression, uncertain) => {
-                if (uncertain) {
-                  issues.add(texts.analysis.wrapperControlFlow);
-                }
-                follow(expression);
-              });
-              if (start !== undefined) {
-                for (const clause of statement.caseBlock.clauses.slice(Math.max(start, 0))) {
-                  if (start < 0) {
-                    break;
-                  }
-                  for (const child of clause.statements) {
-                    if (visitStatement(child)) {
-                      return returnsFromFunction(child);
-                    }
-                  }
-                }
-                return false;
-              }
-              issues.add(texts.analysis.wrapperControlFlow);
-              const before = new Map(next);
-              const affected = new Set<Node>();
-              for (const clause of statement.caseBlock.clauses) {
-                next.clear();
-                for (const [key, value] of before) {
-                  next.set(key, value);
-                }
-                for (const child of clause.statements) {
-                  if (visitStatement(child)) {
-                    break;
-                  }
-                }
-                for (const [key, value] of before) {
-                  if (next.get(key) !== value) {
-                    affected.add(key);
-                  }
-                }
-              }
-              next.clear();
-              for (const [key, value] of before) {
-                if (!affected.has(key)) {
-                  next.set(key, value);
-                }
-              }
-            } else if (isIfStatement(statement)) {
-              const condition = unwrapExpression(statement.expression);
-              follow(condition);
-              const decl = isIdentifier(condition) ? declaration(condition) : undefined;
-              const bound = decl && next.get(decl);
-              const state = literalState(bound?.node ?? condition);
-              if (state?.truthy === true) {
-                return visitStatement(statement.thenStatement);
-              }
-              if (state?.truthy === false) {
-                return statement.elseStatement ? visitStatement(statement.elseStatement) : false;
-              }
-              issues.add(texts.analysis.wrapperControlFlow);
-              const before = new Map(next);
-              const thenReturns = visitStatement(statement.thenStatement);
-              const afterThen = new Map(next);
-              next.clear();
-              for (const [key, value] of before) {
-                next.set(key, value);
-              }
-              const elseReturns = statement.elseStatement ? visitStatement(statement.elseStatement) : false;
-              for (const key of new Set([...before.keys(), ...afterThen.keys(), ...next.keys()])) {
-                const left = thenReturns ? next.get(key) : afterThen.get(key);
-                const right = elseReturns ? afterThen.get(key) : next.get(key);
-                if (left !== right || !left) {
-                  next.delete(key);
-                } else {
-                  next.set(key, left);
-                }
-              }
-              return thenReturns && elseReturns;
-            } else if (isForOfStatement(statement)) {
-              follow(statement.expression);
-              if (!emptyIterable(statement.expression, next)) {
-                issues.add(texts.analysis.wrapperControlFlow);
-                visitStatement(statement.statement);
-              }
-            } else if (isWhileStatement(statement) || isForStatement(statement)) {
-              if (isForStatement(statement) && statement.initializer) {
-                if (isVariableDeclarationList(statement.initializer)) {
-                  for (const variable of statement.initializer.declarations) {
-                    if (variable.initializer) {
-                      follow(variable.initializer);
-                    }
-                  }
-                } else {
-                  follow(statement.initializer);
-                }
-              }
-              const condition = isWhileStatement(statement) ? statement.expression : statement.condition;
-              if (condition) {
-                follow(condition);
-              }
-              if (!condition || literalState(condition)?.truthy !== false) {
-                issues.add(texts.analysis.wrapperControlFlow);
-                const before = new Map(next);
-                visitStatement(statement.statement);
-                if (isForStatement(statement) && statement.incrementor && reachesIncrement(statement.statement)) {
-                  follow(statement.incrementor);
-                }
-                for (const [key, value] of before) {
-                  if (next.get(key) !== value) {
-                    next.delete(key);
-                  }
-                }
-                if (
-                  (!condition || literalState(condition)?.truthy === true) &&
-                  returnsFromFunction(statement.statement)
-                ) {
-                  return true;
-                }
-              }
-            } else if (!isVariableStatement(statement)) {
-              issues.add(texts.analysis.wrapperControlFlow);
-            }
-            return false;
-          };
-          for (const statement of fn.body.statements) {
-            if (visitStatement(statement)) {
-              break;
-            }
-          }
-        }
+        discover(fn.body, origin, next, nested, issues);
+        entering.delete(current);
       };
-      const aliasedValue = (node: Node, env?: Environment) => {
-        if (isIdentifier(node)) {
-          const decl = declaration(node);
-          const bound = decl && env?.get(decl);
-          if (bound) {
-            return { ...bound, binding: decl };
-          }
-          if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl)) {
-            return { node: decl.initializer, env, binding: decl };
-          }
-        } else if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
-          return discoveryAnalysis().memberValue(node, env);
-        }
-        return undefined;
+      /** Whether an expression names what something else declares or makes: an alias of it, which declares nothing. */
+      const isAlias = (input: Node, env: Environment): boolean => {
+        const node = unwrapExpression(input);
+        return (
+          (isIdentifier(node) || isPropertyAccessExpression(node) || isElementAccessExpression(node)) &&
+          !!step(node, env)?.value
+        );
       };
       const standaloneRoot = (
         input: Node,
         env: Environment,
-        seen = new Set<Node>(),
       ): { kind: "flow" | "behavior"; composes?: Composition["composes"] } | undefined => {
-        const node = unwrapExpression(input);
-        if (seen.has(node)) {
-          return undefined;
-        }
-        seen.add(node);
-        const selected = selectionSource(node);
-        if (selected) {
-          return standaloneRoot(selected, env, seen);
-        }
-        const alias = aliasedValue(node, env);
-        if (alias) {
-          return standaloneRoot(alias.node, alias.env ?? env, seen);
-        }
-        const match = apiCall(node);
-        if (match?.complete && match.package === "@openknot-ts/flow") {
-          if (match.name === "provideFlow") {
+        for (const { node, env: context } of valuesOf(input, env)) {
+          const selected = selectionSource(node);
+          if (selected) {
+            return once(node, context, () => standaloneRoot(selected, context));
+          }
+          const match = apiCall(node);
+          const api = match?.complete ? match : isCallExpression(node) ? composedApi(node) : undefined;
+          if (isApi(api, "flow", "provideFlow")) {
             return { kind: "flow", composes: "provide" };
           }
-          if (inputKinds.has(match.name) || match.name === "command" || match.name === "query") {
+          if (isApi(api, "flow", ...inputKinds, "command", "query")) {
             return { kind: "flow" };
           }
-        }
-        if (match?.complete && match.package === "@openknot-ts/behavior") {
-          if (match.name === "provideBehavior" || match.name === "standalone") {
-            return { kind: "behavior", composes: match.name === "provideBehavior" ? "provide" : "standalone" };
+          if (isApi(api, "behavior", "provideBehavior", "standalone")) {
+            return { kind: "behavior", composes: api!.name === "standalone" ? "standalone" : "provide" };
           }
-          if (match.name === "operation" || match.name === "model") {
+          if (isApi(api, "behavior", "operation", "model")) {
             return { kind: "behavior" };
           }
         }
-        const composed = composedApi(node);
-        if (composed?.package === "@openknot-ts/flow" && composed.name === "expose") {
-          return { kind: "flow" };
-        }
-        if (composed?.package === "@openknot-ts/behavior" && composed.name === "operation") {
-          return { kind: "behavior" };
-        }
-        if (!isCallExpression(node)) {
-          return undefined;
-        }
-        const returned = discoveryAnalysis().followCall(node, env);
-        return returned && standaloneRoot(returned.node, returned.env, seen);
-      };
-      const abrupt = (node: Node): boolean => {
-        if (isThrowStatement(node) || isReturnStatement(node) || isBreakStatement(node) || isContinueStatement(node)) {
-          return true;
-        }
-        if (isTryStatement(node)) {
-          return (
-            (!!node.finallyBlock && abrupt(node.finallyBlock)) ||
-            (abrupt(node.tryBlock) && (!node.catchClause || !mayThrow(node.tryBlock) || abrupt(node.catchClause.block)))
-          );
-        }
-        if (isSwitchStatement(node)) {
-          const start = switchStart(node, new Map());
-          if (start === undefined || start < 0) {
-            return false;
-          }
-          for (const clause of node.caseBlock.clauses.slice(start)) {
-            for (const statement of clause.statements) {
-              if (abrupt(statement)) {
-                return returnsFromFunction(statement);
-              }
-            }
-          }
-          return false;
-        }
-        if (isBlock(node)) {
-          return node.statements.some(abrupt);
-        }
-        if (isIfStatement(node)) {
-          const state = literalState(unwrapExpression(node.expression));
-          if (state?.truthy === true) {
-            return abrupt(node.thenStatement);
-          }
-          if (state?.truthy === false) {
-            return !!node.elseStatement && abrupt(node.elseStatement);
-          }
-          return !!node.elseStatement && abrupt(node.thenStatement) && abrupt(node.elseStatement);
-        }
-        return false;
-      };
-      const reachesIncrement = (node: Node): boolean => {
-        if (isContinueStatement(node)) {
-          return true;
-        }
-        if (isBlock(node)) {
-          for (const statement of node.statements) {
-            if (abrupt(statement)) {
-              return reachesIncrement(statement);
-            }
-          }
-          return true;
-        }
-        if (isTryStatement(node) && node.finallyBlock && abrupt(node.finallyBlock)) {
-          return reachesIncrement(node.finallyBlock);
-        }
-        return !abrupt(node);
-      };
-      const returnsFromFunction = (node: Node): boolean => {
-        if (isReturnStatement(node) || isThrowStatement(node)) {
-          return true;
-        }
-        if (isIfStatement(node)) {
-          const state = literalState(unwrapExpression(node.expression));
-          if (state?.truthy === true) {
-            return returnsFromFunction(node.thenStatement);
-          }
-          if (state?.truthy === false) {
-            return !!node.elseStatement && returnsFromFunction(node.elseStatement);
-          }
-          return (
-            !!node.elseStatement && returnsFromFunction(node.thenStatement) && returnsFromFunction(node.elseStatement)
-          );
-        }
-        if (isBlock(node)) {
-          for (const statement of node.statements) {
-            if (abrupt(statement)) {
-              return returnsFromFunction(statement);
-            }
-          }
-        }
-        if (isTryStatement(node)) {
-          if (node.finallyBlock && abrupt(node.finallyBlock)) {
-            return returnsFromFunction(node.finallyBlock);
-          }
-          return !node.catchClause && returnsFromFunction(node.tryBlock);
-        }
-        if (isSwitchStatement(node)) {
-          return abrupt(node);
-        }
-        return false;
+        return undefined;
       };
       /**
        * What a module defines at its top level: each constant that has a value, its literal members, the default export,
@@ -7917,22 +6109,12 @@ export async function withStaticTargets<T>(
         return values;
       };
       /** Whether what a graph makes of a value is a node: a primitive, or a composition of them, or what a factory returns of either. */
-      const makesDeclaredNode = (input: Node, env: Environment, visited = new Set<Node>()): boolean => {
-        const node = unwrapExpression(input);
-        if (visited.has(node)) {
-          return false;
-        }
-        visited.add(node);
-        const match = apiCall(node);
-        if (match) {
-          return makesNode(match) && match.complete;
-        }
-        if (composedApi(node)) {
-          return true;
-        }
-        const returned = isCallExpression(node) ? discoveryAnalysis().followCall(node, env) : undefined;
-        return !!returned && makesDeclaredNode(returned.node, returned.env, visited);
-      };
+      const makesDeclaredNode = (input: Node, env: Environment): boolean =>
+        isCallExpression(unwrapExpression(input)) &&
+        !!callOf(input, env, (call) => {
+          const match = apiCall(call);
+          return composedApi(call) ?? (match?.complete && kindOf(match) ? match : undefined);
+        });
       /** The primitives that a module declares at its top level and never reassigns, which each have a node. */
       const declaredIn = (module: SourceFile): Declared[] => {
         const known = declaredCache.get(module);
@@ -8019,17 +6201,14 @@ export async function withStaticTargets<T>(
             }
             const importer = node.getSourceFile().fileName;
             const probe = commonjsModule(owner, importer, specifier);
-            const file = probe?.runtime ?? resolveRuntime(owner, importer, specifier, "require");
+            const file = probe?.runtime ?? runtimeOf(owner).resolve(importer, specifier, "require");
             return file ? { file, project: probe?.project ?? owner } : undefined;
           }
           const decl = symbolFor(owner, node)?.declarations[0]?.resolve();
-          if (decl && isVariableDeclaration(decl) && decl.initializer && constantBinding(decl)) {
+          const initial = initialOf(decl);
+          if (initial) {
             const visited = seen ?? new Set<Node>();
-            if (visited.has(decl)) {
-              return undefined;
-            }
-            visited.add(decl);
-            return required(decl.initializer, visited);
+            return visited.has(initial) ? undefined : required(initial, visited.add(initial));
           }
           if (
             decl &&
@@ -8039,52 +6218,16 @@ export async function withStaticTargets<T>(
           ) {
             const literal = decl.moduleReference.expression;
             const symbol = literal && symbolAt(owner, literal);
-            const file = literal && isStringLiteral(literal) && symbol && runtimeRequire(literal, symbol);
+            const file = literal && isStringLiteral(literal) && symbol && requiredFile(owner, literal, symbol);
             return file ? { file, project: owner } : undefined;
           }
           return undefined;
         };
-        const access = (node: Node) =>
-          isPropertyAccessExpression(node)
-            ? node.name.text
-            : isElementAccessExpression(node)
-              ? elementKey(node.argumentExpression)
-              : undefined;
-        /** The object that a node reads a member of, and the member: `object.name`, `object[key]`, or a binding of a destructuring of the object. */
-        const memberRead = (node: Node): { object: Node; name: string | undefined } | undefined => {
-          if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
-            return { object: node.expression, name: access(node) };
-          }
-          if (!isBindingElement(node)) {
-            return undefined;
-          }
-          // A pattern inside a pattern reads the member of the outermost one, by the binding that is read.
-          const root = bindingRoot(node);
-          const element = root?.element;
-          const variable = root?.variable;
-          const key = element && (element.propertyName ?? element.name);
-          return element &&
-            variable &&
-            key &&
-            !element.dotDotDotToken &&
-            isObjectBindingPattern(element.parent) &&
-            variable.initializer &&
-            constantBinding(node)
-            ? {
-                object: variable.initializer,
-                name: isComputedPropertyName(key) ? elementKey(key.expression) : propertyKey(key),
-              }
-            : undefined;
-        };
         const requiredMember = (node: Node) => {
-          const read = memberRead(node);
+          const read = readOf(node);
           const target = read && required(read.object);
           return read && target && read.name !== undefined ? { target, name: read.name } : undefined;
         };
-        const within = (node: Node, container: Node) =>
-          node.getSourceFile().fileName === container.getSourceFile().fileName &&
-          container.getStart() <= node.getStart() &&
-          node.getEnd() <= container.getEnd();
         const mark = (declaration: Node) => {
           const ids = wantedIn(readerBinding(declaration));
           for (const id of ids ?? []) {
@@ -8224,7 +6367,7 @@ export async function withStaticTargets<T>(
             return true;
           }
           if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
-            return access(node) !== undefined && forwarding(node.expression);
+            return memberKey(node, elementKey) !== undefined && forwarding(node.expression);
           }
           return isCallExpression(node) && moduleRequireSpecifier(projectFor(node), node) !== undefined;
         };
@@ -8309,126 +6452,8 @@ export async function withStaticTargets<T>(
           }
         }
       }
-      const visit = (node: Node, inFunction = false, uncertain = false, withinClass = false): void => {
-        if (isCallExpression(node) && node.questionDotToken && literalState(node.expression)?.nullish === true) {
-          return;
-        }
-        if (isSwitchStatement(node)) {
-          visit(node.expression, inFunction, uncertain, withinClass);
-          const start = switchStart(node, new Map(), (expression, possible) =>
-            visit(expression, inFunction, uncertain || possible, withinClass),
-          );
-          if (start !== undefined) {
-            if (start >= 0) {
-              for (const clause of node.caseBlock.clauses.slice(start)) {
-                for (const statement of clause.statements) {
-                  visit(statement, inFunction, uncertain, withinClass);
-                  if (abrupt(statement)) {
-                    return;
-                  }
-                }
-              }
-            }
-            return;
-          }
-          for (const clause of node.caseBlock.clauses) {
-            for (const statement of clause.statements) {
-              visit(statement, inFunction, true, withinClass);
-              if (abrupt(statement)) {
-                break;
-              }
-            }
-          }
-          return;
-        }
-        if (node === source || isBlock(node)) {
-          const statements = isBlock(node) ? node.statements : source.statements;
-          for (const statement of statements) {
-            visit(statement, inFunction, uncertain, withinClass);
-            if (abrupt(statement)) {
-              break;
-            }
-          }
-          return;
-        }
-        if (isTryStatement(node)) {
-          visit(node.tryBlock, inFunction, uncertain, withinClass);
-          if (node.catchClause && mayThrow(node.tryBlock)) {
-            visit(node.catchClause.block, inFunction, true, withinClass);
-          }
-          if (node.finallyBlock) {
-            visit(node.finallyBlock, inFunction, uncertain, withinClass);
-          }
-          return;
-        }
-        if (isForStatement(node)) {
-          if (node.initializer) {
-            visit(node.initializer, inFunction, uncertain, withinClass);
-          }
-          if (node.condition) {
-            visit(node.condition, inFunction, uncertain, withinClass);
-          }
-          const state = node.condition ? literalState(node.condition) : { truthy: true };
-          if (state?.truthy !== false) {
-            visit(node.statement, inFunction, uncertain || !state, withinClass);
-            if (node.incrementor && reachesIncrement(node.statement)) {
-              visit(node.incrementor, inFunction, uncertain || !state, withinClass);
-            }
-          }
-          return;
-        }
-        if (isForOfStatement(node)) {
-          visit(node.expression, inFunction, uncertain, withinClass);
-          if (emptyIterable(node.expression)) {
-            return;
-          }
-          visit(node.statement, inFunction, true, withinClass);
-          return;
-        }
-        if (isWhileStatement(node) && literalState(node.expression)?.truthy === false) {
-          visit(node.expression, inFunction, uncertain, withinClass);
-          return;
-        }
-        if (isIfStatement(node)) {
-          const condition = unwrapExpression(node.expression);
-          const state = literalState(condition);
-          if (state) {
-            visit(node.expression, inFunction, uncertain, withinClass);
-            const branch = state.truthy ? node.thenStatement : node.elseStatement;
-            if (branch) {
-              visit(branch, inFunction, uncertain, withinClass);
-            }
-            return;
-          }
-          visit(node.expression, inFunction, uncertain, withinClass);
-          visit(node.thenStatement, inFunction, true, withinClass);
-          if (node.elseStatement) {
-            visit(node.elseStatement, inFunction, true, withinClass);
-          }
-          return;
-        }
-        if (isBinaryExpression(node)) {
-          const op = node.operatorToken.kind;
-          if (isShortCircuitOperator(op)) {
-            const skip = shortCircuits(op, node.left);
-            visit(node.left, inFunction, uncertain, withinClass);
-            if (!skip) {
-              visit(node.right, inFunction, uncertain || skip === undefined, withinClass);
-            }
-            return;
-          }
-        }
-        if (isConditionalExpression(node)) {
-          const state = literalState(node.condition);
-          visit(node.condition, inFunction, uncertain, withinClass);
-          if (state?.truthy !== false) {
-            visit(node.whenTrue, inFunction, uncertain || !state, withinClass);
-          }
-          if (state?.truthy !== true) {
-            visit(node.whenFalse, inFunction, uncertain || !state, withinClass);
-          }
-          return;
-        }
+      const topBindings: Environment = new Map();
+      const readModule = (node: Node, uncertain: boolean, inFunction: boolean, withinClass: boolean): void => {
         if (isCallExpression(node) && !inFunction && !withinClass) {
           calls.set(node, uncertain);
         }
@@ -8444,9 +6469,7 @@ export async function withStaticTargets<T>(
           bindingOwner.parent.parent.parent === source &&
           constantBinding(node)
         ) {
-          const bindings: Environment = new Map();
-          bindParameter(bindingOwner, bindingOwner.initializer, new Map(), bindings, discoveryAnalysis().followCall);
-          bound = bindings.get(node);
+          bound = destructuredValue(node, rootScope);
         }
         const top = values.get(node);
         const commonJsEntry = top?.commonJsEntry;
@@ -8459,23 +6482,22 @@ export async function withStaticTargets<T>(
           if (root) {
             const { kind, composes } = root;
             let origin = commonJsEntry?.origin ?? node;
-            let current = unwrapExpression(value);
-            let env: Environment | undefined = valueEnv;
-            const seen = new Set<Node>();
-            while (!seen.has(current)) {
-              seen.add(current);
-              const alias = aliasedValue(current, env);
-              if (!alias) {
+            for (const { node: held, env, binding, absent } of valuesOf(value, valueEnv)) {
+              // What a call makes is of the declaration that calls: another one that calls the same function has another.
+              if (owners.has(env)) {
                 break;
               }
-              origin = alias.binding ?? alias.node;
-              current = unwrapExpression(alias.node);
-              env = alias.env;
+              if (!absent && held !== unwrapExpression(value)) {
+                origin = binding ?? held;
+              }
+              if (!isAlias(held, env)) {
+                break;
+              }
             }
             if (composes) {
               add(anchor, name, kind, () => createAnalysis(value, valueEnv, undefined, name));
               candidates.push({ kind, declaration: node, origin, composes, target: targets.at(-1)! });
-            } else if (!aliasedValue(unwrapExpression(bound ? bindingOwner!.initializer! : value))) {
+            } else if (!isAlias(bound ? bindingOwner!.initializer! : value, valueEnv)) {
               // A name or a member of what is made elsewhere is an alias, which declares nothing.
               candidates.push({
                 kind,
@@ -8497,9 +6519,14 @@ export async function withStaticTargets<T>(
           return;
         }
         const nestedClass = withinClass || isClassLikeDeclaration(node);
-        node.forEachChild((child) => visit(child, inFunction || fn, uncertain, nestedClass));
+        const reader: Reader = {
+          read: (part, uncertain) => readModule(part, uncertain, inFunction || fn, nestedClass),
+        };
+        node.forEachChild((child) => {
+          runs(child, topBindings, uncertain, reader);
+        });
       };
-      visit(source);
+      runs(source, topBindings, false, { read: (part, uncertain) => readModule(part, uncertain, false, false) });
       moduleCalls.set(source, calls);
       indexCallSymbols(project, calls.keys());
       for (const [node, uncertain] of calls) {

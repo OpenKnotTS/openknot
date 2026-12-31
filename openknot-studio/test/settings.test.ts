@@ -2,7 +2,7 @@ import { readSettings, settingsPath, writeSettings } from "../src/settings-file.
 import { appearanceOf, defaultSettings } from "../src/settings.ts";
 import { connectStudio, serverPath } from "./fixtures/studio.ts";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -70,6 +70,8 @@ test("a change is written as JSON whole and in one step, and the next reader has
   assert.equal(first.isError, undefined);
   assert.deepEqual(second.structuredContent, expected);
   assert.deepEqual(JSON.parse(await readFile(file, "utf8")), expected);
+  // It is the user's own, as the plans beside it are.
+  assert.equal((await stat(file)).mode & 0o077, 0);
   // The file is the whole, and the directory holds nothing of the step that wrote it.
   assert.deepEqual(await readdir(join(file, "..")), ["settings.json"]);
   const other = await connectStudio(start);

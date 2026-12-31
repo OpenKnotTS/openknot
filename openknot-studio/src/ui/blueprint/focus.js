@@ -1,6 +1,6 @@
 import { texts } from "../../texts/index.ts";
-import { categories, categoryKinds } from "../categories.ts";
-import { kindOfType, sectionSides } from "./model.js";
+import { categories, categoryKinds, categoryOfNode, listedKind } from "../categories.ts";
+import { sectionSides } from "./model.js";
 
 // What a plan or a flow is looked at as, besides the graph of the application: its knots alone, which are the knots that the plan
 // marks or that the flow goes through, with the links that the graph has between them, in one level, the knots of a kind together in
@@ -17,13 +17,13 @@ const removedLink = { side: "right", flow: "out" };
 // The kinds of node in the order that the categories list them, which is the order that the knots of a view lie by kind, from the
 // top down.
 const kindOrder = categories.flatMap((category) => categoryKinds(category));
-const kindRank = (N, id) => kindOrder.indexOf(kindOfType(N[id].type));
+const kindRank = (N, id) => kindOrder.indexOf(listedKind(N[id]));
 
 /**
  * Whether `id` is a knot of the graph `N` of a kind that the categories list: the knots that the Focused view shows and links. A knot
  * of another kind, as a mutation or a query of a model is, says a part of what its owner says, and is shown inside its owner.
  */
-export const listed = (N, id) => !!N[id] && kindOrder.includes(kindOfType(N[id].type));
+export const listed = (N, id) => !!N[id] && categoryOfNode(N[id]) !== undefined;
 
 /**
  * The links that the knots of a graph have, as the graph says them in two places: the sections of a knot, and the knots that the
@@ -38,7 +38,7 @@ export const listed = (N, id) => !!N[id] && kindOrder.includes(kindOfType(N[id].
  */
 export function linksOf(N, layouts) {
   const links = new Map();
-  function say(id, section, other, label, removed = false) {
+  function say(id, section, other, relation, removed = false) {
     if (!section || other === id || !listed(N, id) || !listed(N, other)) {
       return;
     }
@@ -46,7 +46,7 @@ export function linksOf(N, layouts) {
       link = {
         from: inbound ? other : id,
         to: inbound ? id : other,
-        label,
+        relation,
         flow: section.flow ? "out" : null,
         removed,
       },
@@ -60,7 +60,7 @@ export function linksOf(N, layouts) {
       links.set(at, link);
     }
   }
-  const saySection = (id, key, other) => say(id, sectionSides[key], other, texts.blueprint.sections[key]);
+  const saySection = (id, key, other) => say(id, sectionSides[key], other, key);
   for (const [id, knot] of Object.entries(N)) {
     for (const { key, groups } of knot.sections ?? []) {
       for (const { rows } of groups) {
@@ -69,8 +69,8 @@ export function linksOf(N, layouts) {
         }
       }
     }
-    for (const { id: other, detail } of knot.removed ?? []) {
-      say(id, removedLink, other, detail, true);
+    for (const { id: other, relation } of knot.removed ?? []) {
+      say(id, removedLink, other, relation, true);
     }
   }
   // A knot of a view below another, with the section of the knot above that says it, is what that knot says of itself.

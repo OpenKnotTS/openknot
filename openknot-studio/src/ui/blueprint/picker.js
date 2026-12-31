@@ -1,4 +1,5 @@
 import { texts } from "../../texts/index.ts";
+import { closedByEscape } from "../keys.ts";
 
 const root = document.getElementById("kind-picker"),
   button = root.querySelector(".picker-button"),
@@ -93,18 +94,13 @@ export function mountPicker(onChoose) {
       open();
     }
   });
-  // Escape closes the dropdown that is open, wherever the focus is, and does nothing else: it is not Back.
-  document.addEventListener(
-    "keydown",
-    (event) => {
-      if (event.key === "Escape" && isOpen()) {
-        consume(event);
-        close();
-        button.focus();
-      }
+  closedByEscape("picker", {
+    isOpen,
+    close: () => {
+      close();
+      button.focus();
     },
-    true,
-  );
+  });
   list.addEventListener("keydown", keydown);
   // The focus that goes to something else, by the keyboard, closes the dropdown.
   popover.addEventListener("focusout", ({ relatedTarget }) => {

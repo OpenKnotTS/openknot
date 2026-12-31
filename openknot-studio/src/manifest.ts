@@ -1,10 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
+import type { Inputs } from "./analysis-inputs.ts";
+import { isMissing } from "./missing.ts";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 /** A `package.json` that cannot be read as the JSON object of a manifest. The workspace has something that Studio cannot go on without. */
 class ManifestError extends Error {}
-
-const missing = new Set(["ENOENT", "ENOTDIR"]);
 
 /**
  * The manifest in a file: nothing where there is no such file, and an error that names the file for any other failure
@@ -15,7 +15,7 @@ export function readManifest(file: string): Record<string, any> | undefined {
   try {
     text = readFileSync(file, "utf8");
   } catch (error) {
-    if (missing.has((error as NodeJS.ErrnoException).code ?? "")) {
+    if (isMissing(error)) {
       return undefined;
     }
     throw error;
@@ -35,17 +35,154 @@ export function readManifest(file: string): Record<string, any> | undefined {
   return manifest;
 }
 
-/**
- * The nearest folder, from `dir` up, that has a package.json: the package that a file belongs to, or nothing for a file that no
- * manifest is above. `known` is what the caller has found already, so that each folder is looked up once for a snapshot.
- */
-export function packageDirectory(dir: string, known: Map<string, string | undefined>): string | undefined {
+/** Possible entry files for a package export. The checker confirms the active condition. */
+function packagePaths(value: unknown): string[] {
+  if (typeof value === "string") {
+    return [value];
+  }
+  return value && typeof value === "object" ? Object.values(value).flatMap(packagePaths) : [];
+}
+
+/** Select the exact export before the most specific matching pattern. */
+function packageExportKey(table: Record<string, unknown>, subpath: string): string | undefined {
+  if (Object.hasOwn(table, subpath) && !subpath.includes("*") && !subpath.endsWith("/")) {
+    return subpath;
+  }
+  let best: { pattern: string; prefix: string; suffix: string } | undefined;
+  for (const pattern of Object.keys(table)) {
+    const [prefix, suffix, extra] = pattern.split("*");
+    if (
+      prefix !== undefined &&
+      suffix !== undefined &&
+      extra === undefined &&
+      subpath.length > prefix.length + suffix.length &&
+      subpath.startsWith(prefix) &&
+      subpath.endsWith(suffix) &&
+      (!best || prefix.length > best.prefix.length || (prefix === best.prefix && pattern.length > best.pattern.length))
+    ) {
+      best = { pattern, prefix, suffix };
+    }
+  }
+  return best?.pattern;
+}
+
+function packageEntries(table: Record<string, unknown>, subpath: string): string[] {
+  const key = packageExportKey(table, subpath);
+  if (!key || key === subpath) {
+    return key ? packagePaths(table[key]) : [];
+  }
+  const [prefix, suffix] = key.split("*");
+  const wildcard = subpath.slice(prefix!.length, subpath.length - suffix!.length);
+  return packagePaths(table[key]).map((path) => path.replaceAll("*", () => wildcard));
+}
+
+/** The packages that an analysis looks at: what is asked of a folder is looked up once. */
+export class Packages {
+  readonly #manifests = new Map<string, ReturnType<typeof readManifest>>();
+  readonly #directories = new Map<string, string | undefined>();
+  readonly #owners = new Map<string, string | undefined>();
+  readonly #installed = new Map<string, string | undefined>();
+  readonly #inputs: Inputs | undefined;
+
+  constructor(inputs?: Inputs) {
+    this.#inputs = inputs;
+  }
+
+  /** The manifest that is in a folder. */
+  manifest(dir: string): ReturnType<typeof readManifest> {
+    if (!this.#manifests.has(dir)) {
+      const path = join(dir, "package.json");
+      if (existsSync(path)) {
+        this.#inputs?.add(path);
+      }
+      this.#manifests.set(dir, readManifest(path));
+    }
+    return this.#manifests.get(dir);
+  }
+
+  /**
+   * The nearest folder, from `dir` up, that has a package.json: the package that a file belongs to, or nothing for a file that no
+   * manifest is above.
+   */
+  directory(dir: string): string | undefined {
+    return nearest(dir, this.#directories, (folder) => existsSync(join(folder, "package.json")));
+  }
+
+  /**
+   * The nearest folder, from `dir` up, whose manifest has a name. One that has none is of no package of its own: it says how the files
+   * below it are loaded (`{"type":"module"}` in the output of a build).
+   */
+  owner(dir: string): string | undefined {
+    return nearest(dir, this.#owners, (folder) => this.manifest(folder)?.name !== undefined);
+  }
+
+  /** The name of the package that the files of a folder are of. */
+  name(dir: string): string | undefined {
+    const directory = this.owner(dir);
+    const name = directory === undefined ? undefined : this.manifest(directory)?.name;
+    return typeof name === "string" ? name : undefined;
+  }
+
+  /**
+   * The package that a specifier names for the files of a folder, by its folder, and the paths in it that may be what the specifier
+   * names, whatever the conditions of the import are.
+   */
+  named(dir: string, specifier: string): { directory: string; paths: string[] } | undefined {
+    const own = this.directory(dir);
+    const name = specifier.split("/", specifier.startsWith("@") ? 2 : 1).join("/");
+    const internal = specifier.startsWith("#");
+    const directory = internal || (own && this.manifest(own)?.name === name) ? own : this.#installedAt(dir, name);
+    if (directory === undefined) {
+      return undefined;
+    }
+    const { exports, imports, types, main } = this.manifest(directory) ?? {};
+    const subpath = `.${specifier.slice(name.length)}`;
+    const paths = internal
+      ? packageEntries(imports ?? {}, specifier)
+      : exports && typeof exports === "object" && Object.keys(exports).some((key) => key.startsWith("."))
+        ? packageEntries(exports, subpath)
+        : exports !== undefined
+          ? subpath === "."
+            ? packagePaths(exports)
+            : []
+          : subpath === "."
+            ? [types, main, "./index.js"].filter((path) => typeof path === "string")
+            : [subpath];
+    return { directory, paths };
+  }
+
+  /** The real folder of the package that is installed under a name for the files of a folder. */
+  #installedAt(dir: string, name: string): string | undefined {
+    const known = this.#installed;
+    const key = `${dir}\0${name}`;
+    if (!known.has(key)) {
+      const modules = join(dir, "node_modules");
+      const path = join(modules, name);
+      const parent = dirname(dir);
+      const directory = existsSync(path)
+        ? realpathSync(path)
+        : dir === parent
+          ? undefined
+          : this.#installedAt(parent, name);
+      if (directory === undefined) {
+        // A package that is installed nowhere may be installed in any of these folders later.
+        this.#inputs?.add(existsSync(modules) ? path : modules);
+      }
+      known.set(key, directory);
+    }
+    return known.get(key);
+  }
+}
+
+/** The nearest folder, from `dir` up, that something is true of. `known` is what was found for the folders on the way. */
+function nearest(
+  dir: string,
+  known: Map<string, string | undefined>,
+  is: (dir: string) => boolean,
+): string | undefined {
   if (!known.has(dir)) {
     const parent = dirname(dir);
-    known.set(
-      dir,
-      existsSync(join(dir, "package.json")) ? dir : dir === parent ? undefined : packageDirectory(parent, known),
-    );
+    known.set(dir, is(dir) ? dir : dir === parent ? undefined : nearest(parent, known, is));
   }
   return known.get(dir);
 }

@@ -133,8 +133,8 @@ test("review filters never change positions or forms", () => {
   const layers = layersOf([1, 6, 48, 192]);
   const plain = look(slot, layers, front);
   for (const visibility of ["all", "blur", "hide"]) {
-    for (const status of [null, "ok", "change", "remove"]) {
-      const review = { visibility, planning: true, enabled: { ok: false, change: true, remove: false } };
+    for (const status of [null, "ok", "modify", "remove"]) {
+      const review = { visibility, planning: true, enabled: { ok: false, modify: true, remove: false } };
       const target = look(slot, layers, front, emphasisOf(status, review), status);
       assert.deepEqual(target.p, plain.p);
       assert.equal(target.form, plain.form);
@@ -278,7 +278,7 @@ test("a layer is as much wider on the screen whatever the viewport and the depth
 });
 
 test("review emphasis and peek preserve the laid point and only peek lifts a dot to knot form", () => {
-  const enabled = { ok: true, change: true, new: true, remove: false };
+  const enabled = { ok: true, modify: true, new: true, remove: false };
   const all = { visibility: "all", enabled };
   assert.equal(emphasisOf("new", null), "plain");
   assert.equal(emphasisOf(null, { ...all, visibility: "hide" }), "hidden");

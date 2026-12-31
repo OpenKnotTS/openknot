@@ -1,29 +1,20 @@
 import { inputKinds } from "../../graph.ts";
 import { texts } from "../../texts/index.ts";
+import { listedKind } from "../categories.ts";
 import { columnPitch, firstRowDrop, labelRise, rowPitch, tallestBox } from "../knot-size.ts";
 import { PAGE_SIZE, byKind, kindPoints, pageGrid, sidePoints, unitsColumn } from "../layout-grid.ts";
 import { VIEW_MARGIN } from "../view-margin.ts";
 import { add, clamp } from "./math.js";
-import {
-  boxOf,
-  graphKey,
-  hierarchy,
-  holdersOf,
-  kindOfType,
-  metaOf,
-  pathKeys,
-  sectionOrder,
-  sectionSides,
-} from "./model.js";
+import { boxOf, graphKey, hierarchy, holdersOf, metaOf, pathKeys, sectionOrder, sectionSides } from "./model.js";
 import { S } from "./state.js";
 
 // The knots that a knot of a view stands for: itself, or the knots of the group or the composition that it is, to any depth.
 const leavesOf = (ref) => (ref.members?.length ? ref.members.flatMap(leavesOf) : [ref]);
 
-/** The kind of the knots that a knot of a view stands for, and how many they are: `ref` has an `id` and its `members`. */
+/** The kind that the knots are listed by that a knot of a view stands for, and how many they are: `ref` has an `id` and its `members`. */
 export function standsFor(ref) {
   const leaves = leavesOf(ref);
-  return { kind: kindOfType(S.N[leaves[0].id]?.type), count: leaves.length };
+  return { kind: listedKind(S.N[leaves[0].id] ?? {}), count: leaves.length };
 }
 
 /**

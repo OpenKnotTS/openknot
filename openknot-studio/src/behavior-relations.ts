@@ -1,16 +1,10 @@
-import {
-  aliasTarget,
-  isDeclaredBy,
-  isSameType,
-  openKnotApi,
-  shorthandValue,
-  symbolAt,
-  unwrapExpression,
-} from "./api-symbols.ts";
+import { finalSymbol, isDeclaredBy, isSameType, openKnotApi, shorthandValue, symbolAt } from "./api-symbols.ts";
 import type { ErrorRelation, EventRelation, Field, Source } from "./graph.ts";
+import { unwrapExpression } from "./syntax.ts";
 import {
   isCallExpression,
   isComputedPropertyName,
+  isFunctionDeclaration,
   isFunctionLikeDeclaration,
   isIdentifier,
   isIntersectionTypeNode,
@@ -18,22 +12,15 @@ import {
   isTypeLiteralNode,
   isUnionTypeNode,
   isMethodDeclaration,
-  isNoSubstitutionTemplateLiteral,
-  isNumericLiteral,
-  isObjectLiteralExpression,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isPropertySignatureDeclaration,
   isShorthandPropertyAssignment,
-  isSpreadAssignment,
-  isStringLiteral,
   isTypeAliasDeclaration,
   isTypeQueryNode,
   isTypeReferenceNode,
   isVariableDeclaration,
-  isVariableDeclarationList,
   isVariableStatement,
-  NodeFlags,
   SyntaxKind,
 } from "typescript/unstable/ast";
 import type {
@@ -75,7 +62,7 @@ function literalsOf(project: Project, type: Type, name: string): string[] {
 const declaredBy = (type: Type) => type.getAliasSymbol() ?? type.getSymbol();
 
 /**
- * The function that a `run` property names, and the types that it returns. `site` is what the checker types the function
+ * The function that a `run` is or that its property names, and the types that it returns. `site` is what the checker types the function
  * at; `body` is what to read its `success()` and `failure()` calls in: the function itself when `run` is one (an arrow, a
  * function expression, or a method), and otherwise the function that `run` refers to, through imports and shorthand, when
  * that is a function that the workspace declares. A function that a declaration file declares has no body to read.
@@ -84,10 +71,10 @@ function returnedBy(project: Project, run: Node) {
   const { checker } = project;
   const site = isPropertyAssignment(run)
     ? run.initializer
-    : isMethodDeclaration(run)
+    : isMethodDeclaration(run) || isFunctionDeclaration(run) || isShorthandPropertyAssignment(run)
       ? run.name
-      : isShorthandPropertyAssignment(run)
-        ? run.name
+      : isFunctionLikeDeclaration(run)
+        ? run
         : undefined;
   const type = site && checker.getTypeAtLocation(site);
   const returned = type
@@ -100,7 +87,7 @@ function returnedBy(project: Project, run: Node) {
 
 /** The function that holds the code of a `run`: see `returnedBy`. */
 function bodyOf(project: Project, run: Node, site: Node): Node | undefined {
-  if (isMethodDeclaration(run)) {
+  if (isFunctionLikeDeclaration(run)) {
     return run;
   }
   const written = unwrapExpression(site);
@@ -113,9 +100,9 @@ function bodyOf(project: Project, run: Node, site: Node): Node | undefined {
   const symbol = isShorthandPropertyAssignment(run)
     ? shorthandValue(project, run)
     : symbolAt(project, isPropertyAccessExpression(written) ? written.name : written);
-  const declaration = declarationsOf(
-    symbol && symbol.flags & SymbolFlags.Alias ? aliasTarget(project, symbol) : symbol,
-  ).find((found) => !found.getSourceFile().isDeclarationFile);
+  const declaration = declarationsOf(finalSymbol(project, symbol)).find(
+    (found) => !found.getSourceFile().isDeclarationFile,
+  );
   if (!declaration) {
     return undefined;
   }
@@ -236,7 +223,7 @@ function flowArgument(
     return undefined;
   }
   const symbol = type.getSymbol();
-  return symbol?.name === port && isDeclaredBy(symbol, "@openknot-ts/flow")
+  return symbol?.name === port && isDeclaredBy(project, symbol, "@openknot-ts/flow")
     ? checker.getTypeArguments(type)[index]
     : undefined;
 }
@@ -281,17 +268,15 @@ export function returnedValues(
   const annotation = body && isFunctionLikeDeclaration(body) ? body.type : undefined;
   const found = new Set<VariableDeclaration>();
   const seen = new Set<Node>();
-  const resolved = (symbol: Symbol | undefined) =>
-    symbol && symbol.flags & SymbolFlags.Alias ? aliasTarget(project, symbol) : symbol;
   const visit = (node: Node): void => {
     if (isTypeQueryNode(node)) {
-      for (const declaration of declarationsOf(resolved(symbolAt(project, node.exprName as Node)))) {
+      for (const declaration of declarationsOf(finalSymbol(project, symbolAt(project, node.exprName as Node)))) {
         if (isVariableDeclaration(declaration) && !declaration.getSourceFile().isDeclarationFile) {
           found.add(declaration);
         }
       }
     } else if (isTypeReferenceNode(node)) {
-      for (const declaration of declarationsOf(resolved(symbolAt(project, node.typeName as Node)))) {
+      for (const declaration of declarationsOf(finalSymbol(project, symbolAt(project, node.typeName as Node)))) {
         // A type that refers to itself is looked at once.
         if (
           isTypeAliasDeclaration(declaration) &&
@@ -400,7 +385,7 @@ export function modelsOfOutcome(
   const states = models.flatMap((declaration) => {
     const type = checker.getTypeAtLocation(declaration.name);
     const alias = type?.getAliasSymbol();
-    if (!type || alias?.name !== "Model" || !isDeclaredBy(alias, "@openknot-ts/behavior")) {
+    if (!type || alias?.name !== "Model" || !isDeclaredBy(project, alias, "@openknot-ts/behavior")) {
       return [];
     }
     const [declared] = type.getAliasTypeArguments() ?? [];
@@ -631,19 +616,14 @@ function outputFields(project: Project, outputs: readonly Type[]): Field[] | und
  * The declaration of an `error()` call that a symbol stands for, directly or through `typeof` in a type alias, or in
  * what an interface extends.
  */
-function factoryOf(
-  project: Project,
-  symbol: Symbol | undefined,
-  seen = new Set<Node>(),
-): VariableDeclaration | undefined {
-  const resolved = symbol && symbol.flags & SymbolFlags.Alias ? aliasTarget(project, symbol) : symbol;
-  for (const declaration of declarationsOf(resolved)) {
+function factoryOf(project: Project, symbol: Symbol | undefined, seen = new Set<Node>()): ErrorDefinition | undefined {
+  for (const declaration of declarationsOf(finalSymbol(project, symbol))) {
     // A type that refers to itself, through `typeof` or what it extends, is looked at once.
     if (seen.has(declaration)) {
       continue;
     }
     seen.add(declaration);
-    if (isVariableDeclaration(declaration) && isErrorFactory(project, declaration.initializer)) {
+    if (isVariableDeclaration(declaration) && isErrorDefinition(project, declaration)) {
       return declaration;
     }
     const aliased =
@@ -652,7 +632,7 @@ function factoryOf(
       declaration.kind === SyntaxKind.InterfaceDeclaration
         ? [...((declaration as InterfaceDeclaration).heritageClauses ?? [])]
         : [];
-    let found: VariableDeclaration | undefined;
+    let found: ErrorDefinition | undefined;
     const visit = (node: Node): void => {
       if (node.kind === SyntaxKind.TypeQuery && !found) {
         found = factoryOf(project, symbolAt(project, (node as TypeQueryNode).exprName as Node), seen);
@@ -667,9 +647,19 @@ function factoryOf(
   return undefined;
 }
 
-function isErrorFactory(project: Project, node: Node | undefined): node is CallExpression {
-  const api = node && isCallExpression(node) ? openKnotApi(project, node.expression) : undefined;
-  return api?.package === "@openknot-ts/behavior" && api.name === "error";
+/** The declaration of a variable that an `error()` call defines. */
+export type ErrorDefinition = VariableDeclaration & { readonly initializer: CallExpression };
+
+function isErrorDefinition(project: Project, declaration: VariableDeclaration): declaration is ErrorDefinition {
+  const { initializer } = declaration;
+  const api = initializer && isCallExpression(initializer) && openKnotApi(project, initializer.expression);
+  return !!api && api.package === "@openknot-ts/behavior" && api.name === "error";
+}
+
+/** The type that an `error()` call names, as the checker types it: what a constant holds is told as what is written there. */
+function namedType(project: Project, { initializer: call }: ErrorDefinition): string | undefined {
+  const type = call.arguments[0] && project.checker.getTypeAtLocation(call.arguments[0]);
+  return type?.isStringLiteralType() ? type.value : undefined;
 }
 
 /**
@@ -677,130 +667,23 @@ function isErrorFactory(project: Project, node: Node | undefined): node is CallE
  * several define stands for none of them, so it is for the caller to see how many there are.
  */
 export function errorDefinitions(sources: Iterable<{ source: SourceFile; project: Project }>) {
-  const found = new Map<string, VariableDeclaration[]>();
+  const found = new Map<string, ErrorDefinition[]>();
   for (const { source, project } of sources) {
     for (const statement of source.statements) {
       if (!isVariableStatement(statement)) {
         continue;
       }
       for (const declaration of statement.declarationList.declarations) {
-        const call = declaration.initializer;
-        const type = call && isCallExpression(call) ? call.arguments[0] : undefined;
-        if (type && isStringLiteral(type) && isErrorFactory(project, call)) {
-          const definitions = found.get(type.text) ?? [];
-          definitions.push(declaration);
-          found.set(type.text, definitions);
+        if (isErrorDefinition(project, declaration)) {
+          const type = namedType(project, declaration);
+          if (type !== undefined) {
+            found.set(type, [...(found.get(type) ?? []), declaration]);
+          }
         }
       }
     }
   }
   return found;
-}
-
-/**
- * The `const` declaration that an identifier stands for: through a shorthand property, which names the value that it
- * takes, and through an import, which names what the other module exports.
- */
-function constantOf(project: Project, node: Node): VariableDeclaration | undefined {
-  const symbol =
-    isShorthandPropertyAssignment(node.parent) && node.parent.name === node
-      ? shorthandValue(project, node.parent)
-      : symbolAt(project, node);
-  const declaration = declarationsOf(
-    symbol && symbol.flags & SymbolFlags.Alias ? aliasTarget(project, symbol) : symbol,
-  ).find(isVariableDeclaration);
-  return declaration?.initializer &&
-    isVariableDeclarationList(declaration.parent) &&
-    declaration.parent.flags & NodeFlags.Const
-    ? declaration
-    : undefined;
-}
-
-/** What a value that the options of an `error()` call give is when it is read from the source: it is true, or not, or not known. */
-type Reading = boolean | undefined;
-
-/**
- * The value of `expected` in options that are an expression: an object literal, or a constant that is one, through
- * parentheses, `as` and `satisfies`. The runtime takes an error as expected only when it is `true`, so any other value
- * that is read, and options without `expected`, are `false`. A value that the source does not say (a spread, a computed
- * key, a call, a variable that can change) is `undefined`, and is not guessed.
- */
-function expectedIn(project: Project, input: Node, seen = new Set<Node>()): Reading {
-  const node = unwrapExpression(input);
-  if (seen.has(node)) {
-    return undefined;
-  }
-  seen.add(node);
-  if (isIdentifier(node)) {
-    if (node.text === "undefined") {
-      return false;
-    }
-    const declaration = constantOf(project, node);
-    return declaration ? expectedIn(project, declaration.initializer!, seen) : undefined;
-  }
-  if (!isObjectLiteralExpression(node)) {
-    return undefined;
-  }
-  let expected: Reading = false;
-  for (const property of node.properties) {
-    if (isSpreadAssignment(property)) {
-      return undefined;
-    }
-    if (!isPropertyAssignment(property) && !isShorthandPropertyAssignment(property)) {
-      // A method or an accessor of a name that is not told does not say what the value is.
-      if (!property.name || isComputedPropertyName(property.name) || propertyName(property.name) === "expected") {
-        return undefined;
-      }
-      continue;
-    }
-    if (isComputedPropertyName(property.name)) {
-      return undefined;
-    }
-    if (propertyName(property.name) !== "expected") {
-      continue;
-    }
-    expected = valueOf(project, isPropertyAssignment(property) ? property.initializer : property.name, seen);
-  }
-  return expected;
-}
-
-const propertyName = (name: Node) =>
-  isIdentifier(name) || isStringLiteral(name) || isNoSubstitutionTemplateLiteral(name) ? name.text : undefined;
-
-/** The value of the `expected` property: true, another value that is read (which is `false`), or not known. */
-function valueOf(project: Project, input: Node, seen: Set<Node>): Reading {
-  const node = unwrapExpression(input);
-  if (node.kind === SyntaxKind.TrueKeyword) {
-    return true;
-  }
-  if (
-    node.kind === SyntaxKind.FalseKeyword ||
-    node.kind === SyntaxKind.NullKeyword ||
-    isNumericLiteral(node) ||
-    isStringLiteral(node) ||
-    isNoSubstitutionTemplateLiteral(node)
-  ) {
-    return false;
-  }
-  if (isIdentifier(node)) {
-    if (node.text === "undefined") {
-      return false;
-    }
-    const declaration = constantOf(project, node);
-    if (declaration && !seen.has(declaration)) {
-      return valueOf(project, declaration.initializer!, new Set(seen).add(declaration));
-    }
-  }
-  return undefined;
-}
-
-/**
- * Whether the options of an `error()` call, its third argument, declare `expected: true`, as the runtime takes them:
- * `false` when they do not (or there are none), and nothing when the source does not say.
- */
-export function declaredExpected(project: Project, call: CallExpression): Reading {
-  const options = call.arguments[2];
-  return options ? expectedIn(project, options) : false;
 }
 
 /** Flatten inline object fields while retaining named parts of an intersection and optional properties. */
@@ -955,6 +838,8 @@ export function operationErrors(
   run: Node,
   /** How many `error()` definitions the workspace has of a type. */
   definitions: (type: string) => number,
+  /** Whether an `error()` definition declares `expected: true`, or nothing when the source does not say. */
+  isExpected: (definition: ErrorDefinition) => boolean | undefined,
 ): ErrorRelation[] {
   const { checker } = project;
   const { body, returned } = returnedBy(project, run);
@@ -990,17 +875,14 @@ export function operationErrors(
     return `${file}:${line}`;
   };
   /** The types that an error is of: the one that its `error()` call names, or those that its type has. */
-  const typesOf = (error: Type, factory: VariableDeclaration | undefined) => {
-    const call = factory?.initializer;
-    return call && isCallExpression(call) && call.arguments[0] && isStringLiteral(call.arguments[0])
-      ? [call.arguments[0].text]
-      : literalsOf(project, error, "type");
+  const typesOf = (error: Type, factory: ErrorDefinition | undefined) => {
+    const named = factory && namedType(project, factory);
+    return named === undefined ? literalsOf(project, error, "type") : [named];
   };
   for (const { error, factory: resolved, syntactic, body } of raised) {
     // The definition that the call of a failure names is the definition. The one that only the type leads to is, when the
     // workspace has no other of its type: alike types are one type, and which of them it is, the type does not tell.
     const factory = syntactic || typesOf(error, resolved).every((type) => definitions(type) < 2) ? resolved : undefined;
-    const call = factory?.initializer;
     // A failure of the body is raised when the result can fail with it: by its type, or by a type that it is assignable
     // to, which is how a result that fails with a wide error type (`TypedError<string>`) takes any typed error.
     const reachable = result.some((failed) => checker.isTypeAssignableTo(error, failed.error));
@@ -1010,7 +892,7 @@ export function operationErrors(
       }
       // Only an `error()` call says where the error is defined: the declaration of an interface or a type that is not
       // one is where its type is written, which the caller finds the definition of by the type, when it is the only one.
-      const expected = call && isCallExpression(call) ? declaredExpected(project, call) : undefined;
+      const expected = factory && isExpected(factory);
       const defined = factory && place(factory);
       // The same definition, reached twice, is the same error. Two, or one and none, say nothing of which it is.
       if (ambiguous.has(type) || (found.has(type) && definedBy.get(type) !== defined)) {

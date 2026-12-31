@@ -1,9 +1,11 @@
+import { texts } from "../src/texts/index.ts";
 import { connectStudioIn, temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
 
 const tool = "studio_source_file";
 const text = `import { command } from "@openknot-ts/flow";\n\nexport const handler = command()({ run: () => 1 });\n`;
@@ -21,10 +23,10 @@ async function workspace(t: TestContext) {
 }
 
 /** What the real server answers to the tool, started in the workspace that it describes. */
-async function call(root: string, path: string) {
+async function call(root: string, path: string, planId?: string) {
   const { client } = await connectStudioIn(root);
   try {
-    return await client.callTool({ name: tool, arguments: { path } });
+    return await client.callTool({ name: tool, arguments: { path, ...(planId === undefined ? {} : { planId }) } });
   } finally {
     await client.close();
   }
@@ -51,11 +53,18 @@ test("the tool returns the whole text of a file of the workspace and its absolut
 
   const relative = await call(root, "src/handler.ts");
   assert.equal(relative.isError, undefined, failure(relative));
-  assert.deepEqual(relative.structuredContent, { path: real, text });
+  assert.deepEqual(relative.structuredContent, { path: real, uri: pathToFileURL(real).href, text });
   assert.deepEqual(relative.content, [{ type: "text", text }]);
 
   const absolute = await call(root, join(root, "src", "handler.ts"));
-  assert.deepEqual(absolute.structuredContent, { path: real, text });
+  assert.deepEqual(absolute.structuredContent, { path: real, uri: pathToFileURL(real).href, text });
+});
+
+test("the tool reads a file for a plan only when the plan is there", async (t) => {
+  const { root } = await workspace(t);
+  const unknown = await call(root, "src/handler.ts", "no-such-plan");
+  assert.equal(unknown.isError, true);
+  assert.equal(failure(unknown), texts.plans.unknown);
 });
 
 test("the tool does not read a file that is outside the workspace, whichever way the path leads out", async (t) => {

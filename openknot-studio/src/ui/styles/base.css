@@ -5,6 +5,10 @@
 * {
   box-sizing: border-box;
 }
+/* What is hidden is not there, however it is laid out when it is. */
+[hidden] {
+  display: none !important;
+}
 body {
   margin: 0;
   background: var(--bg);
@@ -16,7 +20,7 @@ button {
   color: inherit;
   cursor: pointer;
 }
-:is(button, input, select, textarea):focus-visible {
+:is(button, input, select, textarea, summary):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

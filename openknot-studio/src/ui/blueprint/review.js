@@ -8,7 +8,7 @@ import { emphasisOf } from "./scene/look.js";
 import { S } from "./state.js";
 
 const reviewStatusEnabled = Object.fromEntries(reviewStatuses.map((status) => [status, true]));
-const filterInput = () => ({ visibility: S.reviewVisibility, enabled: reviewStatusEnabled });
+const filterInput = () => ({ visibility: reviewFilter.value, enabled: reviewStatusEnabled });
 
 export function reviewHidden(status) {
   return S.graphMode !== focusMode && emphasisOf(status, filterInput()) === "hidden";
@@ -32,8 +32,7 @@ export function revealPlanKnot(id) {
   const key = status ?? "ok";
   reviewStatusEnabled[key] = true;
   reviewStatusFilters.querySelector(`[data-review-status="${key}"]`).checked = true;
-  if (key === "ok" && S.reviewVisibility === "hide") {
-    S.reviewVisibility = "all";
+  if (key === "ok" && reviewFilter.value === "hide") {
     reviewFilter.value = "all";
   }
   return true;
@@ -47,7 +46,7 @@ export function syncReview() {
   const on = planning();
   if (on && !filtering) {
     // A plan marks its knots and keeps each sharp, so it opens on Show all, and Blur others blurs only the knots that it does not mark.
-    S.reviewVisibility = reviewFilter.value = "all";
+    reviewFilter.value = "all";
     for (const input of reviewStatusFilters.querySelectorAll("input")) {
       input.checked = true;
       reviewStatusEnabled[input.dataset.reviewStatus] = true;
@@ -77,7 +76,8 @@ export function openPlan(on) {
 }
 
 export function mountReview() {
-  for (const [status, text] of Object.entries(texts.engine.reviewFilter)) {
+  for (const status of reviewStatuses) {
+    const text = texts.engine.reviewFilter[status];
     const label = document.createElement("label");
     label.className = "review-filter-label";
     const caption = document.createElement("span");
@@ -103,7 +103,6 @@ export function mountReview() {
     applyFilter();
   });
   reviewFilter.addEventListener("change", () => {
-    S.reviewVisibility = reviewFilter.value;
     syncReview();
     applyFilter();
   });

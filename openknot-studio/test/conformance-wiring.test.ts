@@ -91,6 +91,7 @@ test("an approved declaration and a model of its name each require a change", as
         identities: [referenceTo(context, "operation", "useLedger")],
         does: "Reads the new model.",
         contract: { input },
+        add: [{ rel: "models", to: ["Ledger"] }],
       },
     ];
   const addModel = (text: string) =>
@@ -103,7 +104,13 @@ test("an approved declaration and a model of its name each require a change", as
       .replace("success(input.amount)", "success(Ledger.amount(input))");
   const onlyModel = await judge(root, selection, await patchOf(root, addModel, app), planned("{ amount: number }"));
   assert.deepEqual(onlyModel.conformance?.missing, [
-    texts.architecture.missing("modify", "declaration", "Ledger", texts.architecture.missingDeclarationChange),
+    texts.architecture.missing(
+      "modify",
+      "declaration",
+      "Ledger",
+      texts.architecture.missingDeclarationChange,
+      "app.ts",
+    ),
   ]);
   const merged = (text: string) =>
     text
@@ -256,6 +263,11 @@ test("a type that a second project reads through the generated output is not exc
       }),
       "a/dist/types.d.ts": type,
     },
+    "the output of a project that names no root": {
+      "a/tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./src" }] }),
+      "a/src/tsconfig.json": JSON.stringify({ compilerOptions: { declaration: true, outDir: "../dist" } }),
+      "a/dist/types.d.ts": type,
+    },
   };
   const second = {
     "a/src/types.ts": type,
@@ -307,7 +319,7 @@ test("a type that a second project reads through the generated output is not exc
         );
         assert.deepEqual(strays(report.conformance), ["a/src/types.ts:1 (removed)", "a/src/types.ts:1"]);
         assert.deepEqual(report.conformance.missing, [
-          texts.architecture.missing("modify", "guard", "policy", texts.architecture.missingChange),
+          texts.architecture.missing("modify", "guard", "policy", texts.architecture.missingChange, "app.ts"),
         ]);
       });
     }
@@ -600,7 +612,7 @@ test("a file that is renamed with its node is a node removed and a node added, a
   const report = await judge(root, selection, patch, [policyKnot]);
 
   assert.ok(strays(report.conformance).length);
-  assert.ok(report.conformance.missing.includes("modify guard policy: the node is removed"));
+  assert.ok(report.conformance.missing.includes("modify guard policy (guards.ts): the node is removed"));
 });
 
 test("an import of a module that the checkout has is not a package, whatever the folder or the spelling is", async (t) => {
@@ -626,6 +638,7 @@ test("a file of the checkout is not a package, by whatever path or link it is re
   const built = {
     ".gitignore": "node_modules\ndist\n",
     "side.ts": side,
+    "..side/side.ts": side,
     "lib/package.json": packageManifest({ name: "lib", type: "module", exports: "./dist/index.js" }),
     "lib/src/index.ts": "export const tag = 1;\n",
     "lib/dist/index.js": side,
@@ -643,9 +656,10 @@ test("a file of the checkout is not a package, by whatever path or link it is re
     const report = await judge(root, selection, await patchOf(root, edit), [policyKnot]);
     assert.deepEqual(strays(report.conformance), ["app.ts:4"], specifier);
   };
-  // The relative path is the control; the others reach the same files by the real path of the checkout, by a URL, and
+  // The relative paths are the control, one of them in a folder whose name begins as the way out does; the others reach the same files by the real path of the checkout, by a URL, and
   // by the output of a package of the workspace that Git ignores, which the snapshot links in.
   await through("./side.ts");
+  await through("./..side/side.ts");
   await through(join(real, "side.ts"));
   await through(pathToFileURL(join(real, "side.ts")).href);
   await through("./lib/dist/index.js");
@@ -730,6 +744,20 @@ test("a require is covered by what it takes, one statement by one, and only from
   };
   for (const [line, expected] of requires) {
     assert.equal(await uncoveredBy(t, "r.cts", lines, `${lines}${line}\n`, () => undefined, extra), expected, line);
+  }
+});
+
+test("a call of a `require` that the file declares runs what it declares, and is not covered as the module system's is", async (t) => {
+  const own = "declare const load: (name: string) => unknown;\nconst require = (name: string) => load(name);\n";
+  for (const [declared, expected] of [
+    ["", 0],
+    [own, 1],
+  ] as const) {
+    const lines = `import { defineApplication, runApplication, unit } from "@openknot-ts/wire";
+runApplication(defineApplication({ inputs: [] }));
+const knot = unit({ factory: () => fs });
+${declared}`;
+    assert.equal(await uncoveredBy(t, "r.cts", lines, `${lines}const fs = require("node:fs");\n`), expected, declared);
   }
 });
 
@@ -1229,6 +1257,7 @@ runApplication(defineApplication({ inputs: [carrier, first, second, dep] }));
       name: "first",
       description: "Needs the dependency.",
       target: { kind: "unit", name: "first" },
+      links: [{ to: { kind: "unit", name: "dep" }, relation: "requirements" }],
     },
     {
       action: "modify",
@@ -1391,7 +1420,7 @@ for (const [scenario, app, edit, knots] of [
     (text: string) => text.replace("handler: h1", "handler: h2"),
     [
       ["remove", "command", "h1"],
-      ["modify", "expose", "endpoint"],
+      ["modify", "expose", "endpoint", { to: { kind: "command", name: "h2" }, relation: "handler" }],
     ],
   ],
   [
@@ -1410,14 +1439,14 @@ for (const [scenario, app, edit, knots] of [
       root,
       selection,
       await patchOf(root, edit, app),
-      knots.map(([action, kind, name]) => ({
+      knots.map(([action, kind, name, link]) => ({
         action,
         kind,
         name,
         description: `${action} ${name}.`,
         target: { kind, name },
-        // The only link that it has is to the knot that goes.
-        links: [],
+        // The link that it had is to the knot that goes.
+        links: link ? [link] : [],
       })),
     );
     assert.deepEqual(report.conformance.missing, []);

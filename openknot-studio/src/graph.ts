@@ -1,5 +1,4 @@
 import type { Selection } from "./application-graph.ts";
-import { nodeIdentity } from "./identity.ts";
 import { texts } from "./texts/index.ts";
 
 type Dependency = { name: string; id?: number; optional: boolean };
@@ -139,16 +138,13 @@ export type ContainerEntry = {
 /** What names a selection: the target by its ID, with the container of a Flow when it has one. */
 export const selectionKey = ({ applicationId, container }: Selection) =>
   container === undefined ? applicationId : JSON.stringify([applicationId, container]);
-/** The arguments of the tools that name a selection, which are what a selection is and no more. A proposal hands them to the host as data. */
-export const selectionArguments = ({ applicationId, container }: Selection): Selection => ({
-  applicationId,
-  ...(container === undefined ? {} : { container }),
-});
+/** What the analysis could not settle: what it says of it, and the code that it says it of. */
+export type Problem = { message: string; source?: Source };
 export type Graph = {
   /** The workspace that the files of the graph are in, as an absolute path. */
   root?: string;
   definitions: GraphNode[];
-  problems: string[];
+  problems: Problem[];
   inputs?: number[];
   /** The sources listed as inputs, with each composition kept as a group. `inputs` holds the effective ports. */
   declaredInputs?: number[];
@@ -202,40 +198,8 @@ export const nodeName = (node: GraphNode) =>
   node.location?.name ?? (node.names.join(", ") || texts.graph.unnamed(node.kind));
 /** What a node is called where each node is shown: a node that a factory returns is told from the others that it returns. */
 export const shownName = (node: GraphNode) => node.made ?? nodeName(node);
-/** The nodes of a graph by their identity; an identity that several nodes share names none of them. */
-export function nodesByIdentity(graph: Graph): Map<string, GraphNode> {
-  const found = new Map<string, GraphNode | null>();
-  for (const node of [...graph.definitions, ...(graph.app ? [graph.app] : [])]) {
-    const identity = nodeIdentity(node, graph.root);
-    if (identity !== undefined) {
-      found.set(identity, found.has(identity) ? null : node);
-    }
-  }
-  return new Map([...found].flatMap(([identity, node]) => (node ? [[identity, node] as const] : [])));
-}
-
-/** Match the unique declaration used to locate a knot in the refreshed graph. */
-export function refreshedDeclaration(previous: GraphNode, graph: Graph, prior?: Graph): GraphNode | undefined {
-  if (!previous.location?.declaration) {
-    return undefined;
-  }
-  if (previous.kind === "app") {
-    return graph.app?.location?.file === previous.location.file &&
-      graph.app.location.declaration === previous.location.declaration
-      ? graph.app
-      : undefined;
-  }
-  const sameDeclaration = (node: GraphNode) =>
-    node.kind === previous.kind &&
-    node.instance === previous.instance &&
-    node.location?.file === previous.location!.file &&
-    node.location?.declaration === previous.location!.declaration;
-  if (prior && prior.definitions.filter(sameDeclaration).length !== 1) {
-    return undefined;
-  }
-  const matches = graph.definitions.filter(sameDeclaration);
-  return matches.length === 1 ? matches[0] : undefined;
-}
+/** Every node of a graph, its application last. */
+export const graphNodes = (graph: Graph): GraphNode[] => [...graph.definitions, ...(graph.app ? [graph.app] : [])];
 
 export type CompositionBranch = {
   node: GraphNode;

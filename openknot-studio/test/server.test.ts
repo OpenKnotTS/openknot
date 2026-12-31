@@ -425,7 +425,7 @@ test("MCP graph selects flow and behavior with evidenced factory container relat
   assert.ok(handler?.location && action?.location && adapter?.location);
   assert.equal(handler.dependencies.find((edge) => edge.name === "action")?.id, action.id);
   assert.deepEqual(adapter.references, [handler.id]);
-  assert.ok(graph.problems.some((item) => item.includes("runtimeModule")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("runtimeModule")));
   const selected = await call(flowTarget.id);
   assert.equal(selected.selectedApplicationId, flowTarget.id);
   for (const name of ["handler", "action"]) {

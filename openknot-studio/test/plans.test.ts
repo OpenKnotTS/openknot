@@ -1,4 +1,4 @@
-import { PlanStore, projectRoot } from "../src/plans.ts";
+import { PlanStore, projectRoot, readScreen, readScreens, writeScreen } from "../src/plans.ts";
 import type { PlanRecord } from "../src/plans.ts";
 import { studioDirectory } from "../src/settings-file.ts";
 import { texts } from "../src/texts/index.ts";
@@ -25,9 +25,9 @@ suite("The plans of a workspace", () => {
     const store = new PlanStore(await temporaryWorkspace(t, "studio-plans-"));
     const id = randomUUID();
     assert.equal(await store.read(id), undefined);
-    const first = await store.write(record(id));
+    const first = await store.write(undefined, record(id));
     assert.deepEqual(await store.read(id), first);
-    const second = await store.write(record(id, "Closing roles"));
+    const second = await store.write(first, record(id, "Closing roles"));
     assert.deepEqual([first.revision, second.revision, second.title], [1, 2, "Closing roles"]);
     // It is the user's, and nothing is left beside it.
     const folder = store.folder(id);
@@ -36,23 +36,59 @@ suite("The plans of a workspace", () => {
     assert.equal((await stat(join(folder, "plan.json"))).mode & 0o077, 0);
   });
 
+  test("what is written on a plan that was written since it was read is refused, and drops nothing", async (t) => {
+    const root = await temporaryWorkspace(t, "studio-plans-");
+    // Two servers have a store each.
+    const [store, other] = [new PlanStore(root), new PlanStore(root)];
+    const id = randomUUID();
+    const first = await store.write(undefined, record(id));
+    const second = await other.write(first, record(id, "Closing roles"));
+    const refused = { message: texts.plans.changedSince };
+    await assert.rejects(store.write(first, record(id, "Late")), refused);
+    await assert.rejects(store.write(undefined, record(id, "Begun again")), refused);
+    // Of those that write at the same time one is first, and the others are told.
+    const titles = Array.from({ length: 5 }, (_, at) => `Title ${at}`);
+    const written = await Promise.allSettled(titles.map((title) => store.write(second, record(id, title))));
+    assert.deepEqual(
+      written.map(({ status }) => status),
+      ["fulfilled", ...titles.slice(1).map(() => "rejected")],
+    );
+    assert.deepEqual([(await store.read(id))?.title, (await store.read(id))?.revision], ["Title 0", 3]);
+  });
+
   test("the plans that are not done are told, the last one first, of this workspace alone", async (t) => {
     const store = new PlanStore(await temporaryWorkspace(t, "studio-plans-"));
-    const open = async (of = store) => (await of.open()).map(({ id }) => id);
+    const open = async (of = store) => (await of.open()).plans.map(({ id }) => id);
     assert.deepEqual(await open(), []);
     const [one, two, done, flow] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
-    await store.write({ ...record(done), done: true });
+    await store.write(undefined, { ...record(done), done: true });
     // A chat that only showed a flow planned nothing.
-    await store.write({ ...record(flow), knots: [] });
+    await store.write(undefined, { ...record(flow), knots: [] });
     for (const id of [one, two, one]) {
-      await store.write(record(id));
+      await store.write(await store.read(id), record(id));
       await new Promise((resolve) => setTimeout(resolve, 2));
     }
     assert.deepEqual(await open(), [one, two]);
-    // A plan that cannot be read hides no other.
+    // A plan that cannot be read hides no other, and is told.
     await writeFile(join(store.folder(one), "plan.json"), "{}");
     assert.deepEqual(await open(), [two]);
+    assert.deepEqual((await store.open()).unread, [one]);
     assert.deepEqual(await open(new PlanStore(await temporaryWorkspace(t, "studio-plans-"))), []);
+  });
+
+  test("what several chats show at the same time is all kept, and what one shows again takes the place of what it showed", async (t) => {
+    const directory = await temporaryWorkspace(t, "studio-screens-");
+    const chats = Array.from({ length: 20 }, () => ({ directory, planId: randomUUID() }));
+    await Promise.all([...chats, { directory }].map(writeScreen));
+    const shown = async () => (await readScreens()).filter((screen) => screen.directory === directory);
+    assert.equal((await shown()).length, 21);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const [chat] = chats;
+    await writeScreen({ ...chat!, selection: { applicationId: "static:app" } });
+    assert.deepEqual([(await shown()).length, (await shown())[0]?.planId], [21, chat!.planId]);
+    assert.deepEqual((await readScreen(chat!))?.selection, { applicationId: "static:app" });
+    assert.equal((await readScreen({ directory }))?.planId, undefined);
+    assert.equal(await readScreen({ directory, planId: randomUUID() }), undefined);
   });
 
   test("a folder is known by its real path, and what is no folder is told of", async (t) => {
@@ -69,9 +105,9 @@ suite("The plans of a workspace", () => {
   test("a file that is no plan is told of with where it is, and an ID that is no plan's names no folder", async (t) => {
     const store = new PlanStore(await temporaryWorkspace(t, "studio-plans-"));
     const id = randomUUID();
-    await store.write(record(id));
+    await store.write(undefined, record(id));
     await writeFile(join(store.folder(id), "plan.json"), "{}");
-    await assert.rejects(store.read(id), /plan\.json is not a valid plan/);
+    await assert.rejects(store.read(id), /plan\.json is not valid/);
     await assert.rejects(store.read("../settings"), /No such plan/);
   });
 });

@@ -37,6 +37,7 @@
 #back:disabled {
   display: none;
 }
+/* The panel of the plan is opened and closed here, while the chat has a plan. */
 #plan-toggle[aria-expanded="true"] {
   background: var(--surface);
   border-color: var(--accent);
@@ -63,6 +64,7 @@
   padding: 0;
 }
 .studio-body {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;

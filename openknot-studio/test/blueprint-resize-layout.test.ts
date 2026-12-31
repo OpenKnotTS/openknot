@@ -18,7 +18,7 @@ describe("The knots below an open knot follow the size of the view", { skip }, (
       definitions: [definition(1, "command", "Checkout")],
       plan: planOf([plannedKnot("CheckBalance")]),
     });
-    await studio.locator("#plan-dock .plan-knot").waitFor();
+    await studio.locator("#plan-changes > summary").waitFor();
     assert.equal(await studio.locator("#back").isHidden(), true);
     assert.equal(await studio.locator("#containers-control").isHidden(), true);
     for (const width of [1120, 740, 390]) {
@@ -31,10 +31,10 @@ describe("The knots below an open knot follow the size of the view", { skip }, (
         return {
           overlap: plan.right > graph.left && plan.top < graph.bottom,
           headerFits: rect("#settings-toggle").right <= app.clientWidth,
-          knotVisible: rect("#plan-dock .plan-knot").bottom <= plan.bottom,
+          changesVisible: rect("#plan-changes > summary").bottom <= plan.bottom,
         };
       });
-      assert.deepEqual(bounds, { overlap: false, headerFits: true, knotVisible: true }, String(width));
+      assert.deepEqual(bounds, { overlap: false, headerFits: true, changesVisible: true }, String(width));
     }
     await studio.getByRole("button", { name: "Navigation help" }).click();
     await studio.locator("#navigation-help").waitFor();

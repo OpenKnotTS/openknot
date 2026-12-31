@@ -1,9 +1,10 @@
 import { texts } from "../../texts/index.ts";
+import { closedByEscape } from "../keys.ts";
 import { stage } from "./dom.js";
 import { goesOn } from "./flow.js";
 import { clamp } from "./math.js";
 import { goBack } from "./navigation.js";
-import { selectedCode, sourceCodeView } from "./source.js";
+import { selectedCode, sourceCodeView, sourcePre } from "./source.js";
 import { S } from "./state.js";
 
 // Right-click on the canvas background navigates back one level.
@@ -104,7 +105,7 @@ export function mountMenu() {
   sourceCodeView.addEventListener("contextmenu", (e) => {
     const code = selectedCode();
     if (code) {
-      openNodeMenu(e, code, sourceCodeView);
+      openNodeMenu(e, code, sourcePre);
     }
   });
   for (const button of actions) {
@@ -162,16 +163,5 @@ export function mountMenu() {
       say({ action });
     }
   });
-  // Escape dismisses the menu first, without also navigating the graph.
-  document.addEventListener(
-    "keydown",
-    (e) => {
-      if (e.key === "Escape" && !nodeMenu.hidden) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        closeNodeMenu(true);
-      }
-    },
-    true,
-  );
+  closedByEscape("menu", { isOpen: () => !nodeMenu.hidden, close: () => closeNodeMenu(true) });
 }

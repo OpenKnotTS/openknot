@@ -154,6 +154,8 @@ export async function openPage(
     missing: undefined as string | undefined,
     messages: [] as McpUiMessageRequest["params"][],
     links: [] as string[],
+    /** The files of the workspace that the page asked for whole, by the paths that it asked with. */
+    fileCalls: [] as string[],
     /** Why the host cannot open a link, while it is set. */
     linkFailure: undefined as string | undefined,
     /** The display modes that the page asked for. */
@@ -169,6 +171,8 @@ export async function openPage(
     /** What the host answers to a message: that it took it, unless a test says other. */
     messageAnswer: {} as { isError?: boolean },
     chat,
+    /** While it is set, what holds the answer of what is shown, by the folder that it is asked for. */
+    chatGate: undefined as ((directory: unknown) => Promise<void> | undefined) | undefined,
     /** Why the server cannot tell what the chat shows, while it is set. */
     chatFailure: undefined as string | undefined,
     /** The tools of which a call was cancelled by the page, by name, in the order that it cancelled them. */
@@ -257,11 +261,37 @@ export async function openPage(
         structuredContent: graph ?? { missing: true },
       } satisfies CallToolResult;
     }
+    // A whole file of the workspace, as the server reads it: a few numbered lines stand for its text. For a plan it says what the
+    // plan changed in it: its second line is written, and a line is taken away before its fifth.
+    if (call.name === "studio_source_file") {
+      const path = String(call.arguments?.path);
+      state.fileCalls.push(path);
+      const text = Array.from({ length: 9 }, (_, line) => `// ${path} ${line + 1}`).join("\n");
+      return {
+        content: [],
+        structuredContent: {
+          path: `/${path}`,
+          uri: `file:///${path}`,
+          text,
+          ...(call.arguments?.planId === undefined
+            ? {}
+            : {
+                changes: [
+                  { at: 2, added: 1, removed: [] },
+                  { at: 5, added: 0, removed: ["// taken away"] },
+                ],
+              }),
+        },
+      } satisfies CallToolResult;
+    }
     if (call.name === "studio_kept") {
       await state.keptGate;
     }
     if (call.name === "studio_presentation" && state.chatFailure !== undefined) {
       return { isError: true, content: [{ type: "text", text: state.chatFailure }] } satisfies CallToolResult;
+    }
+    if (call.name === "studio_presentation") {
+      await state.chatGate?.(call.arguments?.directory);
     }
     return (
       chat.answer(call) ??

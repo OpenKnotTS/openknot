@@ -3,6 +3,7 @@ import type { Project } from "../projects.ts";
 import { reasonOf } from "../reason.ts";
 import type { Opened, Presentation } from "../studio.ts";
 import { texts } from "../texts/index.ts";
+import { toolError } from "./tool-error.ts";
 import type { App } from "@modelcontextprotocol/ext-apps";
 
 /** How often the page asks what it is to show, in milliseconds: the server has no way to tell a page by itself. */
@@ -36,6 +37,8 @@ export function followPlan(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   let reading: Promise<void> | undefined;
+  /** What was asked of the folder that the user chose last: the answer of one that was chosen before it is not followed. */
+  let going: ReturnType<typeof ask> | undefined;
 
   async function ask(of: Opened) {
     const result = await app.callServerTool({
@@ -43,7 +46,7 @@ export function followPlan(
       arguments: { ...of, ...(seen === undefined ? {} : { seen }) },
     });
     if (result.isError) {
-      throw new Error(result.content.find((block) => block.type === "text")?.text ?? "");
+      throw toolError(result);
     }
     return result.structuredContent as { state: string } & Partial<Presented>;
   }
@@ -103,9 +106,17 @@ export function followPlan(
     /** The user has the page go to a folder, and it follows that one: its own plan when the folder is that of it. It fails for one that is gone. */
     async goTo(directory: string) {
       const of = directory === opened.directory ? opened : { directory };
-      const answer = await ask(of);
-      followed = of;
-      show(answer);
+      const asked = ask(of);
+      going = asked;
+      const answer = await asked.catch((error: unknown) => {
+        if (going === asked) {
+          throw error;
+        }
+      });
+      if (answer && going === asked) {
+        followed = of;
+        show(answer);
+      }
     },
     stop() {
       stopped = true;

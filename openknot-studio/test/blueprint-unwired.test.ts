@@ -156,7 +156,7 @@ describe("the knots of what nothing in the target wires are a section of their o
     // The graph has no inputs, so that a knot that nothing uses is a root: the exposure, and not what is no start of a flow.
     const { rootLayout } = blueprintData(graphOf(definitions, [3, 5, 6]), entry);
     assert.deepEqual(
-      rootLayout.nodes.filter(({ id }) => ["n1", "n3", "n4", "n5", "n6"].includes(id)).map(({ id }) => id),
+      rootLayout.columns.flat().filter((id) => ["n1", "n3", "n4", "n5", "n6"].includes(id)),
       ["n1"],
     );
   });

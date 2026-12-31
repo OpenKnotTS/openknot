@@ -1,6 +1,4 @@
-import { texts } from "../../texts/index.ts";
-import { labelRise } from "../knot-size.ts";
-import { overviewLayout } from "../layout-grid.ts";
+import { placeOverview } from "../layout-grid.ts";
 import { bindingKeys, childEdges, edgeMap, ensureEdge } from "./edges.js";
 import { groupedRoots, layoutOf } from "./groups.js";
 import { registerLens, registerSaid } from "./lenses.js";
@@ -36,40 +34,20 @@ function register(id, key, parent, root, level, homes, joins) {
   return o;
 }
 
-/** The columns of the overview, laid out as wide as the view is: where the knots, the labels and the plugs lie. */
-function layOutOverview() {
-  const { sides, columns } = overviewLayout(S.rootLayout.columns, S.layoutAspect);
-  const positions = new Map(S.rootLayout.nodes.map(({ id, p }) => [id, p]));
-  for (const [column, { middle, top, nodes }] of columns.entries()) {
-    nodes.forEach(({ id, p }) => Object.assign(positions.get(id), p));
-    const label = S.rootLayout.labels.find((candidate) => candidate.column === column);
-    if (label) {
-      Object.assign(label.p, { x: middle, y: top + labelRise, z: nodes[0].p.z });
-    }
-  }
-  // The plugs wait on either side of the columns.
-  for (const node of S.rootLayout.nodes.filter(({ id }) => S.infrastructure[id])) {
-    node.p.x = (S.infrastructure[node.id].side === "input" ? -1 : 1) * sides;
-  }
-  for (const label of S.rootLayout.labels.filter(({ column }) => column === undefined)) {
-    label.p.x = Math.sign(label.p.x) * sides;
-  }
-}
-
 export function groupViews() {
   const roots = Object.fromEntries(Object.entries(S.graphLayouts).map(([mode, lens]) => [mode, groupedRoots(lens)]));
   return { roots, signature: layoutOf(roots) };
 }
 
 export function build({ roots, signature } = groupViews()) {
-  for (const map of [hierarchy, occurrences, edgeMap, bindingKeys, S.sprites]) {
+  for (const map of [hierarchy, occurrences, edgeMap, bindingKeys]) {
     map.clear();
   }
-  layOutOverview();
+  S.overview = placeOverview(S.rootLayout, S.infrastructure, S.layoutAspect);
   // A root is where its knot is, whichever knot has it below it.
-  const homes = new Map(S.rootLayout.nodes.map(({ id }) => [id, id]));
+  const homes = new Map(S.overview.nodes.map(({ id }) => [id, id]));
   const joins = [];
-  for (const r of S.rootLayout.nodes) {
+  for (const r of S.overview.nodes) {
     register(r.id, r.id, null, r.id, 0, homes, joins);
   }
   for (const [home, key] of joins) {
@@ -110,7 +88,7 @@ export function build({ roots, signature } = groupViews()) {
     // A knot that follows another of the same open knot, as a view follows its handler, has its line from that knot.
     const after = meta.after && hierarchy.get(from).children.find((key) => hierarchy.get(key).id === meta.after);
     const e = ensureEdge(after ?? from, o.key, "lens-binding", after ? from : undefined);
-    e.label = meta.relation ?? texts.engine.contains;
+    e.relation = meta.relation ?? meta.section;
     e.reverse = meta.section === "usedBy";
     e.lens = o.alternate;
   };
@@ -126,12 +104,11 @@ export function build({ roots, signature } = groupViews()) {
     }
   }
   // The knots of a lens that is `childless`, which has no knot below the open knot, are linked as the graph links them: each
-  // relation is a line with its name, in a solid line, whether it says a flow or not, and the lines that the knots of a frame have
-  // with one end are drawn as one (see scene/layout.js).
+  // relation is a solid line, and the lines that the knots of a frame have with one end are drawn as one (see scene/layout.js).
   for (const [mode, { links = [] }] of Object.entries(S.graphLayouts)) {
-    for (const { from, to, label, flow, removed } of links) {
+    for (const { from, to, relation, removed } of links) {
       const e = ensureEdge(graphKey(mode, from), graphKey(mode, to), "lens-binding");
-      Object.assign(e, { label, lens: mode, flow, removed });
+      Object.assign(e, { relation, lens: mode, removed });
     }
   }
   for (const [id, b] of Object.entries(S.bindingByUnit)) {

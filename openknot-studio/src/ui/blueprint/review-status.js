@@ -1,11 +1,12 @@
+import { planKnotSchema } from "../../plan-knot.ts";
 import { texts } from "../../texts/index.ts";
 import { S } from "./state.js";
 
 // What the plan says of the knots, which the layout and the knots read: it is of the state of the Blueprint alone, and so is no
 // module that has the page (see review.js, which has it).
 
-/** The statuses that the knots are filtered by. A knot that has no status is unchanged (`ok`). */
-export const reviewStatuses = Object.keys(texts.engine.reviewFilter);
+/** The statuses that the knots are filtered by: those of a plan, and `ok` for a knot that has none, which is unchanged. */
+export const reviewStatuses = ["ok", ...planKnotSchema.shape.status.options];
 
 /** The plan is marked on the graph while its panel is open. */
 export const planning = () => S.planOpen && !!S.plan;
@@ -25,7 +26,7 @@ function heldItem(id) {
   }
   const done = members.every((member) => S.plan[member].done);
   return {
-    status: "change",
+    status: "modify",
     done,
     state: done ? texts.engine.reviewInsideDone : texts.engine.reviewInside,
     reason: texts.engine.reviewInsideReason(members.map((member) => S.N[member].name)),

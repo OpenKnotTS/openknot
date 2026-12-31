@@ -1,10 +1,9 @@
-import { blueprintDiff } from "../src/blueprint-diff.ts";
 import type { Graph } from "../src/graph.ts";
-import { texts } from "../src/texts/index.ts";
 import { blueprintData } from "../src/ui/blueprint-data.ts";
 import { openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
 import { choosePick } from "./fixtures/blueprint-picker.ts";
 import { named, opens, settled } from "./fixtures/blueprint-scene.ts";
+import { compared } from "./fixtures/compared.ts";
 import { firstContainer } from "./fixtures/containers.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
@@ -96,13 +95,13 @@ describe("A decoration is a knot of its own, and the knot that it decorates says
         }
       };
       visit(roots);
-      assert.ok(!relations.includes("implemented by"), `${mode} has no decoration as an implementation`);
+      assert.ok(!relations.includes("implementedBy"), `${mode} has no decoration as an implementation`);
     }
     // What a decoration requires is used by the decoration, and not by the knot that it decorates.
     const clock = data.graphLayouts["infrastructure:unit"]!.roots.find((root) => data.N[root.id]!.name === "clock")!;
     assert.deepEqual(
       clock.children.map((child) => [data.N[child.id]!.name, child.relation]),
-      [["logged", "Required by"]],
+      [["logged", "usedBy"]],
     );
     // The frames show its decorations: they are no knots below it in the Application.
     const [, mailer] = knot(data, "mailer");
@@ -115,7 +114,7 @@ describe("A decoration is a knot of its own, and the knot that it decorates says
     await writeFile(join(before, "main.ts"), primitives + decorations + application("logged"));
     await writeFile(join(after, "main.ts"), primitives + decorations + application("logged, audited"));
     const selected = await firstContainer(before);
-    const added = await blueprintDiff(
+    const added = await compared(
       before,
       after,
       before,
@@ -124,12 +123,10 @@ describe("A decoration is a knot of its own, and the knot that it decorates says
       selected.container,
     );
     // The decoration is declared before and after, so it is a node of both: it comes to be wired, and does not come as a node.
-    assert.deepEqual(
-      added.changes.filter(({ label }) => label === "audited").map(({ status, details }) => [status, details]),
-      [["modified", [texts.diff.wired]]],
-    );
-    assert.ok(added.changes.some(({ label, details }) => label === "mailer" && details.includes("decorations")));
-    const removed = await blueprintDiff(
+    const changesOf = ({ changes }: typeof added) => changes.map(({ name, status }) => [name, status]);
+    assert.ok(changesOf(added).some(([name, status]) => name === "mailer" && status === "modified"));
+    assert.ok(!changesOf(added).some(([name]) => name === "audited"));
+    const removed = await compared(
       after,
       before,
       after,
@@ -138,10 +135,10 @@ describe("A decoration is a knot of its own, and the knot that it decorates says
       selected.container,
     );
     assert.deepEqual(
-      removed.changes.filter(({ label }) => label === "audited").map(({ status, details }) => [status, details]),
-      [["modified", [texts.diff.unwired]]],
+      removed.changes.filter(({ name }) => name === "audited").map(({ status, unwired }) => [status, unwired]),
+      [["unchanged", true]],
     );
-    assert.ok(removed.changes.some(({ label, details }) => label === "mailer" && details.includes("decorations")));
+    assert.ok(changesOf(removed).some(([name, status]) => name === "mailer" && status === "modified"));
   });
 
   test("a change of the body of a wrap is no change of the decoration, as that of a factory is none of its unit, and a change of their order is one of the knot", async (t) => {
@@ -156,10 +153,10 @@ describe("A decoration is a knot of its own, and the knot that it decorates says
     await writeFile(join(reordered, "main.ts"), source.replace("logged, audited", "audited, logged"));
     const selected = await firstContainer(before);
     const changed = [{ status: "M", path: "main.ts" }];
-    const body = await blueprintDiff(before, after, before, selected.applicationId, changed, selected.container);
+    const body = await compared(before, after, before, selected.applicationId, changed, selected.container);
     assert.deepEqual(body.changes, []);
-    const order = await blueprintDiff(before, reordered, before, selected.applicationId, changed, selected.container);
-    assert.ok(order.changes.some(({ label, details }) => label === "mailer" && details.includes("decorations")));
+    const order = await compared(before, reordered, before, selected.applicationId, changed, selected.container);
+    assert.ok(order.changes.some(({ name, status }) => name === "mailer" && status === "modified"));
   });
 
   describe("in the page", { skip }, () => {

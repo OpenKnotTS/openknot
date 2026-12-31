@@ -1,13 +1,16 @@
+import { isScriptSource } from "./analysis-inputs.ts";
 import type { Inputs } from "./analysis-inputs.ts";
 import { startCompiler } from "./compiler.ts";
-import { readManifest } from "./manifest.ts";
+import { Packages } from "./manifest.ts";
+import { isMissing } from "./missing.ts";
+import { projectConfigs } from "./project-config.ts";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { createRequire, findPackageJSON, isBuiltin, registerHooks } from "node:module";
-import { dirname, join } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { createRequire, isBuiltin, registerHooks } from "node:module";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseSync, Visitor } from "oxc-parser";
-import type { Argument, CallExpression, ImportDeclaration } from "oxc-parser";
+import type { Argument, CallExpression, Program } from "oxc-parser";
 import { isImportEqualsDeclaration, isExternalModuleReference, isStringLiteral } from "typescript/unstable/ast";
 import type { StringLiteral } from "typescript/unstable/ast";
 import type { Project, Snapshot, Symbol } from "typescript/unstable/sync";
@@ -15,11 +18,26 @@ import type { Project, Snapshot, Symbol } from "typescript/unstable/sync";
 type Module = { project: Project; symbol: Symbol; runtime: string };
 type Probe = { project: Project; path: string; index: number; result?: Module | null };
 const probesByProject = new WeakMap<Project, Map<string, Probe>>();
-const runtimeProjects = new WeakMap<Project, (file: string) => Project | undefined>();
-const runtimeResolvers = new WeakMap<Project, ReturnType<typeof runtimeResolver>>();
+/** What a snapshot answers of its own files and of what Node does with them, by each of its projects. */
+const snapshots = new WeakMap<Project, { runtime: Runtime; projectForFile: (file: string) => Project | undefined }>();
 const key = (file: string, specifier: string) => `${dirname(file)}\0${specifier}`;
 
-export function staticModuleSpecifier(argument: Argument | undefined): string | undefined {
+/** The expression in the parentheses and the type assertions, which add nothing at runtime. */
+function unwrapped(node: Argument | undefined): Argument | undefined {
+  while (
+    node?.type === "ParenthesizedExpression" ||
+    node?.type === "TSAsExpression" ||
+    node?.type === "TSSatisfiesExpression" ||
+    node?.type === "TSNonNullExpression" ||
+    node?.type === "TSTypeAssertion"
+  ) {
+    node = node.expression;
+  }
+  return node;
+}
+
+function staticModuleSpecifier(node: Argument | undefined): string | undefined {
+  const argument = unwrapped(node);
   if (argument?.type === "Literal" && typeof argument.value === "string") {
     return argument.value;
   }
@@ -29,11 +47,11 @@ export function staticModuleSpecifier(argument: Argument | undefined): string | 
   return undefined;
 }
 
-export function requireSpecifier(node: CallExpression): string | undefined {
-  if (node.callee.type === "Identifier" && node.callee.name === "require") {
-    return staticModuleSpecifier(node.arguments[0]);
-  }
-  return undefined;
+function requireSpecifier(node: CallExpression): string | undefined {
+  const callee = unwrapped(node.callee);
+  return callee?.type === "Identifier" && callee.name === "require"
+    ? staticModuleSpecifier(node.arguments[0])
+    : undefined;
 }
 
 /** What Node says of a specifier that names nothing it can load: any other failure (a package that is broken) is its own. */
@@ -45,7 +63,7 @@ const unresolvable = new Set([
   "ERR_INVALID_MODULE_SPECIFIER",
 ]);
 
-export function resolveRequire(file: string, specifier: string): string | undefined {
+function resolveRequire(file: string, specifier: string): string | undefined {
   try {
     const path = createRequire(file).resolve(specifier);
     return !/\.d\.[cm]?ts$/.test(path) ? path : undefined;
@@ -59,37 +77,6 @@ export function resolveRequire(file: string, specifier: string): string | undefi
 
 export type RuntimeMode = "import" | "require";
 
-export const isScriptSource = (file: string) => /\.[cm]?[jt]sx?$/.test(file);
-
-/**
- * Whether an error says that a file is gone: reading it fails with ENOENT, and finding the package of it, which
- * resolves the file first, with ERR_MODULE_NOT_FOUND. A workspace is scanned while it changes.
- */
-export const fileGone = (error: unknown) =>
-  ["ENOENT", "ERR_MODULE_NOT_FOUND"].includes((error as NodeJS.ErrnoException).code ?? "");
-
-/**
- * The format that the name of a file or its package says: `.cjs` and `.cts` are CommonJS, `.mjs` and `.mts` are ES
- * modules, any other file has the `type` of its package, if the package has one.
- */
-export function explicitModuleFormat(file: string): "commonjs" | "module" | undefined {
-  if (/\.c[jt]s$/.test(file)) {
-    return "commonjs";
-  }
-  if (/\.m[jt]s$/.test(file)) {
-    return "module";
-  }
-  const manifest = findPackageJSON(pathToFileURL(file));
-  const type = manifest && readManifest(manifest)?.type;
-  return type === "commonjs" || type === "module" ? type : undefined;
-}
-
-/** Static imports in a CommonJS source are emitted as requires. */
-export function staticImportMode(file: string): RuntimeMode {
-  // Without a package format, import syntax identifies a native module.
-  return explicitModuleFormat(file) === "commonjs" ? "require" : "import";
-}
-
 function resolveImport(file: string, specifier: string): string | undefined {
   const parentURL = pathToFileURL(file).href;
   // Resolve as a native import from the workspace file without loading the module.
@@ -100,7 +87,8 @@ function resolveImport(file: string, specifier: string): string | undefined {
     const url = import.meta.resolve(specifier);
     if (url.startsWith("file:")) {
       const path = fileURLToPath(url);
-      return !/\.d\.[cm]?ts$/.test(path) && existsSync(path) ? path : undefined;
+      // Node says where a path leads without looking whether it can load what is there, as it cannot load a folder.
+      return !/\.d\.[cm]?ts$/.test(path) && statSync(path, { throwIfNoEntry: false })?.isFile() ? path : undefined;
     }
     return undefined;
   } catch (error) {
@@ -113,41 +101,111 @@ function resolveImport(file: string, specifier: string): string | undefined {
   }
 }
 
-/**
- * Resolve Node's implementation entry without evaluating it. A built-in module is its name with the `node:` prefix,
- * whichever way it is spelled and whether it is imported or required: Node resolves `fs` and `node:fs` to one module,
- * and an import and a require do not say it alike.
- */
-export function runtimeResolver() {
-  const resolved = new Map<string, string | undefined>();
-  return (file: string, specifier: string, mode: RuntimeMode): string | undefined => {
-    const id = `${mode}\0${key(file, specifier)}`;
-    if (!resolved.has(id)) {
-      resolved.set(
-        id,
-        isBuiltin(specifier)
-          ? `node:${specifier.replace(/^node:/, "")}`
-          : mode === "require"
-            ? resolveRequire(file, specifier)
-            : resolveImport(file, specifier),
-      );
+/** How Node loads the files of a snapshot. No file is evaluated, and each question is answered once. */
+export class Runtime {
+  readonly packages: Packages;
+  readonly #inputs: Inputs | undefined;
+  readonly #bundled: (file: string) => boolean;
+  readonly #resolved = new Map<string, string | undefined>();
+
+  /** `bundled` says of which files the compiler leaves the imports as they are (see `keepsImports`). */
+  constructor(inputs?: Inputs, bundled: (file: string) => boolean = () => false) {
+    this.#inputs = inputs;
+    this.#bundled = bundled;
+    this.packages = new Packages(inputs);
+  }
+
+  /**
+   * The format of a file: `.cjs` and `.cts` are CommonJS, `.mjs` and `.mts` are ES modules, and any other file has the
+   * `type` of its package. Where the package has none, a file is what it is written as, as Node detects it, and so is one that a
+   * bundler takes from the compiler as it is written, whatever its package is.
+   */
+  format(file: string, moduleSyntax: boolean): "commonjs" | "module" {
+    if (/\.c[jt]s$/.test(file)) {
+      return "commonjs";
     }
-    return resolved.get(id);
-  };
+    if (/\.m[jt]s$/.test(file)) {
+      return "module";
+    }
+    const type = this.packageType(file);
+    return type === "module" || (moduleSyntax && (type !== "commonjs" || this.#bundled(file))) ? "module" : "commonjs";
+  }
+
+  /** The `type` that the package of a file says. */
+  packageType(file: string): unknown {
+    const directory = this.packages.directory(dirname(file));
+    return directory === undefined ? undefined : this.packages.manifest(directory)?.type;
+  }
+
+  /** Static imports in a CommonJS source are emitted as requires. */
+  importMode(file: string): RuntimeMode {
+    return this.format(file, true) === "commonjs" ? "require" : "import";
+  }
+
+  /** What a static import or re-export of a file loads. */
+  imported(file: string, specifier: string): string | undefined {
+    return this.resolve(file, specifier, this.importMode(file));
+  }
+
+  /**
+   * The implementation entry that a specifier leads to. A built-in module is its name with the `node:` prefix,
+   * whichever way it is spelled and whether it is imported or required: Node resolves `fs` and `node:fs` to one module,
+   * and an import and a require do not say it alike.
+   */
+  resolve(file: string, specifier: string, mode: RuntimeMode): string | undefined {
+    const id = `${mode}\0${key(file, specifier)}`;
+    if (!this.#resolved.has(id)) {
+      const found = isBuiltin(specifier)
+        ? `node:${specifier.replace(/^node:/, "")}`
+        : mode === "require"
+          ? resolveRequire(file, specifier)
+          : resolveImport(file, specifier);
+      if (found === undefined) {
+        this.#missed(dirname(file), specifier);
+      }
+      this.#resolved.set(id, found);
+    }
+    return this.#resolved.get(id);
+  }
+
+  /** Add to the inputs where a specifier that leads nowhere would lead: a file may be written there later. */
+  #missed(dir: string, specifier: string): void {
+    const named = isPath(specifier) ? { directory: dir, paths: [specifier] } : this.packages.named(dir, specifier);
+    for (const path of named?.paths ?? []) {
+      const target = resolve(named!.directory, path);
+      // The path may be written without its extension, or be of a folder that has no index yet.
+      this.#inputs?.add(dirname(target));
+      this.#inputs?.seek(target);
+    }
+  }
 }
 
-export function resolveRuntime(project: Project, file: string, specifier: string, mode: RuntimeMode) {
-  return runtimeResolvers.get(project)?.(file, specifier, mode);
+export const runtimeOf = (project: Project): Runtime => snapshots.get(project)!.runtime;
+
+/** Whether a specifier is a path, which names a file by itself. Any other name may be one that the compiler gives another file. */
+export const isPath = (specifier: string) => /^(?:\.\.?(?:\/|$)|\/)/.test(specifier);
+
+/** The declaration that a symbol is read by: the one of its value, or its first where it has no value. */
+export const declarationOf = (symbol: Symbol | undefined) =>
+  symbol?.valueDeclaration?.resolve() ?? symbol?.declarations[0]?.resolve();
+
+export const moduleSource = (symbol: Symbol) => declarationOf(symbol)?.getSourceFile();
+
+/** The file that a static import or re-export of a path loads. */
+export function importedPath(project: Project, specifier: StringLiteral): string | undefined {
+  return isPath(specifier.text)
+    ? runtimeOf(project).imported(specifier.getSourceFile().fileName, specifier.text)
+    : undefined;
 }
 
-export function moduleSource(symbol: Symbol) {
-  return (symbol.valueDeclaration?.resolve() ?? symbol.declarations[0]?.resolve())?.getSourceFile();
-}
-
-/** A local TypeScript source may stand for its yet-to-be-emitted JavaScript. */
-export function runtimeRequire(specifier: StringLiteral, symbol: Symbol): string | undefined {
-  const runtime = resolveRequire(specifier.getSourceFile().fileName, specifier.text);
-  if (runtime || !/^\.\.?\//.test(specifier.text)) {
+/** The file that a require loads. A local TypeScript source may stand for its yet-to-be-emitted JavaScript. */
+export function requiredFile(
+  project: Project,
+  specifier: StringLiteral,
+  symbol: Symbol | undefined,
+): string | undefined {
+  const runtime = runtimeOf(project).resolve(specifier.getSourceFile().fileName, specifier.text, "require");
+  if (runtime || !symbol || !isPath(specifier.text)) {
     return runtime;
   }
   const source = moduleSource(symbol);
@@ -155,36 +213,25 @@ export function runtimeRequire(specifier: StringLiteral, symbol: Symbol): string
 }
 
 export function runtimeProject(project: Project, file: string): Project | undefined {
-  return runtimeProjects.get(project)?.(file);
+  return snapshots.get(project)?.projectForFile(file);
 }
 
-export function runtimeImportSpecifiers(node: ImportDeclaration) {
-  if (node.importKind === "type") {
-    return undefined;
-  }
-  const values = node.specifiers.filter((item) => item.type !== "ImportSpecifier" || item.importKind !== "type");
-  return values.length > 0 || !node.specifiers.length ? values : undefined;
-}
-
+/** A module that a file names: how the file takes it, how Node resolves it there, and whether anything of it is left at runtime. */
 export type RuntimeImport = {
   specifier: string;
-  runtime: boolean;
+  form: "import" | "re-export" | "require" | "dynamic";
   mode: RuntimeMode;
-  probe: boolean;
+  runtime: boolean;
 };
 export type RuntimeIndex = {
   imports: ReadonlyMap<string, readonly RuntimeImport[]>;
-  resolve: ReturnType<typeof runtimeResolver>;
+  runtime: Runtime;
 };
 
-/** Discovery and runtime resolution read the same imports, without keeping the parsed trees. */
-export function scanImports(file: string, source: string) {
-  const parsed = parseSync(file, source, { preserveParens: false });
-  const mode = staticImportMode(file);
+/** What a parsed file takes of other modules, with the names that it takes by name, and whether an `export { … }` of it hands out names. */
+export function importsOf(program: Program, mode: RuntimeMode) {
   const imports: (RuntimeImport & { names: string[] | undefined })[] = [];
-  const takes = (specifier: string, runtime: boolean, names?: string[], kind = mode, probe = false) => {
-    imports.push({ specifier, runtime, names, mode: kind, probe });
-  };
+  let exportsNames = false;
   new Visitor({
     TSImportEqualsDeclaration(node) {
       if (node.moduleReference.type !== "TSExternalModuleReference") {
@@ -192,51 +239,67 @@ export function scanImports(file: string, source: string) {
       }
       const specifier = node.moduleReference.expression.value;
       if (typeof specifier === "string") {
-        takes(specifier, node.importKind !== "type", undefined, "require", true);
+        const runtime = node.importKind !== "type";
+        imports.push({ specifier, form: "require", mode: "require", runtime, names: undefined });
       }
     },
     ImportDeclaration(node) {
-      const values = runtimeImportSpecifiers(node);
-      const names = values?.map((item) =>
+      const values = node.specifiers.filter((item) => item.type !== "ImportSpecifier" || item.importKind !== "type");
+      const names = values.map((item) =>
         item.type === "ImportSpecifier"
           ? item.imported.type === "Identifier"
             ? item.imported.name
             : item.imported.value
           : "*",
       );
-      takes(node.source.value, values !== undefined, names?.includes("*") ? undefined : names);
+      const runtime = node.importKind !== "type" && (values.length > 0 || !node.specifiers.length);
+      imports.push({
+        specifier: node.source.value,
+        form: "import",
+        mode,
+        runtime,
+        names: names.includes("*") ? undefined : names,
+      });
     },
     ExportNamedDeclaration(node) {
-      if (!node.source) {
-        return;
-      }
       const names = node.specifiers
         .filter((item) => item.exportKind !== "type")
         .map((item) => (item.local.type === "Identifier" ? item.local.name : item.local.value));
-      takes(node.source.value, node.exportKind !== "type" && (names.length > 0 || !node.specifiers.length), names);
+      if (!node.source) {
+        exportsNames ||= node.exportKind !== "type" && names.length > 0;
+        return;
+      }
+      const runtime = node.exportKind !== "type" && (names.length > 0 || !node.specifiers.length);
+      imports.push({ specifier: node.source.value, form: "re-export", mode, runtime, names });
     },
     ExportAllDeclaration(node) {
-      takes(node.source.value, node.exportKind !== "type");
+      const runtime = node.exportKind !== "type";
+      imports.push({ specifier: node.source.value, form: "re-export", mode, runtime, names: undefined });
     },
     ImportExpression(node) {
       const specifier = staticModuleSpecifier(node.source);
       if (specifier !== undefined) {
-        takes(specifier, true, undefined, "import");
+        imports.push({ specifier, form: "dynamic", mode: "import", runtime: true, names: undefined });
       }
     },
     CallExpression(node) {
       const specifier = requireSpecifier(node);
       if (specifier !== undefined) {
-        takes(specifier, true, undefined, "require", true);
+        imports.push({ specifier, form: "require", mode: "require", runtime: true, names: undefined });
       }
     },
-  }).visit(parsed.program);
-  const module = parsed.program.body.some(
+  }).visit(program);
+  return { imports, exportsNames };
+}
+
+/** Discovery and runtime resolution read the same imports, without keeping the parsed trees. */
+export function scanImports(file: string, source: string, runtime: Runtime) {
+  const { program, errors } = parseSync(file, source, { preserveParens: false });
+  const module = program.body.some(
     (node) =>
       node.type.startsWith("Import") || node.type.startsWith("Export") || node.type === "TSImportEqualsDeclaration",
   );
-
-  return { imports, module, uncertain: parsed.errors.length > 0 };
+  return { ...importsOf(program, runtime.importMode(file)), module, uncertain: errors.length > 0 };
 }
 
 /** Create the analysis snapshot with separate, in-memory CommonJS resolution probes. */
@@ -251,7 +314,6 @@ export function analysisSnapshot(
   close: () => void;
   snapshot: Snapshot;
   projectForFile: (file: string) => Project | undefined;
-  importRuntime: (file: string, specifier: string) => string | undefined;
 } {
   const virtual = new Map<string, string>();
   const { api, running, close } = startCompiler({
@@ -263,110 +325,63 @@ export function analysisSnapshot(
       },
     },
   });
-  const configs = new Map<string, Set<string> | undefined>();
-  const configuration = (file: string): string | undefined => {
-    let dir = dirname(file);
-    for (;;) {
-      for (const name of ["tsconfig.json", "jsconfig.json"]) {
-        const config = join(dir, name);
-        if (!configs.has(config)) {
-          configs.set(config, existsSync(config) ? new Set(api.parseConfigFile(config).fileNames) : undefined);
-        }
-        if (configs.get(config)?.has(file)) {
-          return config;
-        }
-      }
-      const parent = dirname(dir);
-      if (parent === dir) {
-        return undefined;
-      }
-      dir = parent;
-    }
-  };
+  const configsOf = projectConfigs(api);
   const groups = new Map<string, { dir: string; config: string | undefined; specifiers: Set<string> }>();
   const runtimeFiles = new Set<string>();
   // Workspace files are scanned below, including their imports and requires.
   const inspected = new Set(files);
-  const resolve = index?.resolve ?? runtimeResolver();
-  const importRuntime = (file: string, specifier: string) => resolve(file, specifier, "import");
-  const indexImport = (file: string, specifier: string, mode: RuntimeMode = "import"): void => {
-    const runtime = resolve(file, specifier, mode);
-    if (runtime) {
-      indexRuntime(runtime);
-    }
-  };
+  const runtime = index?.runtime ?? new Runtime(inputs);
   const registerRequire = (file: string, specifier: string): void => {
     const dir = dirname(file);
-    const config = configuration(file);
+    const config = configsOf(file).listed?.path;
     const groupKey = `${dir}\0${config ?? ""}`;
     const group = groups.get(groupKey) ?? { dir, config, specifiers: new Set<string>() };
     group.specifiers.add(specifier);
     groups.set(groupKey, group);
+  };
+  /** Index what an import loads: the caller may read an aliased member from that module. */
+  const indexImport = (file: string, { specifier, form, mode }: RuntimeImport): void => {
+    if (form === "require") {
+      registerRequire(file, specifier);
+    }
+    const target = runtime.resolve(file, specifier, mode);
+    if (target) {
+      indexRuntime(target);
+    }
   };
   const indexRuntime = (file: string): void => {
     if (inspected.has(file) || !isScriptSource(file)) {
       return;
     }
     inspected.add(file);
+    inputs?.add(file);
     try {
-      const parsed = parseSync(file, readFileSync(file, "utf8"), { preserveParens: false });
+      const { imports, exportsNames } = scanImports(file, readFileSync(file, "utf8"), runtime);
       runtimeFiles.add(file);
-      const mode = staticImportMode(file);
-      let exportsLocals = false;
-      for (const statement of parsed.program.body) {
-        if (statement.type === "ExportAllDeclaration" && statement.exportKind !== "type") {
-          indexImport(file, statement.source.value, mode);
-        } else if (statement.type === "ExportNamedDeclaration" && statement.exportKind !== "type") {
-          if (statement.source) {
-            indexImport(file, statement.source.value, mode);
-          } else {
-            exportsLocals ||= statement.specifiers.some((item) => item.exportKind !== "type");
-          }
+      const forwards = exportsNames || /\.[cm]?tsx?$/.test(file);
+      for (const item of imports) {
+        if (item.runtime && item.form !== "dynamic" && (item.form !== "import" || forwards)) {
+          indexImport(file, item);
         }
       }
-      for (const statement of parsed.program.body) {
-        if (
-          statement.type === "ImportDeclaration" &&
-          statement.importKind !== "type" &&
-          (/\.[cm]?tsx?$/.test(file) || exportsLocals)
-        ) {
-          indexImport(file, statement.source.value, mode);
-        }
-      }
-      new Visitor({
-        CallExpression(node) {
-          const specifier = requireSpecifier(node);
-          if (specifier !== undefined) {
-            registerRequire(file, specifier);
-          }
-          const target = specifier && resolve(file, specifier, "require");
-          if (target) {
-            // The caller may read an aliased member from this module.
-            indexRuntime(target);
-          }
-        },
-      }).visit(parsed.program);
     } catch (error) {
       // A missing runtime module cannot confirm an export.
-      if (!fileGone(error)) {
+      if (!isMissing(error)) {
         throw error;
       }
     }
   };
   for (const file of files) {
     try {
-      const imports = index?.imports.get(file) ?? scanImports(file, readFileSync(file, "utf8")).imports;
-      for (const { specifier, runtime, mode, probe } of imports) {
-        if (runtime) {
-          indexImport(file, specifier, mode);
-          if (probe) {
-            registerRequire(file, specifier);
-          }
+      const imports = index?.imports.get(file) ?? scanImports(file, readFileSync(file, "utf8"), runtime).imports;
+      for (const item of imports) {
+        if (item.runtime) {
+          indexImport(file, item);
         }
       }
     } catch (error) {
       // Files can disappear between indexing and the snapshot.
-      if (!fileGone(error)) {
+      if (!isMissing(error)) {
         throw error;
       }
     }
@@ -424,8 +439,7 @@ export function analysisSnapshot(
     if (bySpecifier) {
       probesByProject.set(project, bySpecifier);
     }
-    runtimeProjects.set(project, projectForFile);
-    runtimeResolvers.set(project, resolve);
+    snapshots.set(project, { runtime, projectForFile });
   }
   return {
     running,
@@ -435,16 +449,7 @@ export function analysisSnapshot(
     },
     snapshot,
     projectForFile,
-    importRuntime,
   };
-}
-
-/** Relative ESM re-exports name an exact on-disk file. */
-export function relativeRuntime(file: string, specifier: string): string | undefined {
-  if (!specifier.startsWith("./") && !specifier.startsWith("../")) {
-    return undefined;
-  }
-  return resolveImport(file, specifier);
 }
 
 export function commonjsModule(project: Project, file: string, specifier: string): Module | undefined {
@@ -468,6 +473,6 @@ function resolveProbe({ project, path, index }: Probe): Module | undefined {
     return undefined;
   }
   const symbol = project.checker.getSymbolAtLocation(expression);
-  const runtime = symbol && runtimeRequire(expression, symbol);
+  const runtime = symbol && requiredFile(project, expression, symbol);
   return symbol && runtime ? { project, symbol, runtime } : undefined;
 }

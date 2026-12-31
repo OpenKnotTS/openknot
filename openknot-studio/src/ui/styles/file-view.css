@@ -16,9 +16,6 @@
   box-shadow: 0 8px 28px var(--shadow);
   overflow: hidden;
 }
-.workspace > .file-view[hidden] {
-  display: none;
-}
 .file-view-head {
   flex: 0 0 auto;
   display: flex;
@@ -70,37 +67,24 @@
   flex: none;
   color: var(--faint);
 }
-.file-view-pre {
+.file-view .code-view {
   flex: 1 1 auto;
-  min-height: 0;
-  margin: 0;
-  padding: 12px 12px 14px;
-  overflow: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line) transparent;
-  overscroll-behavior: contain;
-  font:
-    11px/1.65 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    "Liberation Mono",
-    monospace;
-  tab-size: 2;
-  white-space: normal;
-  color: var(--text);
-  user-select: text;
 }
-.file-view-pre code {
-  display: block;
-  font: inherit;
-  counter-reset: source-line;
+/*
+ * What the plan changed in the file, in the colours of a diff: a line that it wrote, and a line that it took away, which has no
+ * number as it is not of the file any more.
+ */
+.file-view .source-line:is(.file-view-added, .file-view-removed) {
+  background: color-mix(in srgb, var(--changed) 14%, transparent);
+  box-shadow: inset 2px 0 0 var(--changed);
 }
-/* The lines of the snippet that was clicked, among the lines of the whole file. */
-.file-view-pre .source-line.file-view-hit {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  box-shadow: inset 2px 0 0 var(--accent);
+.file-view-added {
+  --changed: var(--review-ok-line);
 }
-/* A snippet that can be clicked says so. */
-#source-code[data-path] .source-line {
-  cursor: pointer;
+.file-view-removed {
+  --changed: var(--review-remove-line);
+}
+.file-view-removed::before {
+  content: "−";
+  color: var(--changed);
 }

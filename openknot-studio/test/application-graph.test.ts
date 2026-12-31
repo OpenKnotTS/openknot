@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 
 const packages = {
   wire: new URL("../../openknot-wire", import.meta.url).pathname,
@@ -141,7 +142,7 @@ runApplication(defineApplication({ inputs: [named, expose({ run() {} })] }));`,
   assert.equal(entries?.[1]?.name, texts.graph.unnamed("expose"));
 });
 
-test("a factory that is called twice is one subject of the Plan: one line, named by its kind, and no name is a reference", async (t) => {
+test("a factory that is called twice is one subject of the Plan: one line, with the name of each call, and no name is a reference", async (t) => {
   const root = await project(
     t,
     {
@@ -163,7 +164,13 @@ runApplication(defineApplication({ inputs: [organizations, departments] }));`,
   // A line starts with the reference of the node, its kind and its name; a name of two words is a JSON string.
   const queries = lines.filter(([, kind]) => kind === "query");
   assert.equal(queries.length, 1);
-  assert.ok(queries[0]!.join(" ").includes(JSON.stringify(texts.graph.unnamed("query"))));
+  const names = ['membership("organization")', 'membership("department")'];
+  assert.ok(queries[0]!.join(" ").includes(JSON.stringify(names.join(", "))));
+  // The page shows a knot for each call, and the chat finds the one line by the name of either.
+  for (const name of names) {
+    const [line] = graphLines(planContext(graph), [], [name]);
+    assert.equal(line?.split(" ")[0], queries[0]![0]);
+  }
   // Both exposures lead to the one line.
   assert.deepEqual(
     lines.filter(([, kind]) => kind === "expose").map((line) => line.find((word) => word.startsWith("handler:"))),
@@ -553,6 +560,14 @@ test("the source files of a Git checkout are the files that Git sees, and elsewh
   git("add", "tracked.ts", "gone.ts", ".gitignore");
   await unlink(join(root, "gone.ts"));
   // A tracked file that is gone, and a file that Git ignores, are not in a snapshot of the checkout.
+  assert.deepEqual(await files(), ["src/untracked.ts", "tracked.ts"]);
+
+  // A folder whose files are tracked may be a file now.
+  await mkdir(join(root, "folder"));
+  await writeFile(join(root, "folder", "file.ts"), "export {};\n");
+  git("add", "folder/file.ts");
+  await rm(join(root, "folder"), { recursive: true });
+  await writeFile(join(root, "folder"), "");
   assert.deepEqual(await files(), ["src/untracked.ts", "tracked.ts"]);
 });
 
@@ -1322,7 +1337,9 @@ runApplication(exactApp);`,
     ],
   );
   // What the launch may not do is a problem of its own graph, not of what it wires.
-  assert.ok(containers[0]!.graph.problems.includes(texts.analysis.controlFlow));
+  const { problems } = containers[0]!.graph;
+  const uncertain = problems.find(({ message }) => message === texts.analysis.controlFlow);
+  assert.deepEqual(uncertain?.source, { file: join(root, containers[0]!.file), line: containers[0]!.line });
 });
 
 test("a launch that has the Flow's package and wires none of its nodes is not a container of the Flow", async (t) => {
@@ -1487,7 +1504,10 @@ runApplication(defineApplication({ modules: [otherFlow] }));`,
   const direct = (await containersOf(root, "otherFlow")).find(({ file }) => file === "direct.ts")!;
   assert.ok(direct.graph.problems.length > 0);
   for (const problem of direct.graph.problems) {
-    assert.ok(graph.problems.includes(problem), problem);
+    assert.ok(
+      graph.problems.some((one) => isDeepStrictEqual(one, problem)),
+      problem.message,
+    );
   }
 });
 

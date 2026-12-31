@@ -1,4 +1,5 @@
 import { texts } from "../../texts/index.ts";
+import { closedByEscape, hasOwnArrows, isShortcut } from "../keys.ts";
 import { markdown, markdownLinks } from "../markdown.ts";
 import { hud, stage } from "./dom.js";
 import { syncFocus } from "./focus-view.js";
@@ -128,6 +129,7 @@ export function narrate(title, steps) {
   S.narration = { title, steps, knots: steps.map(({ id }) => id), at: -1, back, history, opener };
   titleLabel.textContent = titleLabel.title = title;
   panel.hidden = false;
+  S.host.narrating(true);
   syncFocus();
   goTo(-1);
 }
@@ -141,6 +143,7 @@ export function closeNarration({ returning = true } = {}) {
   const focused = panel.contains(document.activeElement);
   S.narration = anchor = null;
   panel.hidden = true;
+  S.host.narrating(false);
   body.replaceChildren();
   if (returning) {
     syncFocus();
@@ -161,27 +164,18 @@ export function mountNarration() {
   previous.textContent = texts.narration.previous;
   previous.addEventListener("click", () => goTo(S.narration.at - 1));
   next.addEventListener("click", () => goTo(S.narration.at + 1));
+  closedByEscape("narration", { isOpen: () => !!S.narration, close: closeNarration });
   document.addEventListener(
     "keydown",
     (e) => {
-      if (!S.narration) {
+      if (!S.narration || isShortcut(e)) {
         return;
       }
-      // Escape closes the panel, wherever the focus is, and does nothing else: it is not Back. The arrows go through the steps, but
-      // for what has them itself; the pages of a frame have them otherwise.
+      // The arrows go through the steps, but for what has them itself; the pages of a frame have them otherwise.
       const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
-      const closes = e.key === "Escape";
-      if (
-        !closes &&
-        (!by || e.target.closest("textarea, input, select, dialog, [role=separator], [role=menu], #file-view"))
-      ) {
-        return;
-      }
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (closes) {
-        closeNarration();
-      } else {
+      if (by && !hasOwnArrows(e.target)) {
+        e.preventDefault();
+        e.stopPropagation();
         goTo(S.narration.at + by);
       }
     },

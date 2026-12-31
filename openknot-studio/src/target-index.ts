@@ -1,30 +1,30 @@
+import { isScriptSource } from "./analysis-inputs.ts";
 import type { Inputs } from "./analysis-inputs.ts";
 import { rootApis } from "./api-symbols.ts";
-import {
-  fileGone,
-  isScriptSource,
-  requireSpecifier,
-  runtimeResolver,
-  staticImportMode,
-  scanImports,
-  runtimeImportSpecifiers,
-} from "./commonjs-snapshot.ts";
-import type { RuntimeMode, RuntimeIndex, RuntimeImport } from "./commonjs-snapshot.ts";
+import { importsOf, isPath, Runtime, scanImports } from "./commonjs-snapshot.ts";
+import type { RuntimeImport, RuntimeIndex } from "./commonjs-snapshot.ts";
 import { startCompiler } from "./compiler.ts";
-import { inOpenKnotScope, packageDirectory, readManifest } from "./manifest.ts";
-import { readGeneratedModule, sourceMapPath } from "./source-map.ts";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { inOpenKnotScope } from "./manifest.ts";
+import { isMissing } from "./missing.ts";
+import { keepsImports, projectConfigs } from "./project-config.ts";
+import type { ProjectConfig } from "./project-config.ts";
+import { generatedModules, sourceMapPath } from "./source-map.ts";
+import { readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
-import { dirname, join, resolve } from "node:path";
-import { Visitor } from "oxc-parser";
+import { dirname, resolve } from "node:path";
 
 const defaultModuleSuffixes = [""];
-type ResolutionConfig = { base: string; paths: [string, string[]][]; baseUrl?: string; moduleSuffixes: string[] };
+type ResolutionConfig = {
+  base: string;
+  paths: [string, string[]][];
+  baseUrl?: string;
+  moduleSuffixes: string[];
+  bundled: boolean;
+};
 
 /** Use the compiler's merged options, including package-based and array-valued extends. */
-function resolutionConfigs(files: Iterable<string>, configInputs: Set<string>, inputs?: Inputs) {
-  const configByDirectory = new Map<string, string | undefined>();
-  const configs = new Map<string, ResolutionConfig>();
+function resolutionConfigs(files: readonly string[], configInputs: Set<string>, inputs?: Inputs) {
+  const configs = new Map<ProjectConfig, ResolutionConfig>();
   const { api, close } = startCompiler({
     fs: {
       readFile(file) {
@@ -34,45 +34,36 @@ function resolutionConfigs(files: Iterable<string>, configInputs: Set<string>, i
       },
     },
   });
-  function find(dir: string): string | undefined {
-    if (!configByDirectory.has(dir)) {
-      const config = ["tsconfig.json", "jsconfig.json"].map((name) => join(dir, name)).find(existsSync);
-      const parent = dirname(dir);
-      configByDirectory.set(dir, config ?? (parent === dir ? undefined : find(parent)));
-    }
-    return configByDirectory.get(dir);
-  }
-  const byDirectory = new Map<string, ResolutionConfig | undefined>();
+  const byFile = new Map<string, ResolutionConfig>();
   try {
+    const configsOf = projectConfigs(api);
     for (const file of files) {
-      const dir = dirname(file);
-      if (byDirectory.has(dir)) {
-        continue;
-      }
-      const config = find(dir);
+      const { listed, nearest } = configsOf(file);
+      const config = listed ?? nearest;
       if (!config) {
-        byDirectory.set(dir, undefined);
         continue;
       }
       let current = configs.get(config);
       if (!current) {
-        const { options } = api.parseConfigFile(config);
+        const { options } = config;
         const baseUrl = typeof options.baseUrl === "string" ? options.baseUrl : undefined;
-        const base = baseUrl ?? (typeof options.pathsBasePath === "string" ? options.pathsBasePath : dirname(config));
+        const base =
+          baseUrl ?? (typeof options.pathsBasePath === "string" ? options.pathsBasePath : dirname(config.path));
         current = {
           base,
           paths: Object.entries((options.paths ?? {}) as Record<string, string[]>),
           ...(baseUrl ? { baseUrl } : {}),
           moduleSuffixes: (options.moduleSuffixes as string[] | undefined) ?? defaultModuleSuffixes,
+          bundled: keepsImports(options),
         };
         configs.set(config, current);
       }
-      byDirectory.set(dir, current);
+      byFile.set(file, current);
     }
   } finally {
     close();
   }
-  return byDirectory;
+  return byFile;
 }
 
 function pathAliases(specifier: string, config: ResolutionConfig | undefined): string[] {
@@ -103,7 +94,7 @@ function pathAliases(specifier: string, config: ResolutionConfig | undefined): s
   }
   const candidates = exact?.[1] ?? best?.targets ?? [];
   return [
-    ...candidates.map((target) => resolve(config.base, best ? target.replace("*", best.wildcard) : target)),
+    ...candidates.map((target) => resolve(config.base, best ? target.replace("*", () => best.wildcard) : target)),
     ...(config.baseUrl ? [resolve(config.baseUrl, specifier)] : []),
   ];
 }
@@ -112,49 +103,6 @@ type ImportEdge = RuntimeImport & { rootApi: boolean };
 type Entry = { source: string; imports: ImportEdge[]; module: boolean; uncertain: boolean; api: boolean };
 
 const isOpenKnot = (specifier: string) => /^@openknot-ts\/(?:wire|flow|behavior|core)(?:\/|$)/.test(specifier);
-const isLocal = (specifier: string) => specifier.startsWith(".") || specifier.startsWith("/");
-
-/** Possible entry files for a package export. The checker confirms the active condition. */
-function packagePaths(value: unknown): string[] {
-  if (typeof value === "string") {
-    return [value];
-  }
-  return value && typeof value === "object" ? Object.values(value).flatMap(packagePaths) : [];
-}
-
-/** Select the exact export before the most specific matching pattern. */
-function packageExportKey(table: Record<string, unknown>, subpath: string): string | undefined {
-  if (Object.hasOwn(table, subpath) && !subpath.includes("*") && !subpath.endsWith("/")) {
-    return subpath;
-  }
-  let best: { pattern: string; prefix: string; suffix: string } | undefined;
-  for (const pattern of Object.keys(table)) {
-    const [prefix, suffix, extra] = pattern.split("*");
-    if (
-      prefix !== undefined &&
-      suffix !== undefined &&
-      extra === undefined &&
-      subpath.length > prefix.length + suffix.length &&
-      subpath.startsWith(prefix) &&
-      subpath.endsWith(suffix) &&
-      (!best || prefix.length > best.prefix.length || (prefix === best.prefix && pattern.length > best.pattern.length))
-    ) {
-      best = { pattern, prefix, suffix };
-    }
-  }
-  return best?.pattern;
-}
-
-function packageEntries(table: Record<string, unknown>, subpath: string): string[] {
-  const key = packageExportKey(table, subpath);
-  if (!key || key === subpath) {
-    return key ? packagePaths(table[key]) : [];
-  }
-  const [prefix, suffix] = key.split("*");
-  return packagePaths(table[key]).map((path) =>
-    path.replaceAll("*", subpath.slice(prefix!.length, subpath.length - suffix!.length)),
-  );
-}
 
 /**
  * Pre-index of the files that can lead to a Flow or Behavior target, or a `runApplication` launch
@@ -168,10 +116,15 @@ export function targetIndex(
 ): {
   openFiles: string[];
   possibleRoots: string[];
-  runtime: RuntimeIndex;
   /** Runtime consumers of these paths, or every possible root when their impact cannot be determined. */
   importers: (changed: string[], outsideIndex?: (file: string) => boolean) => Set<string>;
-} {
+  generatedModule: ReturnType<typeof generatedModules>;
+} & RuntimeIndex {
+  const configInputs = new Set<string>();
+  const configs = resolutionConfigs(files, configInputs, inputs);
+  const runtime = new Runtime(inputs, (file) => configs.get(file)?.bundled ?? false);
+  const generatedModule = generatedModules(inputs);
+  const { packages } = runtime;
   const entries = new Map<string, Entry>();
   for (const file of files) {
     try {
@@ -181,18 +134,18 @@ export function targetIndex(
         continue;
       }
       // A source with a syntax error is parsed all the same: its errors make its entry uncertain.
-      const parsed = scanImports(file, source);
+      const parsed = scanImports(file, source, runtime);
       const imports = new Map<string, ImportEdge>();
       let api = false;
-      for (const { specifier, runtime, names, mode, probe } of parsed.imports) {
-        const key = `${mode}\0${specifier}`;
+      for (const { specifier, runtime: loaded, names, mode, form } of parsed.imports) {
+        const key = `${form}\0${specifier}`;
         const previous = imports.get(key);
-        const rootApi = runtime && (!names || names.some((name) => rootApis.has(name)));
+        const rootApi = loaded && (!names || names.some((name) => rootApis.has(name)));
         imports.set(key, {
           specifier,
           mode,
-          probe: (runtime && probe) || !!previous?.probe,
-          runtime: runtime || !!previous?.runtime,
+          form,
+          runtime: loaded || !!previous?.runtime,
           rootApi: rootApi || !!previous?.rootApi,
         });
         if (rootApi && isOpenKnot(specifier)) {
@@ -207,7 +160,7 @@ export function targetIndex(
         api,
       });
     } catch (error) {
-      if (!fileGone(error)) {
+      if (!isMissing(error)) {
         throw error;
       }
     }
@@ -220,36 +173,12 @@ export function targetIndex(
     list.add(to);
     map.set(from, list);
   };
-  const connect = (consumer: string, dependency: string, runtime: boolean) => {
+  const connect = (consumer: string, dependency: string, loaded: boolean) => {
     addEdge(dependencies, consumer, dependency);
-    if (runtime) {
+    if (loaded) {
       addEdge(consumers, dependency, consumer);
     }
   };
-  const installed = new Map<string, string | undefined>();
-  function installedPackage(dir: string, name: string): string | undefined {
-    const key = `${dir}\0${name}`;
-    if (!installed.has(key)) {
-      const path = join(dir, "node_modules", name);
-      const parent = dirname(dir);
-      installed.set(
-        key,
-        existsSync(path) ? realpathSync(path) : dir === parent ? undefined : installedPackage(parent, name),
-      );
-    }
-    return installed.get(key);
-  }
-  const manifests = new Map<
-    string,
-    { name?: string; exports?: unknown; imports?: Record<string, unknown>; types?: string; main?: string }
-  >();
-  function manifest(dir: string) {
-    if (!manifests.has(dir)) {
-      manifests.set(dir, readManifest(join(dir, "package.json")) ?? {});
-    }
-    return manifests.get(dir)!;
-  }
-  const owners = new Map<string, string | undefined>();
   const workspaceDirectories = new Set<string>();
   for (const file of entries.keys()) {
     for (let dir = dirname(file); !workspaceDirectories.has(dir); dir = dirname(dir)) {
@@ -260,9 +189,6 @@ export function targetIndex(
     }
   }
   const packageSources = new Map<string, { files: string[]; uncertain: boolean }>();
-  const resolveRuntime = runtimeResolver();
-  const configInputs = new Set<string>();
-  const configs = resolutionConfigs(entries.keys(), configInputs, inputs);
   const withSuffixes = (file: string, suffixes: string[]): string[] => {
     if (suffixes.length === 1 && suffixes[0] === "") {
       return [file];
@@ -298,7 +224,7 @@ export function targetIndex(
       if (!/\.d\.[cm]?ts$|\.[cm]?jsx?$/.test(generated)) {
         continue;
       }
-      const module = readGeneratedModule(generated);
+      const module = generatedModule(generated);
       if (!module) {
         continue;
       }
@@ -328,12 +254,10 @@ export function targetIndex(
         }
         return match.files;
       };
-      const directory = dirname(generated);
-      let mode: RuntimeMode | undefined;
-      const followLocal = (specifier: string) => {
-        const path = resolve(directory, specifier);
-        if (implementation && (mode ??= staticImportMode(generated)) === "require") {
-          const resolved = resolveRuntime(generated, specifier, mode);
+      const followLocal = ({ specifier, mode }: RuntimeImport) => {
+        const path = resolve(dirname(generated), specifier);
+        if (implementation && mode === "require") {
+          const resolved = runtime.resolve(generated, specifier, mode);
           if (resolved && resolved !== path) {
             follow(resolved);
           }
@@ -341,59 +265,40 @@ export function targetIndex(
         return follow(path);
       };
       // An installed barrel can forward APIs without bringing their declarations into the workspace.
-      for (const statement of program.body) {
-        if (
-          implementation &&
-          statement.type === "ImportDeclaration" &&
-          isLocal(statement.source.value) &&
-          runtimeImportSpecifiers(statement) !== undefined
-        ) {
-          followLocal(statement.source.value);
-        }
-        if (statement.type !== "ExportNamedDeclaration" && statement.type !== "ExportAllDeclaration") {
+      const { imports, exportsNames } = importsOf(program, runtime.importMode(generated));
+      result.reexports ||= implementation && exportsNames;
+      for (const item of imports) {
+        if (!item.runtime) {
           continue;
         }
-        if (statement.exportKind === "type") {
-          continue;
-        }
-        if (
-          statement.type === "ExportAllDeclaration" ||
-          statement.specifiers.some((item) => item.exportKind !== "type")
-        ) {
+        if (item.form === "re-export") {
           result.reexports ||= implementation;
+          if (isPath(item.specifier)) {
+            result.files.push(...followLocal(item));
+          }
+        } else if (implementation && item.form === "import" && isPath(item.specifier)) {
+          followLocal(item);
+        } else if (implementation && item.form === "require") {
+          result.reexports ||= runtime.resolve(generated, item.specifier, "require") !== undefined;
         }
-        if (statement.source && isLocal(statement.source.value)) {
-          result.files.push(...followLocal(statement.source.value));
-        }
-      }
-      if (implementation) {
-        new Visitor({
-          CallExpression(node) {
-            const specifier = requireSpecifier(node);
-            if (specifier !== undefined && resolveRuntime(generated, specifier, "require")) {
-              result.reexports = true;
-            }
-          },
-        }).visit(program);
       }
     }
     return result;
   }
-  function connectLocal(file: string, path: string, suffixes: string[], { runtime, rootApi }: ImportEdge) {
+  function connectLocal(file: string, path: string, suffixes: string[], { runtime: loaded, rootApi }: ImportEdge) {
     const match = indexedPath(path, suffixes);
-    if (runtime && match.generated && !match.files.length) {
+    if (loaded && match.generated && !match.files.length) {
       relevant.add(file);
     }
     for (const dependency of indexedDependencies(path, match)) {
-      connect(file, dependency, runtime);
+      connect(file, dependency, loaded);
     }
     if (!rootApi) {
       return;
     }
     for (const dependency of match.files) {
       // The public APIs can also be imported from the framework package's local source.
-      const owner = packageDirectory(dirname(dependency), owners);
-      if (owner && isOpenKnot(manifest(owner).name ?? "")) {
+      if (isOpenKnot(packages.name(dirname(dependency)) ?? "")) {
         relevant.add(file);
       }
     }
@@ -409,11 +314,11 @@ export function targetIndex(
       relevant.add(file);
     }
     const dir = dirname(file);
-    const config = configs.get(dir);
+    const config = configs.get(file);
     const suffixes = config?.moduleSuffixes ?? defaultModuleSuffixes;
     for (const edge of entry.imports) {
-      const { specifier, mode, runtime } = edge;
-      if (isLocal(specifier)) {
+      const { specifier, mode, runtime: loaded } = edge;
+      if (isPath(specifier)) {
         connectLocal(file, resolve(dir, specifier), suffixes, edge);
         continue;
       }
@@ -428,61 +333,44 @@ export function targetIndex(
       }
       // Link the entry that the specifier names so that a package with several subpaths
       // does not make every importer a consumer of every root API in the package.
-      const key = `${dir}\0${mode}\0${specifier}`;
+      const key = `${dir}\0${mode}\0${loaded}\0${suffixes.join()}\0${specifier}`;
       const cached = packageSources.get(key);
       if (cached) {
-        if (runtime && cached.uncertain) {
+        if (loaded && cached.uncertain) {
           relevant.add(file);
         }
         for (const match of cached.files) {
-          connect(file, match, runtime);
+          connect(file, match, loaded);
         }
         continue;
       }
-      const owner = packageDirectory(dir, owners);
-      const name = specifier.split("/", specifier.startsWith("@") ? 2 : 1).join("/");
-      const internal = specifier.startsWith("#");
-      const directory = internal || (owner && manifest(owner).name === name) ? owner : installedPackage(dir, name);
       const matches: string[] = [];
       let uncertain = false;
-      const implementation = runtime && resolveRuntime(file, specifier, mode);
+      const implementation = loaded && runtime.resolve(file, specifier, mode);
       if (implementation) {
         const entry = indexedPath(implementation, suffixes);
         matches.push(...indexedDependencies(implementation, entry));
         uncertain = entry.reexports && !entry.files.length;
       }
-      if (directory && workspaceDirectories.has(directory)) {
-        const pkg = manifest(directory);
-        const subpath = `.${specifier.slice(name.length)}`;
-        const exports = pkg.exports;
-        const paths = internal
-          ? packageEntries(pkg.imports ?? {}, specifier)
-          : exports && typeof exports === "object" && Object.keys(exports).some((key) => key.startsWith("."))
-            ? packageEntries(exports as Record<string, unknown>, subpath)
-            : exports !== undefined
-              ? subpath === "."
-                ? packagePaths(exports)
-                : []
-              : subpath === "."
-                ? [pkg.types, pkg.main, "./index.js"].filter((path) => typeof path === "string")
-                : [subpath];
-        for (const path of paths) {
-          if (internal && !path.startsWith("./")) {
+      const named = packages.named(dir, specifier);
+      if (named && workspaceDirectories.has(named.directory)) {
+        for (const path of named.paths) {
+          if (specifier.startsWith("#") && !path.startsWith("./")) {
             uncertain = true;
             continue;
           }
-          const resolved = resolve(directory, path);
+          const resolved = resolve(named.directory, path);
           const entry = indexedPath(resolved, suffixes);
           matches.push(...indexedDependencies(resolved, entry));
           uncertain ||= entry.generated && !entry.files.length;
         }
       }
       packageSources.set(key, { files: matches, uncertain });
-      if (runtime && uncertain) {
+      if (loaded && uncertain) {
         relevant.add(file);
       }
       for (const match of matches) {
-        connect(file, match, runtime);
+        connect(file, match, loaded);
       }
     }
   }
@@ -501,7 +389,7 @@ export function targetIndex(
   // A file that loads a package of the OpenKnot scope at run time is opened, whatever it holds: its primitives are nodes,
   // though it is no root.
   for (const [file, { imports }] of entries) {
-    if (imports.some(({ specifier, runtime }) => runtime && inOpenKnotScope(specifier))) {
+    if (imports.some(({ specifier, runtime: loaded }) => loaded && inOpenKnotScope(specifier))) {
       relevant.add(file);
     }
   }
@@ -535,11 +423,13 @@ export function targetIndex(
     return found;
   };
   const openFiles = files.filter((file) => relevant.has(file));
-  const runtimeImports = new Map(openFiles.map((file) => [file, entries.get(file)?.imports ?? []]));
+  const imports = new Map(openFiles.map((file) => [file, entries.get(file)?.imports ?? []]));
   return {
     openFiles,
     possibleRoots,
     importers,
-    runtime: { imports: runtimeImports, resolve: resolveRuntime },
+    imports,
+    runtime,
+    generatedModule,
   };
 }

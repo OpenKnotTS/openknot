@@ -123,7 +123,7 @@ test("ESM wrapper function resolves through JavaScript source map without declar
   });
   await run(process.execPath, [tsc, "-p", join(root, "emit.json")]);
   const graph = (await pick(root, "static:app:", "main.ts")).graph;
-  assert.ok(!graph.problems.some((problem) => problem.includes("make()")));
+  assert.ok(!graph.problems.some(({ message }) => message.includes("make()")));
 });
 
 test("a named ESM default factory maps its App dependency through inline source maps", async (t) => {
@@ -372,7 +372,7 @@ const query = reader()({}); const action = operation({ requirements: { query } }
     assert.equal(query?.binding, "override", file);
     assert.equal(query?.overrideValue, undefined, file);
     assert.ok(
-      graph.problems.some((problem) => problem.includes("implementation")),
+      graph.problems.some(({ message }) => message.includes("implementation")),
       file,
     );
   }
@@ -440,9 +440,9 @@ test("namespace and loader source diagnostics identify invalid exports", async (
     ["behavior", "behavior.ts", "action", "state"],
   ] as const) {
     const graph = (await pick(root, `static:${kind}:`, file)).graph;
-    assert.equal(declared(graph, valid)?.connected, kind === "behavior");
+    assert.equal(declared(graph, valid)?.connected, false);
     assert.ok(
-      graph.problems.some((problem) => problem.includes(invalid)),
+      graph.problems.some(({ message }) => message.includes(invalid)),
       JSON.stringify(graph.problems),
     );
   }
@@ -514,8 +514,8 @@ runApplication(
   // The unreachable override is reported, not drawn.
   assert.equal(declared(graph, "clock")?.node.binding, "unknown");
   assertUnconnected(graph, "clock");
-  assert.ok(graph.problems.some((problem) => problem.includes("clock")));
-  assert.ok(!graph.problems.some((problem) => problem.includes("compose")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("clock")));
+  assert.ok(!graph.problems.some(({ message }) => message.includes("compose")));
 });
 
 test("a real CommonJS declaration map resolves the original source location", async (t) => {
@@ -550,7 +550,7 @@ test("a real CommonJS declaration map resolves the original source location", as
   await utimes(original, future, future);
   const stale = (await pick(root, "static:app:", "main.ts")).graph;
   assert.ok(!stale.definitions.some((node) => node.names.includes("part")));
-  assert.ok(stale.problems.some((problem) => problem.includes("part")));
+  assert.ok(stale.problems.some(({ message }) => message.includes("part")));
 });
 
 test("declared sections belong to each primitive and preserve source order", async (t) => {
@@ -670,7 +670,7 @@ const alias = ports; alias.pop(); runApplication(defineApplication({ inputs: por
   });
   const graph = (await pick(root, "static:app:", "main.ts")).graph;
   assert.deepEqual(graph.inputs, []);
-  assert.ok(graph.problems.some((problem) => problem.includes("ports")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("ports")));
 });
 
 test("a mutation through a property alias does not confirm the old inputs", async (t) => {
@@ -682,7 +682,7 @@ alias.pop(); runApplication(defineApplication(opts));`,
   });
   const graph = (await pick(root, "static:app:", "main.ts")).graph;
   assert.deepEqual(graph.inputs, []);
-  assert.ok(graph.problems.some((problem) => problem.includes("opts")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("opts")));
 });
 
 test("inputs are captured when the application is defined", async (t) => {
@@ -745,7 +745,7 @@ function boot(opts: any, kind: number) { switch (kind) { case 1: opts.inputs = [
   });
   const graph = (await pick(root, "static:app:", "main.ts")).graph;
   assert.equal(graph.inputs?.length, 0);
-  assert.ok(graph.problems.some((problem) => problem.includes("opts")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("opts")));
 });
 
 test("uncertain changes through wrappers, callbacks, aliases and destructuring leave inputs unresolved", async (t) => {
@@ -857,7 +857,7 @@ const alias = ns.options; ({ value: alias.inputs } = { value: [] }); runApplicat
   });
   const graph = (await pick(root, "static:app:", "main.ts")).graph;
   assert.deepEqual(graph.inputs, []);
-  assert.ok(graph.problems.some((problem) => problem.includes("ns.options")));
+  assert.ok(graph.problems.some(({ message }) => message.includes("ns.options")));
   const safe = (await pick(root, "static:app:", "safe.ts")).graph;
   assert.equal(safe.inputs?.length, 1);
 });

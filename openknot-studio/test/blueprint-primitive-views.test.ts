@@ -617,7 +617,7 @@ describe("what a knot requires is listed by it, and only the operations, writers
     );
     // The knot of the node says the relation as removed, and leads to the knot of what it led to; the relation that it keeps is not.
     const data = blueprintData(proposed, entry, undefined, removed);
-    assert.deepEqual(data.N.n23!.removed, [{ text: "User", detail: "models", id: "n21" }]);
+    assert.deepEqual(data.N.n23!.removed, [{ text: "User", relation: "models", id: "n21" }]);
     assert.deepEqual(
       data.N.n23!.sections?.find(({ key }) => key === "model")?.groups[0]?.rows.map(({ text }) => text),
       ["Token"],

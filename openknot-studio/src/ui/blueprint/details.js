@@ -1,8 +1,12 @@
+import { VIEW_MARGIN } from "../view-margin.ts";
 import { ctx } from "./dom.js";
 import { clamp } from "./math.js";
 import { sourcePanel } from "./source.js";
 import { S } from "./state.js";
 import { colors } from "./theme.js";
+
+/** On a low stage the code goes up over the HUD to be this high, in pixels, but no nearer to the top of the stage than `top`. */
+const leastDetails = { height: 110, top: 62 };
 
 export function layoutFocusDetails(width) {
   const details = document.getElementById("source-preview");
@@ -11,11 +15,12 @@ export function layoutFocusDetails(width) {
     return;
   }
   details.style.setProperty("--details-width", width + "px");
-  // Keep the existing HUD and bottom controls visible, including long files.
-  const minTop = Math.min(S.viewTop, Math.max(62, S.H - 158));
-  const available = Math.max(80, S.H - minTop - 48);
+  // The HUD and the controls below stay in view, however long the code is.
+  const bottom = S.H - VIEW_MARGIN.bottom;
+  const minTop = Math.min(S.viewTop, Math.max(leastDetails.top, bottom - leastDetails.height));
+  const available = Math.max(80, bottom - minTop);
   details.style.setProperty("--source-max-height", available + "px");
-  const top = Math.max(minTop, Math.min((S.H - details.offsetHeight) / 2, S.H - 48 - details.offsetHeight));
+  const top = Math.max(minTop, Math.min((S.H - details.offsetHeight) / 2, bottom - details.offsetHeight));
   details.style.setProperty("--source-top", top + "px");
   S.detailsRect = { right: details.offsetLeft + details.offsetWidth, top, bottom: top + details.offsetHeight };
 }

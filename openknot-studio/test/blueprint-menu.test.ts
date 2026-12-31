@@ -72,6 +72,8 @@ describe("What the menu asks the chat", { skip }, () => {
     await openCode(studio);
     assert.deepEqual(await items(), ["Add to chat", "Ask", "Explain"]);
     await page.keyboard.press("Escape");
+    // The code has the focus that the menu took.
+    await studio.locator("#source-pre:focus").waitFor();
     await knot(studio, "access").click({ button: "right" });
     assert.deepEqual(await items(), ["Add to chat", "Ask", "Explain"]);
   });

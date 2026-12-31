@@ -24,3 +24,10 @@ export const planKnotSchema = z.strictObject({
   description: z.string(),
 });
 export type PlanKnot = z.infer<typeof planKnotSchema>;
+
+/**
+ * The links that the code had of each node that a plan changes, by its identity, when it was decided. A knot has all the links that its
+ * node has after the change, so beside these it is told what the plan decides of them, and what the code got or lost since by itself.
+ */
+export const codedSchema = z.record(z.string(), z.array(linkSchema));
+export type Coded = z.infer<typeof codedSchema>;

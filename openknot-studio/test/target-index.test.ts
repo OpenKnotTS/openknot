@@ -4,7 +4,7 @@ import { moduleManifest, staticTargets, temporaryWorkspace } from "./fixtures/wo
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 /** What the index says about the files that can lead to a target. */
@@ -142,6 +142,39 @@ test("review: OpenKnot specifiers respect tsconfig paths", async (t) => {
   assert.ok(targetIndex([local, consumer]).possibleRoots.includes(consumer));
 });
 
+test("a file takes the paths of the configuration that lists it, which another one may only refer to", async (t) => {
+  for (const [solution, reference] of [
+    ["tsconfig.json", "./tsconfig.app.json"],
+    ["tsconfig.json", "./app"],
+    ["jsconfig.json", "./tsconfig.app.json"],
+  ] as const) {
+    const root = await mkdtemp(join(tmpdir(), "studio-index-references-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const config = reference === "./app" ? "app/tsconfig.json" : "tsconfig.app.json";
+    const base = reference === "./app" ? ".." : ".";
+    const sources = {
+      [solution]: `{ "files": [], /* a solution */ "references": [{ "path": "./other" }, { "path": "${reference}" }], } // end`,
+      "other/tsconfig.json": '{ "compilerOptions": { "composite": true, "paths": { "@/*": ["./*"] } }, "files": [] }',
+      [config]: JSON.stringify({
+        compilerOptions: { composite: true, paths: { "@/*": [`${base}/src/*`] } },
+        include: [`${base}/src`],
+      }),
+      "src/start.ts":
+        'import { runApplication } from "@openknot-ts/wire";\nexport const start = () => runApplication({});',
+      "src/main.ts": 'import { start } from "@/start";\nstart();',
+    };
+    for (const [name, code] of Object.entries(sources)) {
+      await mkdir(dirname(join(root, name)), { recursive: true });
+      await writeFile(join(root, name), code);
+    }
+    const main = join(root, "src/main.ts");
+    assert.ok(
+      targetIndex([main, join(root, "src/start.ts")]).possibleRoots.includes(main),
+      `${solution}, ${reference}`,
+    );
+  }
+});
+
 test("public OpenKnot APIs can be imported from local package sources", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-index-local-api-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -159,10 +192,12 @@ test("public OpenKnot APIs can be imported from local package sources", async (t
   await writeFile(example, 'import { model } from "./src/index.js"; export const Role = model();');
   await writeFile(alias, 'import { model as create } from "@local/behavior"; export const Role = create();');
   await writeFile(typeOnly, 'import type { model } from "./src/index.js"; export type Model = typeof model;');
-  assert.deepEqual(roots([entry, example, alias, typeOnly]), {
-    openFiles: [entry, example, alias],
-    possibleRoots: [example, alias],
-  });
+  const found = { openFiles: [entry, example, alias], possibleRoots: [example, alias] };
+  assert.deepEqual(roots([entry, example, alias, typeOnly]), found);
+
+  // A manifest that has no name says how the files below it are loaded: they are of the package all the same.
+  await writeFile(join(root, "src/package.json"), JSON.stringify({ type: "module" }));
+  assert.deepEqual(roots([entry, example, alias, typeOnly]), found);
 });
 
 test("a defineApplication definition alone is no possible root", async (t) => {
@@ -213,6 +248,27 @@ test("the importers of a file are the files that import it at runtime, directly 
   assert.deepEqual([...importers([other!])], [other!]);
 });
 
+test("a type-only import of a package does not hide what an import of it beside it can lead to", async (t) => {
+  const root = await temporaryWorkspace(t, "studio-index-type-first-");
+  const installed = join(root, "node_modules/launcher");
+  await mkdir(installed, { recursive: true });
+  await writeFile(
+    join(installed, "package.json"),
+    JSON.stringify({ name: "launcher", type: "module", main: "index.js" }),
+  );
+  await writeFile(join(installed, "index.js"), 'export { runApplication as start } from "@openknot-ts/wire";');
+  const types = join(root, "a.ts");
+  const main = join(root, "b.ts");
+  await writeFile(types, 'import type { start } from "launcher"; export type Start = typeof start;');
+  await writeFile(main, 'import { start } from "launcher"; start({});');
+  for (const files of [
+    [types, main],
+    [main, types],
+  ]) {
+    assert.deepEqual(targetIndex(files).possibleRoots, [main], files.join());
+  }
+});
+
 test("a parenthesized require reaches the startup wrapper even when the same module supplies types", async (t) => {
   const root = await temporaryWorkspace(t, "studio-index-require-");
   const start = join(root, "start.ts");
@@ -256,5 +312,24 @@ test("an indexed helper reaches runtime consumers through JavaScript barrels in 
   for (const order of [consumers, [other!, exposure!]]) {
     const { importers } = targetIndex([...order, attach!, types!]);
     assert.deepEqual(importers([attach!]), new Set([attach!, barrel, relay, ...consumers]));
+  }
+});
+
+test("a pattern of a configuration or of a package takes a name as it is written, whatever is in it", async (t) => {
+  for (const name of ["$$ports", "ports$&"]) {
+    for (const specifier of [`@/${name}`, `#lib/${name}`]) {
+      const root = await temporaryWorkspace(t, "studio-pattern-");
+      await writeFile(
+        join(root, "package.json"),
+        JSON.stringify({ type: "module", imports: { "#lib/*": { types: "./src/*.ts", default: "./dist/*.js" } } }),
+      );
+      await writeFile(join(root, "tsconfig.json"), '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }');
+      await mkdir(join(root, "src"));
+      const ports = join(root, "src", `${name}.ts`);
+      const main = join(root, "main.ts");
+      await writeFile(ports, 'export { runApplication } from "@openknot-ts/wire";');
+      await writeFile(main, `import { runApplication } from "${specifier}"; runApplication({});`);
+      assert.deepEqual(roots([ports, main]).possibleRoots, [ports, main], specifier);
+    }
   }
 });

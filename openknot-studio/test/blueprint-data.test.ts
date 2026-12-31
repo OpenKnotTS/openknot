@@ -1,6 +1,8 @@
 import type { ContainerEntry, Graph, GraphNode } from "../src/graph.ts";
 import { blueprintData } from "../src/ui/blueprint-data.ts";
+import type { BlueprintData } from "../src/ui/blueprint-data/types.ts";
 import { columnPitch } from "../src/ui/knot-size.ts";
+import { defaultAspect, placeOverview } from "../src/ui/layout-grid.ts";
 import { connectStudio } from "./fixtures/studio.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -43,6 +45,12 @@ const definitions = [
 ];
 const graph: Graph = { root: "/work", definitions, problems: [], inputs: [1, 6] };
 
+/** Where the knots of the overview lie, as the page lays it out. */
+const placesIn = ({ rootLayout, infrastructure }: Pick<BlueprintData, "rootLayout" | "infrastructure">) => {
+  const { nodes } = placeOverview(rootLayout, infrastructure, defaultAspect);
+  return (id: string) => nodes.find((root) => root.id === id)!.p;
+};
+
 test("the knots are the declarations of the graph, with what the Blueprint draws of them", () => {
   const { N } = blueprintData(graph, entry);
 
@@ -83,8 +91,9 @@ test("an exposure shows its guards before its handler, and a Unit of Work is a s
 });
 
 test("the inputs are the roots: exposures to the left, listeners to the right, Units of Work above them", () => {
-  const { rootLayout } = blueprintData(graph, entry);
-  const at = (id: string) => rootLayout.nodes.find((root) => root.id === id)!.p;
+  const data = blueprintData(graph, entry);
+  const { rootLayout } = data;
+  const at = placesIn(data);
 
   assert.ok(at("n1").x < at("n6").x);
   assert.ok(at("n4").y > at("n1").y && at("n4").y > at("n6").y);
@@ -92,7 +101,7 @@ test("the inputs are the roots: exposures to the left, listeners to the right, U
     rootLayout.labels.map(({ text, count }) => [text, count]),
     [
       ["EXPOSURES", "1"],
-      ["UNIT OF WORK", "1"],
+      ["UNITS OF WORK", "1"],
       ["LISTENERS", "1"],
     ],
   );
@@ -250,7 +259,7 @@ test("a plug waits in the bay of the side where it meets the flow, with a bindin
   assert.equal(N.n5!.detail, "src/roles.ts:5");
   assert.equal(infrastructure.n13, undefined);
 
-  const at = (id: string) => rootLayout.nodes.find((root) => root.id === id)!.p;
+  const at = placesIn({ rootLayout, infrastructure });
   assert.deepEqual([at("n11").x, at("n8").x], [-2 * columnPitch, 2 * columnPitch]);
   assert.deepEqual(
     rootLayout.labels.filter(({ text }) => text.endsWith("PLUGS")).map(({ text, count }) => [text, count]),
@@ -270,8 +279,9 @@ test("the unit that a plug needs, and the resource of that unit, are inside the 
 
 test("without an app, the plugs are not roots of the flow, since they sit in their bays", () => {
   const { inputs: _inputs, ...unrooted } = wired;
-  const { rootLayout } = blueprintData(unrooted, entry);
-  const at = (id: string) => rootLayout.nodes.find((root) => root.id === id)!.p;
+  const data = blueprintData(unrooted, entry);
+  const { rootLayout } = data;
+  const at = placesIn(data);
 
   assert.deepEqual(rootLayout.columns, [["n1"], ["n4"], ["n6"]]);
   assert.ok(Math.abs(at("n1").x - at("n11").x - 1.5 * columnPitch) < 1e-9);
@@ -309,10 +319,10 @@ test("a unit that requires the exposures is an input transport: it waits in the 
   );
 
   const { inputs: _inputs, ...unrooted } = transported;
-  const at = (id: string) => blueprintData(unrooted, entry).rootLayout.nodes.find((root) => root.id === id)?.p;
+  const at = placesIn(blueprintData(unrooted, entry));
   // The input bay lies beside the columns, which are as far from each other as knots are wide.
-  assert.ok(Math.abs(at("n6")!.x - at("n1")!.x - columnPitch) < 1e-9);
-  assert.ok(Math.abs(at("n1")!.x - at("n14")!.x - 1.5 * columnPitch) < 1e-9);
+  assert.ok(Math.abs(at("n6").x - at("n1").x - columnPitch) < 1e-9);
+  assert.ok(Math.abs(at("n1").x - at("n14").x - 1.5 * columnPitch) < 1e-9);
 });
 
 /**
@@ -385,7 +395,7 @@ for (const file of ["example/modular/container/src/serve.ts", "example/quick-sta
         drawn.add(ref.id);
         ref.children.forEach(inLayer);
       };
-      data.rootLayout.nodes.forEach(({ id }) => inKnot(id));
+      [...data.rootLayout.columns.flat(), ...Object.keys(data.infrastructure)].forEach(inKnot);
       assert.ok(drawn.has(`n${router.id}`));
       Object.values(data.graphLayouts).forEach(({ roots }) => roots.forEach(inLayer));
       assert.deepEqual(
@@ -534,7 +544,7 @@ test("a declaration that nothing connects is a knot of its kind and its category
   assert.ok(roots("flow").includes("n8"));
   assert.ok(roots("infrastructure").includes("n9"));
   for (const id of ["n7", "n8", "n9"]) {
-    assert.ok(!rootLayout.nodes.some((root) => root.id === id), id);
+    assert.ok(!rootLayout.columns.flat().includes(id), id);
   }
 });
 

@@ -1,14 +1,14 @@
-/* The settings of the user, in a panel under the controls of the header. */
+/* The settings of the user, in a panel under the controls of the header, whichever rows it has: it is over what is below them. */
 .settings {
-  position: fixed;
-  top: 60px;
-  max-height: calc(100dvh - 72px);
+  position: absolute;
+  top: 5px;
+  max-height: calc(100% - 17px);
   overflow: auto;
   right: 12px;
   left: auto;
   margin: 0;
   z-index: 40;
-  width: min(420px, calc(100vw - 24px));
+  width: min(420px, 100% - 24px);
   padding: 12px 14px 14px;
   color: var(--text);
   background: var(--panel);
@@ -43,9 +43,6 @@
   padding: 4px 0;
   font-size: 12px;
 }
-.settings-row[hidden] {
-  display: none;
-}
 .settings-row :is(select, input:not([role="switch"])) {
   font: inherit;
   color: var(--text);
@@ -71,10 +68,4 @@
 }
 .settings-row input[role="switch"]:checked::before {
   transform: translateX(14px);
-}
-@media (max-width: 620px) {
-  .settings {
-    top: 96px;
-    max-height: calc(100dvh - 108px);
-  }
 }

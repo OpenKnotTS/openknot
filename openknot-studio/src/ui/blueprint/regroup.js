@@ -25,7 +25,7 @@ export function regroup(keepCamera = false) {
 }
 
 /** Restore the path through a resized view or a new projection of the same target. */
-export function rebuild({ keepCamera = true, previous = S.N, groups, to }) {
+export function rebuild({ keepCamera = true, previous = S.N, groups, to, draw }) {
   build(groups);
   // Each knot of the way through the view is found again, by the knot that it is of, where the view has it now.
   const mode = S.graphMode;
@@ -55,7 +55,7 @@ export function rebuild({ keepCamera = true, previous = S.N, groups, to }) {
     }
   }
   if (to) {
-    return switchGraph(to);
+    return switchGraph(to, null, { leaving: false, draw });
   }
   const path = retained(S.history);
   // A knot that the view has lost leaves the knot before it open.

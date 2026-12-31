@@ -216,6 +216,49 @@ describe("a Plan changes the graph by what it says, and by nothing else", () => 
     assert.deepEqual(removed, []);
   });
 
+  test("what the code got or lost since the Plan was decided is no change of the Plan", () => {
+    const reader = (id: number, name: string): GraphNode => ({
+      id,
+      kind: "reader",
+      names: [name],
+      binding: "unknown",
+      lifetime: "unknown",
+      dependencies: [],
+      references: [],
+      decorations: [],
+      location: { file: "/work/look.ts", line: id, uri: "", declaration: name },
+    });
+    const requiring = (...ids: number[]): Graph => ({
+      root: "/work",
+      problems: [],
+      definitions: [
+        reader(1, "find"),
+        reader(2, "list"),
+        reader(3, "count"),
+        reader(4, "check"),
+        {
+          ...reader(5, "look"),
+          kind: "query",
+          sections: [{ name: "requirements", entries: ids.map((id) => ({ name: `r${id}`, id })) }],
+        },
+      ],
+    });
+    const before = requiring(1, 2);
+    const { identityOf } = planContext(before);
+    const link = (id: number) => ({ rel: "requirements", to: identityOf(before.definitions[id - 1]!) });
+    // The Plan takes `find` away and adds `check`, and the code has `count` in place of `list` by now.
+    const knot = modified(before, before.definitions[4]!, () => [link(2), link(4)]);
+    const { graph, removed } = proposedGraph(requiring(1, 3), [knot], { [knot.identity!]: [link(1), link(2)] });
+    assert.deepEqual(
+      named(graph, "look").sections!.flatMap(({ entries }) => entries.map(({ id }) => id)),
+      [3, 4],
+    );
+    assert.deepEqual(
+      removed.map(({ name }) => name),
+      ["find"],
+    );
+  });
+
   test("the nodes that are one subject lose together what the Plan leaves out, and each keeps the rest of its own", () => {
     const twin = (id: number, requires: number[]): GraphNode => ({
       id,

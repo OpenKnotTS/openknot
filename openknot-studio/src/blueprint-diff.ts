@@ -2,32 +2,23 @@ import { listedContainer, matchTargets, withApplicationGraphs } from "./applicat
 import type { ApplicationTarget } from "./application-graph.ts";
 import { saidIn } from "./contracts.ts";
 import type { Said } from "./contracts.ts";
-import {
-  declaredRelations,
-  declaredSections,
-  inputKinds,
-  nodeName,
-  nodeRelations,
-  outputPortKinds,
-  valueKinds,
-} from "./graph.ts";
-import type { Binding, Graph, GraphNode, Instance } from "./graph.ts";
-import { declarationOf, nodeIdentity } from "./identity.ts";
+import { declaredRelations, declaredSections, graphNodes, nodeName, outputPortKinds, valueKinds } from "./graph.ts";
+import type { Binding, Graph, GraphNode, Instance, Problem } from "./graph.ts";
+import { declarationOf, knownAs, nodeIdentity } from "./identity.ts";
+import { inside } from "./inside.ts";
 import { pairLayers } from "./pairing.ts";
 import type { Layer, Pair } from "./pairing.ts";
 import type { SourceInspection } from "./static-graph.ts";
 import { declarationNames } from "./syntax.ts";
 import { texts } from "./texts/index.ts";
 import { nodeIdentities } from "./ui/blueprint-data/identity.ts";
-import { isAbsolute, relative, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { resolve, sep } from "node:path";
 
 export type ChangedPath = { status: string; path: string; from?: string | undefined };
 /** Where a node is, and which node it is: by its declaration, or, when it has none, by what it is made of (see `nodeIdentities`). */
-type Location = { path: string; line: number; uri: string; identity?: string };
+type Location = { path: string; line: number; identity?: string };
 type Entry = { label: string; before?: Location; after?: Location };
-type Change = Entry & { status: "added" | "modified" | "deleted"; kind: string; details: string[] };
-type GuardChange = Entry & { id: string; description: string };
+type GuardChange = Entry & { description: string };
 /** What a declaration spans in a source file: its lines, and its characters, from `startOffset` up to `endOffset`. */
 export type Span = {
   path: string;
@@ -66,21 +57,18 @@ export type ObservedLink = { from: string; relation: string; to: string };
  */
 type Snapshot = { root: string; workspace: string[] };
 
-function within(root: string, file: string) {
-  const path = relative(root, file);
-  return path === "" || (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`));
-}
-
-/** A file by its path from a root, which the root itself is `.`: the file that names the target of a folder. */
-const fromRoot = (root: string, file: string) => relative(root, file) || ".";
+/** The path of a file from the folder of the workspace that it is in, or nothing when it is in none of them. */
+const pathIn = ({ workspace }: Pick<Snapshot, "workspace">, file: string) =>
+  workspace.map((folder) => inside(folder, file)).find((path) => path !== undefined);
 
 /**
  * A file in the terms of both snapshots: its path from the snapshot, or from the workspace that the snapshot is given what Git ignores
  * of (see `Inspection`). A file of an installed package is told from the package: each side has an installation of its own.
  */
 const sourceIdentity = (workspace: string[], moved: Map<string, string>, file: string) => {
-  const root = workspace.find((folder) => within(folder, file));
-  const path = root === undefined ? file : fromRoot(root, file);
+  const own = pathIn({ workspace }, file);
+  // The folder itself is `.`, as the file that names the target of a folder is.
+  const path = own === undefined ? file : own || ".";
   const parts = path.split(sep);
   const installed = parts.lastIndexOf("node_modules");
   return moved.get(path) ?? (installed < 0 ? path : parts.slice(installed).join(sep));
@@ -100,13 +88,12 @@ const siteKey = (node: GraphNode, file: string) => JSON.stringify([node.kind, fi
  */
 type Subjects = Map<GraphNode, { file: string | undefined; declaration: string; use?: number }>;
 
-/** What the nodes that a Plan renames were in the other snapshot: their names, by ID, and the factory calls that made them. */
-type Former = { names: Map<number, string>; calls: Map<string, string> };
+/** What the nodes that a Plan renames were in the other snapshot: by ID, what each name of theirs was, and the factory calls that made them. */
+type Former = { names: Map<number, Map<string, string>>; calls: Map<string, string> };
 
 function inspect(
   graph: Graph | undefined,
   snapshot: Snapshot,
-  project: string,
   moved: Map<string, string>,
   otherSites: Set<string>,
   subjects: Subjects,
@@ -116,13 +103,14 @@ function inspect(
   { names: formerNames, calls: formerCalls }: Former = { names: new Map(), calls: new Map() },
 ) {
   const { root, workspace } = snapshot;
-  const definitions = [...(graph?.app ? [graph.app] : []), ...(graph?.definitions ?? [])];
+  const definitions = graph ? graphNodes(graph) : [];
   const positions = new Map<number, Location>();
   const spans = new Map<number, Place>();
-  const spanAt = (source: GraphNode["location"] | GraphNode["bound"]): Span | undefined =>
-    source?.offset !== undefined && source.endOffset !== undefined && within(root, source.file)
+  const spanAt = (source: GraphNode["location"] | GraphNode["bound"]): Span | undefined => {
+    const path = source && inside(root, source.file);
+    return path !== undefined && source?.offset !== undefined && source.endOffset !== undefined
       ? {
-          path: relative(root, source.file),
+          path,
           start: source.line,
           end: source.endLine ?? source.line,
           startOffset: source.offset,
@@ -130,13 +118,14 @@ function inspect(
           ...(source.definition ? { definition: source.definition } : {}),
         }
       : undefined;
+  };
   const keys = new Map<number, string>();
   const instances = new Map<number, string>();
   const counts = new Map<string, number>();
   for (const node of definitions) {
     const source = node.location;
     const declared = declarationOf(node);
-    const path = source && within(root, source.file) ? relative(root, source.file) : undefined;
+    const path = source && inside(root, source.file);
     const subject = subjects.get(node);
     const file = subject ? subject.file : source && sourceIdentity(workspace, moved, (declared ?? source).file);
     if (source && path !== undefined) {
@@ -149,7 +138,6 @@ function inspect(
       positions.set(node.id, {
         path,
         line: source.line,
-        uri: `${pathToFileURL(resolve(project, path))}#L${source.line}`,
         ...(identity !== undefined ? { identity } : {}),
       });
     }
@@ -182,10 +170,8 @@ function inspect(
   }
   const nodes = new Map(definitions.map((node) => [keys.get(node.id)!, node]));
   /** What a node calls another, which follows the name of the other: one that the Plan renames is called what it was. */
-  const calls = (name: string, id: number | undefined) => {
-    const former = id === undefined ? undefined : formerNames.get(id);
-    return former !== undefined && name === nodeName(nodes.get(keys.get(id!)!)!) ? former : name;
-  };
+  const calls = (name: string, id: number | undefined) =>
+    (id === undefined ? undefined : formerNames.get(id)?.get(name)) ?? name;
   const implementationBodies = new Set(["run", "factory", "initialize", "release", "dispose", "setup", "wrap"]);
   const entries = (items: NonNullable<GraphNode["sections"]>) =>
     items
@@ -216,48 +202,12 @@ function inspect(
     sections: entries(declaredSections(graph, node) ?? []),
     composition: node.kind === "app" ? entries(graph?.composition ?? []) : [],
   });
-  const owners = new Map<number, GraphNode[]>();
-  for (const node of definitions) {
-    for (const { id, implementation, wraps } of nodeRelations(node)) {
-      if (!implementation && !wraps) {
-        const found = owners.get(id) ?? [];
-        found.push(node);
-        owners.set(id, found);
-      }
-    }
-  }
   /** The files of the factory calls that made a node. */
   const callFiles = ({ instance }: GraphNode) =>
     instance === undefined ? [] : (JSON.parse(instance) as Instance).map(([file]) => resolve(root, file));
   /** Whether something in the target wires the node: what a target declares and nothing wires is in the graph all the same. */
   const unwired = new Set(graph?.unused);
   const wired = (node: GraphNode) => !unwired.has(node.id);
-  const flowKinds = new Set([...inputKinds, "command", "query"]);
-  const endpoints = (start: GraphNode) => {
-    const seen = new Set<number>();
-    const found: Entry[] = [];
-    const queue = [start];
-    for (const node of queue) {
-      if (seen.has(node.id)) {
-        continue;
-      }
-      seen.add(node.id);
-      if (wired(node) && flowKinds.has(node.kind)) {
-        const location = positions.get(node.id);
-        found.push({ label: nodeName(node), ...(location ? { after: location } : {}) });
-      }
-      queue.push(...(owners.get(node.id) ?? []));
-      if (node.kind === "plug") {
-        for (const id of node.references) {
-          const port = nodes.get(keys.get(id) ?? "");
-          if (port) {
-            queue.push(port);
-          }
-        }
-      }
-    }
-    return found;
-  };
   const conflicts = new Map<string, Entry>();
   const providers = new Set(graph?.composition?.find(({ name }) => name === "providers")?.entries.map(({ id }) => id));
   const byPort = new Map<number, GraphNode[]>();
@@ -288,21 +238,14 @@ function inspect(
         .filter(({ name }) => name === "guards")
         .flatMap(({ entries }) =>
           entries.map(({ name, id, source }) => {
-            const path = source && within(root, source.file) ? relative(root, source.file) : undefined;
+            const path = source && inside(root, source.file);
             const identity = nodeIdentity(node, root);
             return {
               group: JSON.stringify([owner, name]),
               guard: id === undefined ? undefined : keys.get(id),
               label: `${nodeName(node)} · ${name}`,
               ...(source && path !== undefined
-                ? {
-                    at: {
-                      path,
-                      line: source.line,
-                      uri: `${pathToFileURL(resolve(project, path))}#L${source.line}`,
-                      ...(identity !== undefined ? { identity } : {}),
-                    },
-                  }
+                ? { at: { path, line: source.line, ...(identity !== undefined ? { identity } : {}) } }
                 : {}),
             };
           }),
@@ -317,7 +260,6 @@ function inspect(
     positions,
     spans,
     signature,
-    endpoints,
     conflicts,
     attachments,
     wired,
@@ -329,7 +271,6 @@ function inspectPair(
   before: Graph | undefined,
   after: Graph | undefined,
   { base, preview }: { base: Snapshot; preview: Snapshot },
-  project: string,
   renames: Map<string, string>,
   newNames: ReadonlyMap<string, string>,
 ) {
@@ -372,7 +313,14 @@ function inspectPair(
       renamedNodes.set(declaration, known);
     }
   }
-  const byName = Map.groupBy(renamedNodes.size ? (after?.definitions ?? []) : [], nodeName);
+  const namesOf = (node: GraphNode, named: ReturnType<typeof nodeIdentities>) =>
+    knownAs(nodeName(node), named.identityOf(node));
+  const byName = new Map<string, GraphNode[]>();
+  for (const node of renamedNodes.size ? (after?.definitions ?? []) : []) {
+    for (const name of namesOf(node, namedAfter!)) {
+      byName.set(name, [...(byName.get(name) ?? []), node]);
+    }
+  }
   for (const [declaration, { name, olds }] of renamedNodes) {
     const old = olds[0]!;
     const candidates = (byName.get(name) ?? []).filter(({ kind }) => kind === old.kind);
@@ -385,12 +333,13 @@ function inspectPair(
     olds.forEach((node, use) => subjectsBefore!.set(node, { file, declaration, use }));
     found.forEach((node, use) => {
       subjectsAfter!.set(node, { file, declaration, use });
-      former.names.set(node.id, nodeName(old));
+      const were = namesOf(old, namedBefore!);
+      former.names.set(node.id, new Map(namesOf(node, namedAfter!).map((now, at) => [now, were[at] ?? were[0]!])));
       // A factory call is told by its text, which has the name: what the call makes now is what it made before.
-      const [were, are] = [olds[use]?.instance, node.instance];
-      if (were !== undefined && are !== undefined && olds.length === found.length) {
-        const calls = callsOf(were, base, renames);
-        const now = callsOf(are, preview, unchanged);
+      const [made, makes] = [olds[use]?.instance, node.instance];
+      if (made !== undefined && makes !== undefined && olds.length === found.length) {
+        const calls = callsOf(made, base, renames);
+        const now = callsOf(makes, preview, unchanged);
         if (calls.length === now.length) {
           now.forEach((call, step) => former.calls.set(call, calls[step]!));
         }
@@ -409,17 +358,8 @@ function inspectPair(
     }
   }
   return {
-    before: inspect(before, base, project, renames, sites(after, preview, unchanged), subjectsBefore!, namedBefore),
-    after: inspect(
-      after,
-      preview,
-      project,
-      unchanged,
-      sites(before, base, renames),
-      subjectsAfter!,
-      namedAfter,
-      former,
-    ),
+    before: inspect(before, base, renames, sites(after, preview, unchanged), subjectsBefore!, namedBefore),
+    after: inspect(after, preview, unchanged, sites(before, base, renames), subjectsAfter!, namedAfter, former),
   };
 }
 
@@ -430,31 +370,28 @@ function declarationKey(node: GraphNode | undefined, instances: Map<number, stri
 
 type Side = ReturnType<typeof inspect>;
 
-const guardImplementation = "guard implementation";
-
-/** How a node on both sides differs: in its fields, and for a guard in its implementation, which the factory calls that make it are of. */
-function differences(before: Side, after: Side, old: GraphNode, fresh: GraphNode, fieldsToIgnore: string[] = []) {
+/** Whether a node that is on both sides says otherwise what it is and what it is linked to. */
+function saysOtherwise(before: Side, after: Side, old: GraphNode, fresh: GraphNode, ignored: string[] = []) {
   const oldSignature = before.signature(old);
   const newSignature = after.signature(fresh);
-  const details = Object.keys(oldSignature).filter(
-    (field) =>
-      !fieldsToIgnore.includes(field) &&
-      JSON.stringify(oldSignature[field as keyof typeof oldSignature]) !==
-        JSON.stringify(newSignature[field as keyof typeof newSignature]),
+  return (Object.keys(oldSignature) as (keyof typeof oldSignature)[]).some(
+    (field) => !ignored.includes(field) && JSON.stringify(oldSignature[field]) !== JSON.stringify(newSignature[field]),
   );
-  if (
-    old.kind === "guard" &&
-    (old.location?.body !== fresh.location?.body || before.instances.get(old.id) !== after.instances.get(fresh.id))
-  ) {
-    details.push(guardImplementation);
-  }
-  return details;
 }
 
-function guardDefinitions(before: Side, after: Side, found: Map<string, Omit<GuardChange, "id">>) {
+/** Whether a guard that is on both sides has another implementation, which the factory calls that make it are of. */
+const isRewritten = (before: Side, after: Side, old: GraphNode, fresh: GraphNode) =>
+  old.kind === "guard" &&
+  (old.location?.body !== fresh.location?.body || before.instances.get(old.id) !== after.instances.get(fresh.id));
+
+function guardDefinitions(before: Side, after: Side, found: Map<string, GuardChange>) {
   for (const [key, fresh] of after.nodes) {
     const old = before.nodes.get(key);
-    if (old && fresh.kind === "guard" && differences(before, after, old, fresh, ["file", "name"]).length) {
+    if (
+      old &&
+      fresh.kind === "guard" &&
+      (saysOtherwise(before, after, old, fresh, ["file", "name"]) || isRewritten(before, after, old, fresh))
+    ) {
       const identity = JSON.stringify([declarationKey(old, before.instances), declarationKey(fresh, after.instances)]);
       const left = before.positions.get(old.id);
       const right = after.positions.get(fresh.id);
@@ -480,38 +417,37 @@ export type Observed = {
 };
 
 /**
- * Compare the graphs of a target in two snapshots. A caller that has to read the sources of the two snapshots as the
- * compiler binds them gives `judge`, which is run while they are open, and its answer is `judged`. The nodes that a Plan
- * renames are by their identities in `newNames`, with the name that each gets: a node of that name is the node that it was. What
- * Git ignores in a snapshot is of the workspace at `project`, by its real path.
+ * Compare the graphs of a target in two snapshots: how `judge` finds what is observed of them, which is run while their sources can be
+ * read as the compiler binds them (`judged`), the ports that plugs come to share (`conflicts`), the guards that change in any target,
+ * and what the analysis cannot settle of the code as it is now and could before (`problems`). The nodes that a Plan renames are by
+ * their identities in `newNames`, with the name that each gets: a node of that name is the node that it was. What Git ignores in a
+ * snapshot is of the workspace at `project`, by its real path.
  */
-export function blueprintDiff<Judged = undefined>(
+export function blueprintDiff<Judged>(
   beforeRoot: string,
   afterRoot: string,
   project: string,
   target: string,
   files: ChangedPath[],
-  container?: string,
-  judge?: (observed: Observed) => Judged,
+  container: string | undefined,
+  judge: (observed: Observed) => Judged,
   newNames: ReadonlyMap<string, string> = new Map(),
 ) {
   const renames = new Map(files.flatMap(({ from, path }) => (from ? [[from, path] as const] : [])));
-  const oldPaths = new Set(files.map(({ from, path }) => from ?? path));
+  const oldPaths = files.map(({ from, path }) => from ?? path);
   const newPaths = new Set(files.map(({ path }) => path));
-  return withApplicationGraphs(beforeRoot, [...oldPaths], (before, oldAffected, beforeInspect, beforeLaunches) =>
+  return withApplicationGraphs(beforeRoot, oldPaths, (before, oldAffected, beforeInspect, beforeLaunches) =>
     withApplicationGraphs(afterRoot, [...newPaths], (after, newAffected, afterInspect, afterLaunches) => {
       const pairs = matchTargets([...before, ...beforeLaunches], [...after, ...afterLaunches], renames);
       const affected = new Set([
         ...[...oldAffected].map((file) => sourceIdentity([beforeRoot], renames, file)),
-        ...[...newAffected].map((file) => fromRoot(afterRoot, file)),
+        ...[...newAffected].map((file) => sourceIdentity([afterRoot], new Map(), file)),
       ]);
       return compareGraphs(
-        project,
         selectedId(before, target, container),
         pairs,
         affected,
         renames,
-        oldPaths,
         newPaths,
         {
           base: { root: beforeRoot, workspace: [beforeRoot, project], inspect: beforeInspect },
@@ -531,15 +467,13 @@ function selectedId(targets: ApplicationTarget[], applicationId: string, contain
 }
 
 function compareGraphs<Judged>(
-  project: string,
   baseline: string | undefined,
   pairs: Pair<ApplicationTarget>[],
   affected: Set<string>,
   renames: Map<string, string>,
-  oldPaths: Set<string>,
   newPaths: Set<string>,
   inspections: { base: Inspection; preview: Inspection },
-  judge: ((observed: Observed) => Judged) | undefined,
+  judge: (observed: Observed) => Judged,
   newNames: ReadonlyMap<string, string>,
 ) {
   const selected = pairs.find((pair) => pair.before?.id === baseline);
@@ -548,24 +482,8 @@ function compareGraphs<Judged>(
   }
   const previous = selected.before.describe();
   const next = selected.after?.describe();
-  const { before, after } = inspectPair(previous, next, inspections, project, renames, newNames);
-  const changes: Change[] = [];
+  const { before, after } = inspectPair(previous, next, inspections, renames, newNames);
   const observed: ObservedNode[] = [];
-  const flows = new Map<string, Entry>();
-  const addFlows = (side: typeof before, node: GraphNode, wasBefore: boolean) => {
-    for (const flow of side.endpoints(node)) {
-      const key = JSON.stringify([flow.label, flow.after && (renames.get(flow.after.path) ?? flow.after.path)]);
-      const old = flows.get(key) ?? { label: flow.label };
-      if (flow.after) {
-        if (wasBefore) {
-          old.before = flow.after;
-        } else {
-          old.after = flow.after;
-        }
-      }
-      flows.set(key, old);
-    }
-  };
   for (const key of new Set([...before.nodes.keys(), ...after.nodes.keys()])) {
     const old = before.nodes.get(key);
     const fresh = after.nodes.get(key);
@@ -573,17 +491,21 @@ function compareGraphs<Judged>(
     const right = fresh && after.positions.get(fresh.id);
     const label = nodeName((fresh ?? old)!);
     const kind = (fresh ?? old)!.kind;
-    const links = { ...(left ? { before: left } : {}), ...(right ? { after: right } : {}) };
-    // A node that a patch wires or unwires has changed for the target, whatever else holds: its declaration is the same.
-    const wasWired = !!old && before.wired(old);
-    const isWired = !!fresh && after.wired(fresh);
-    const wiring = old && fresh && wasWired !== isWired ? [isWired ? texts.diff.wired : texts.diff.unwired] : [];
-    const changesOfDeclaration = old && fresh ? differences(before, after, old, fresh) : [];
-    const status = !old ? "added" : !fresh ? "deleted" : changesOfDeclaration.length ? "modified" : "unchanged";
-    const details = [...changesOfDeclaration, ...wiring];
-    if (status !== "unchanged" || wiring.length) {
-      changes.push({ label, kind, status: status === "unchanged" ? "modified" : status, details, ...links });
-    }
+    const status = !old
+      ? "added"
+      : !fresh
+        ? "deleted"
+        : saysOtherwise(before, after, old, fresh)
+          ? "modified"
+          : "unchanged";
+    // Each change of a guard's implementation is approved as itself (see `guardDefinitions`): its links are as they were.
+    const unwired =
+      old &&
+      fresh &&
+      status === "unchanged" &&
+      !isRewritten(before, after, old, fresh) &&
+      before.wired(old) &&
+      !after.wired(fresh);
     const spanOf = (side: typeof before, node: GraphNode | undefined, place: Location | undefined) => {
       const span = node && side.spans.get(node.id);
       return span ? { ...span, ...(place?.identity !== undefined ? { identity: place.identity } : {}) } : undefined;
@@ -602,12 +524,8 @@ function compareGraphs<Judged>(
       name: label,
       ...(fresh?.aliases ? { aliases: fresh.aliases } : {}),
       ...(carried ? { carried: true as const } : {}),
-      // Each change of a guard's implementation is approved as itself (see `guardDefinitions`): its links are as they were.
-      status:
-        status === "modified" && changesOfDeclaration.every((detail) => detail === guardImplementation)
-          ? "unchanged"
-          : status,
-      ...(status === "unchanged" && wasWired && !isWired ? { unwired: true as const } : {}),
+      status,
+      ...(unwired ? { unwired: true as const } : {}),
       ...(beforeSpan ? { before: beforeSpan } : {}),
       ...(afterSpan ? { after: afterSpan } : {}),
       said: {
@@ -615,16 +533,6 @@ function compareGraphs<Judged>(
         ...(fresh ? { after: after.said!(fresh) } : {}),
       },
     });
-    const touched =
-      !old || !fresh || !!details.length || (left && oldPaths.has(left.path)) || (right && newPaths.has(right.path));
-    if (touched) {
-      if (old) {
-        addFlows(before, old, true);
-      }
-      if (fresh) {
-        addFlows(after, fresh, false);
-      }
-    }
   }
   // The targets that a patch can change are described on both sides, and all of them when one appears or disappears.
   const described = [{ before, after }];
@@ -632,12 +540,10 @@ function compareGraphs<Judged>(
   for (const pair of pairs) {
     const file = pair.after?.file ?? renames.get(pair.before!.file) ?? pair.before!.file;
     if (pair !== selected && (retargeted || affected.has(file))) {
-      described.push(
-        inspectPair(pair.before?.describe(), pair.after?.describe(), inspections, project, renames, newNames),
-      );
+      described.push(inspectPair(pair.before?.describe(), pair.after?.describe(), inspections, renames, newNames));
     }
   }
-  const definitions = new Map<string, Omit<GuardChange, "id">>();
+  const definitions = new Map<string, GuardChange>();
   for (const pair of described) {
     guardDefinitions(pair.before, pair.after, definitions);
   }
@@ -669,28 +575,26 @@ function compareGraphs<Judged>(
   }
   // A problem is the same one when only its line moved: a patch above it must not make it look new.
   const { base, preview } = inspections;
-  const placed = (problem: string, { workspace }: Snapshot, place: string) =>
-    workspace.reduce((text, root) => text.replaceAll(root, place), problem);
-  const problemKey = (problem: string, snapshot: Snapshot) =>
-    placed(problem, snapshot, "").replace(/(\.[cm]?[jt]sx?):\d+/g, "$1");
+  const problemKey = ({ message, source }: Problem, { workspace }: Snapshot, moved: Map<string, string>) =>
+    JSON.stringify([message, source && sourceIdentity(workspace, moved, source.file)]);
   const baselineProblems = new Map<string, number>();
   for (const problem of previous.problems) {
-    const key = problemKey(problem, base);
+    const key = problemKey(problem, base, renames);
     baselineProblems.set(key, (baselineProblems.get(key) ?? 0) + 1);
   }
-  const projectProblems = next?.problems ?? [];
-  const pending = [
-    texts.diff.unverified,
-    ...(!next ? [texts.diff.noProposedTarget] : []),
-    ...projectProblems
-      .filter((problem) => {
-        const key = problemKey(problem, preview);
-        const known = baselineProblems.get(key) ?? 0;
-        baselineProblems.set(key, Math.max(known - 1, 0));
-        return !known;
-      })
-      .map((problem) => placed(problem, preview, project)),
-  ];
+  const problems = next
+    ? next.problems
+        .filter((problem) => {
+          const key = problemKey(problem, preview, new Map());
+          const known = baselineProblems.get(key) ?? 0;
+          baselineProblems.set(key, Math.max(known - 1, 0));
+          return !known;
+        })
+        .map(({ message, source }) => ({
+          message,
+          ...(source ? { path: pathIn(preview, source.file) ?? source.file, line: source.line } : {}),
+        }))
+    : [{ message: texts.diff.noProposedTarget }];
   const linksOf = (side: Side): ObservedLink[] =>
     [...side.nodes].flatMap(([from, node]) =>
       declaredRelations(side.graph, node).flatMap(({ id, relation }) => {
@@ -698,7 +602,7 @@ function compareGraphs<Judged>(
         return to === undefined ? [] : [{ from, relation, to }];
       }),
     );
-  const judged = judge?.({
+  const judged = judge({
     nodes: observed,
     beforeLinks: linksOf(before),
     links: linksOf(after),
@@ -710,13 +614,11 @@ function compareGraphs<Judged>(
     },
   });
   return {
-    changes,
-    judged: judged as Judged,
-    flows: [...flows.values()],
+    judged,
     conflicts: [...after.conflicts]
       .filter(([key, entry]) => before.conflicts.get(key)?.label !== entry.label)
       .map(([, entry]) => entry),
-    guards: guards.map((entry, index): GuardChange => ({ ...entry, id: `guard-${index + 1}` })),
-    pending,
+    guards,
+    problems,
   };
 }

@@ -1,6 +1,7 @@
 import { texts } from "../../texts/index.ts";
+import { closedByEscape, hasOwnKeys, isShortcut } from "../keys.ts";
 import { hud, lists, onStage, overflows, stage } from "./dom.js";
-import { mountFileView } from "./file-view.js";
+import { closeFileView, mountFileView } from "./file-view.js";
 import { chooseView } from "./focus-view.js";
 import { framePagedAt, turnFrame } from "./frame-pager.js";
 import { clamp } from "./math.js";
@@ -172,6 +173,17 @@ function mountViewSwitch() {
   syncViewSwitch({ offered: false, view: S.planView });
 }
 
+/** Below this height, in pixels, a stage is low: the HUD is laid out in less, and the filters of a review are under a button. */
+const lowStage = 400;
+
+/** Lay the page out for the size that the stage has now. */
+function fitStage() {
+  const low = stage.clientHeight < lowStage;
+  stage.parentElement.classList.toggle("low", low);
+  document.getElementById("review-options").toggleAttribute("popover", low);
+  resize();
+}
+
 export function mountControls() {
   stage.addEventListener("pointerdown", press);
   stage.addEventListener("pointermove", drag);
@@ -211,16 +223,17 @@ export function mountControls() {
   stage.addEventListener("pointerleave", () => {
     pointer = null;
   });
-  document.addEventListener("keydown", (e) => {
-    // What has its own keys (the picker and its dropdown, a field, a menu list, a dialog) keeps them.
-    if (
-      document.querySelector(":popover-open") ||
-      e.target.closest("#kind-picker,#file-view,textarea,input,select,dialog")
-    ) {
-      return;
-    }
-    if (e.key === "Escape") {
+  // A file that is still being read is not wanted any more either, whether there is a knot to go back from or not.
+  closedByEscape("back", {
+    isOpen: () => !hasOwnKeys(document.activeElement),
+    close: () => {
+      closeFileView();
       goBack();
+    },
+  });
+  document.addEventListener("keydown", (e) => {
+    if (isShortcut(e) || document.querySelector(":popover-open") || hasOwnKeys(e.target)) {
+      return;
     }
     // The arrows turn the pages of the frame that the pointer is over, when the user is looking at the stage: the code, the menu
     // and the rest of the page have them.
@@ -243,15 +256,11 @@ export function mountControls() {
     }
   });
   // The knots are framed below the HUD, which is as high as what it says: the stage and the HUD are laid out again alike.
-  const options = document.getElementById("review-options");
-  const observer = new ResizeObserver(() => {
-    options.toggleAttribute("popover", stage.clientHeight < 400);
-    resize();
-  });
+  const observer = new ResizeObserver(fitStage);
   observer.observe(stage);
   observer.observe(hud);
   readColors();
-  resize();
+  fitStage();
   mountViewSwitch();
   mountPlanDock();
   mountGraphSearch();

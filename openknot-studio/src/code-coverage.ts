@@ -1,13 +1,20 @@
 import type { ChangedPath, Inspection, Span } from "./blueprint-diff.ts";
-import { explicitModuleFormat, runtimeResolver, staticImportMode } from "./commonjs-snapshot.ts";
 import type { Binding, Graph } from "./graph.ts";
 import { internalDeclarationIdentity, placesOf } from "./identity.ts";
+import { inside } from "./inside.ts";
 import type { SourceInspection } from "./static-graph.ts";
-import { qualifiedDeclaration, singleVariableStatement } from "./syntax.ts";
+import {
+  hasModuleSyntax,
+  isPrototypeSetter,
+  qualifiedDeclaration,
+  requireCall,
+  singleVariableStatement,
+  unwrapExpression,
+} from "./syntax.ts";
 import { texts } from "./texts/index.ts";
 import { realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import {
   isArrayLiteralExpression,
   isBinaryExpression,
@@ -940,7 +947,6 @@ type Range = [start: number, end: number];
 type Bound = { name: Node; from?: Node };
 /** A side of a file, and the exports that the compiler sees in it. */
 type SideView = { side: Side; exports: ReturnType<SourceInspection["exports"]> };
-const resolve = runtimeResolver();
 /** The declarations that only say that a name is another's. */
 const aliases = new Set([
   SyntaxKind.ImportSpecifier,
@@ -988,7 +994,7 @@ class FileView {
     this.#side = side;
     this.#path = path;
     this.#world = world;
-    this.#format = explicitModuleFormat(source.fileName) ?? (source.externalModuleIndicator ? "module" : "commonjs");
+    this.#format = this.#inspect().runtime.format(source.fileName, hasModuleSyntax(source));
   }
 
   /** Whether the character at an offset is covered. */
@@ -1140,23 +1146,44 @@ class FileView {
     if (isBuiltin(specifier.text)) {
       return true;
     }
-    const found = resolve(this.#source.fileName, specifier.text, mode);
+    const found = this.#inspect().runtime.resolve(this.#source.fileName, specifier.text, mode);
     if (found === undefined) {
       return false;
     }
     const real = realpathSync(found);
     for (const root of this.#world.inspection(this.#side).workspace) {
-      const inside = relative(realpathSync(root), real);
-      if (!inside.startsWith("..") && !isAbsolute(inside)) {
-        return inside.split(sep).includes("node_modules");
+      const path = inside(realpathSync(root), real);
+      if (path !== undefined) {
+        return path.split(sep).includes("node_modules");
       }
     }
     return true;
   }
 
+  /** Whether a name is what the module system gives every CommonJS file, and not one that the workspace declares. */
+  #ofModuleSystem(name: Node, side: Side = this.#side) {
+    const { inspect } = this.#world.inspection(side);
+    return !inspect.binding(name).declared.some((declaration) => inspect.inWorkspace(declaration));
+  }
+
+  /** The specifier of an expression that only loads a module: what the module system's `require` is given, and it alone. */
+  #required(expression: Node, side: Side = this.#side) {
+    const call = requireCall(expression);
+    const [specifier, ...others] = call?.arguments ?? [];
+    return call &&
+      specifier &&
+      !others.length &&
+      isStringLiteral(specifier) &&
+      this.#ofModuleSystem(unwrapExpression(call.expression), side)
+      ? specifier
+      : undefined;
+  }
+
   /** Whether a specifier is resolved, as Node resolves it from this file, to a file. */
   #leadsTo(specifier: Node, mode: "import" | "require", file: string) {
-    const found = isStringLiteral(specifier) ? resolve(this.#source.fileName, specifier.text, mode) : undefined;
+    const found = isStringLiteral(specifier)
+      ? this.#inspect().runtime.resolve(this.#source.fileName, specifier.text, mode)
+      : undefined;
     return found !== undefined && realpathSync(found) === realpathSync(file);
   }
 
@@ -1218,17 +1245,10 @@ class FileView {
       }
       const bound: Bound[] = [];
       for (const { name, initializer } of statement.declarationList.declarations) {
-        if (
-          !initializer ||
-          !isCallExpression(initializer) ||
-          !isIdentifier(initializer.expression) ||
-          initializer.expression.text !== "require" ||
-          initializer.arguments.length !== 1 ||
-          !isStringLiteral(initializer.arguments[0]!)
-        ) {
+        const from = initializer && this.#required(initializer);
+        if (!from) {
           return undefined;
         }
-        const from = initializer.arguments[0];
         if (isIdentifier(name)) {
           bound.push({ name, from });
         } else if (isObjectBindingPattern(name)) {
@@ -1255,18 +1275,19 @@ class FileView {
     }
     if (isExpressionStatement(statement) && isBinaryExpression(statement.expression)) {
       const { left, right, operatorToken } = statement.expression;
-      const exports = (node: Node): boolean =>
-        (isIdentifier(node) && node.text === "exports") ||
-        (isPropertyAccessExpression(node) &&
-          isIdentifier(node.expression) &&
-          node.expression.text === "module" &&
-          node.name.text === "exports");
-      const whole =
+      const moduleExports = (node: Node): boolean =>
+        isPropertyAccessExpression(node) &&
+        isIdentifier(node.expression) &&
+        node.expression.text === "module" &&
+        node.name.text === "exports" &&
+        this.#ofModuleSystem(node.expression);
+      const whole = moduleExports(left);
+      const member =
         isPropertyAccessExpression(left) &&
-        isIdentifier(left.expression) &&
-        left.expression.text === "module" &&
-        left.name.text === "exports";
-      const member = isPropertyAccessExpression(left) && exports(left.expression);
+        (moduleExports(left.expression) ||
+          (isIdentifier(left.expression) &&
+            left.expression.text === "exports" &&
+            this.#ofModuleSystem(left.expression)));
       if (operatorToken.kind !== SyntaxKind.EqualsToken || (!whole && !member)) {
         return undefined;
       }
@@ -1297,8 +1318,7 @@ class FileView {
 
   /** Where a file is, as the side has it: in the snapshot by its path there, and any other as it is. */
   #where(file: string, side: Side) {
-    const inside = relative(this.#world.inspection(side).root, file);
-    return inside.startsWith("..") || isAbsolute(inside) ? file : inside;
+    return inside(this.#world.inspection(side).root, file) ?? file;
   }
 
   /**
@@ -1308,7 +1328,9 @@ class FileView {
   #origin(declaration: Node, side: Side): string | undefined {
     let specifier: Node | undefined;
     let name: string | undefined;
-    let mode: "import" | "require" = "import";
+    const { fileName } = declaration.getSourceFile();
+    const { runtime } = this.#world.inspection(side).inspect;
+    let mode = runtime.importMode(fileName);
     const declaring = (kind: SyntaxKind) => {
       let at: Node = declaration;
       while (at.kind !== kind && at.kind !== SyntaxKind.SourceFile) {
@@ -1327,9 +1349,9 @@ class FileView {
       specifier = (declaring(SyntaxKind.ExportDeclaration) as { moduleSpecifier?: Node }).moduleSpecifier;
       name = (declaration.propertyName ?? declaration.name).text;
     } else if (isBindingElement(declaration)) {
-      const call = (declaring(SyntaxKind.VariableDeclaration) as { initializer?: Node }).initializer;
-      if (call && isCallExpression(call) && isIdentifier(call.expression) && call.expression.text === "require") {
-        specifier = call.arguments[0];
+      const { initializer } = declaring(SyntaxKind.VariableDeclaration) as { initializer?: Node };
+      specifier = initializer && this.#required(initializer, side);
+      if (specifier) {
         name = (declaration.propertyName ?? declaration.name)?.getText();
         mode = "require";
       }
@@ -1337,7 +1359,7 @@ class FileView {
     if (!specifier || !isStringLiteral(specifier) || name === undefined) {
       return undefined;
     }
-    const found = resolve(declaration.getSourceFile().fileName, specifier.text, mode);
+    const found = runtime.resolve(fileName, specifier.text, mode);
     return `${found === undefined ? specifier.text : this.#where(found, side)}\0${name}`;
   }
 
@@ -1518,11 +1540,7 @@ class FileView {
       return true;
     }
     const writes = (node: Node): boolean =>
-      (isIdentifier(node) &&
-        (node.text === "exports" || node.text === "module") &&
-        !this.#inspect()
-          .binding(node)
-          .declared.some((declaration) => this.#inspect().inWorkspace(declaration))) ||
+      (isIdentifier(node) && (node.text === "exports" || node.text === "module") && this.#ofModuleSystem(node)) ||
       node.kind === SyntaxKind.ThisKeyword ||
       (!ownThis.has(node.kind) && !!node.forEachChild((child) => writes(child) || undefined));
     return statement.forEachChild((child) => writes(child) || undefined) ?? false;
@@ -1537,7 +1555,7 @@ class FileView {
       const bound = this.#bindings(statement);
       const mode =
         isImportDeclaration(statement) || isExportDeclaration(statement)
-          ? staticImportMode(this.#source.fileName)
+          ? this.#inspect().runtime.importMode(this.#source.fileName)
           : "require";
       const exporting = isExportDeclaration(statement) || isExportAssignment(statement);
       const writes = this.#writesExports(statement);
@@ -1652,11 +1670,7 @@ class FileView {
     if (!name || !(isIdentifier(name) || isStringLiteral(name) || isNumericLiteral(name))) {
       return false;
     }
-    // ECMAScript, `__proto__` Property Names in Object Initializers: `__proto__: value` sets the prototype and creates no property.
-    if (isPropertyAssignment(property) && !isNumericLiteral(name) && name.text === "__proto__") {
-      return false;
-    }
-    return this.#inspect().declares(literal, name.text);
+    return !isPrototypeSetter(property) && this.#inspect().declares(literal, name.text);
   }
 
   /** The identifier that an element of a list is when it is only a reference: itself, or the value of a plain property. */

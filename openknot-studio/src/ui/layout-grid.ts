@@ -1,4 +1,5 @@
-import { blockGap, knotWidth, columnPitch, frameMargin, rowPitch } from "./knot-size.ts";
+import type { BlueprintData } from "./blueprint-data/types.ts";
+import { blockGap, knotWidth, columnPitch, frameMargin, labelRise, rowPitch } from "./knot-size.ts";
 
 type Point = { x: number; y: number };
 /** How many columns and rows a grid has. */
@@ -281,5 +282,38 @@ export function overviewLayout(columns: string[][], aspect: number) {
         })),
       };
     }),
+  };
+}
+
+/** Where the plugs of a bay lie, from the first down, and the label above them. */
+const bay = { top: 2.65, pitch: 2.65, label: 4.45 };
+
+/**
+ * Where all that the overview has lies: the knots of its columns, the plugs, which wait in bays beside them in the plane of the view,
+ * the input plugs on the left and the output plugs on the right, and the labels of both. That the plugs are behind is the layer that
+ * the scene gives what the view does not face.
+ */
+export function placeOverview(
+  { columns, labels }: Pick<BlueprintData["rootLayout"], "columns" | "labels">,
+  infrastructure: BlueprintData["infrastructure"],
+  aspect: number,
+) {
+  const layout = overviewLayout(columns, aspect);
+  const across = { input: -layout.sides, output: layout.sides };
+  const plugs = (["input", "output"] as const).flatMap((side) =>
+    Object.keys(infrastructure)
+      .filter((id) => infrastructure[id]!.side === side)
+      .map((id, i) => ({ id, p: { x: across[side], y: bay.top - i * bay.pitch, z: 0 } })),
+  );
+  const labelAt = (column: number) => {
+    const { middle, top, nodes } = layout.columns[column]!;
+    return { x: middle, y: top + labelRise, z: nodes[0]!.p.z };
+  };
+  return {
+    nodes: [...layout.columns.flatMap(({ nodes }) => nodes), ...plugs],
+    labels: labels.map((label) => ({
+      ...label,
+      p: label.side ? { x: across[label.side], y: bay.label, z: 0 } : labelAt(label.column),
+    })),
   };
 }

@@ -1,21 +1,23 @@
 import { hookPhases, inputKinds, shownName } from "../../graph.ts";
 import type { Field, Graph, GraphNode } from "../../graph.ts";
 import { texts } from "../../texts/index.ts";
-import { categoryOf } from "../categories.ts";
+import { categoryOfNode } from "../categories.ts";
 import type { Behavior } from "./behavior.ts";
 import type { Hierarchy } from "./hierarchy.ts";
 import { icons, identify } from "./shared.ts";
-import type { BlueprintKnot, Definitions, LensRef, SectionKey } from "./types.ts";
+import type { BlueprintKnot, Definitions, KnotRow, LensRef, SectionKey } from "./types.ts";
 
 type Builder = (node: GraphNode) => LensRef[];
 type Placed = Exclude<SectionKey, "returns">;
 
+/** What a row says of a knot that it leads to: what the knot is called, and its ID. */
+type KnotRef = Required<Pick<KnotRow, "text" | "id">>;
 /** What a knot declares of itself, as a row: what it is called, what the declaration says of it, and the fields that this has. */
 type Detail = [label: string, read: (node: GraphNode) => string, fields?: (node: GraphNode) => Field[] | undefined];
 /** A primitive exposes its direct neighbours, events, errors and inline details. */
 type Row = {
   around: Builder[];
-  errors?: (node: GraphNode) => string[];
+  errors?: (node: GraphNode) => KnotRef[];
   events?: { section: "publishes" | "consumes"; of: (node: GraphNode) => { type: string }[] | undefined };
   details?: Detail[];
   layer?: true;
@@ -52,12 +54,7 @@ export function relationsOf(graph: Graph, definitions: Definitions, behavior: Be
     (node.sections ?? [])
       .filter((section) => section.name === name)
       .flatMap(({ entries }) => entries.flatMap(({ id }) => (id !== undefined && definitions.has(id) ? [id] : [])));
-  const ref = (id: string, section: Placed, relation = texts.blueprint.relations[section]): LensRef => ({
-    id,
-    section,
-    relation,
-    children: [],
-  });
+  const ref = (id: string, section: Placed): LensRef => ({ id, section, children: [] });
   const refs = (section: Placed, ids: string[]) => [...new Set(ids)].map((id) => ref(id, section));
   /** The knots of what a node runs, each with what it runs in turn: a knot that several run is the same below each of them. */
   const running = (section: Placed, ids: number[]): LensRef[] =>
@@ -77,12 +74,15 @@ export function relationsOf(graph: Graph, definitions: Definitions, behavior: Be
       runSections.has(section)
         ? running(section, entryIds(node, name))
         : refs(section, entryIds(node, name).map(identify));
+  /** What a row says of a node, whose knot it leads to. */
+  const refOf = (node: GraphNode): KnotRef => ({ text: shownName(node), id: identify(node.id) });
+  const refTo = (id: number) => refOf(definitions.get(id)!);
   /** Errors share a disclosure when more than one can occur. */
-  const errorsOf = (owner: string, ids: string[]): Said[] => {
+  const errorsOf = (owner: string, errors: KnotRef[]): Said[] => {
     const section = "raises" as const;
-    const unique = [...new Set(ids)];
+    const unique = [...new Map(errors.map((error) => [error.id, error])).values()];
     if (unique.length < 2) {
-      return unique.map((id) => ({ section, id }));
+      return unique.map(({ id }) => ({ section, id }));
     }
     const { lists } = texts.blueprint;
     return [
@@ -98,10 +98,7 @@ export function relationsOf(graph: Graph, definitions: Definitions, behavior: Be
           children: [],
           passive: true,
           style: "errors",
-          expandable: unique.map((id) => ({
-            text: id.startsWith("error:") ? id.slice(6) : shownName(definitions.get(Number(id.slice(1)))!),
-            id,
-          })),
+          expandable: unique,
         },
       },
     ];
@@ -146,9 +143,13 @@ export function relationsOf(graph: Graph, definitions: Definitions, behavior: Be
         return section ? running(section, [id]) : [];
       });
   /** The errors that a return type declares, which is the outcome of an operation: what its run recovers from or maps is not. */
-  const declared = (node: GraphNode) => (node.raises ?? []).map((error) => errorId(error));
+  const declared = (node: GraphNode) =>
+    (node.raises ?? []).map((error) => {
+      const known = error.id !== undefined && definitions.get(error.id);
+      return known ? refOf(known) : { text: error.type, id: errorId(error) };
+    });
   /** The errors of the outcome of a node that has no return type to say them: those that its run fails with, as an Outcome. */
-  const outcome = (node: GraphNode) => [...declared(node), ...entryIds(node, "errors").map(identify)];
+  const outcome = (node: GraphNode) => [...declared(node), ...entryIds(node, "errors").map(refTo)];
   /** Group subscription requirements by layer. Implementing a port does not make the plug a subscriber. */
   const topicUsers =
     (publishing: boolean): Builder =>
@@ -157,7 +158,7 @@ export function relationsOf(graph: Graph, definitions: Definitions, behavior: Be
         publishing ? "publishedInto" : "subscribedBy",
         (incoming.get(node.id) ?? []).flatMap(({ id, implementation }) => {
           const user = definitions.get(id);
-          const category = user && categoryOf(user.kind);
+          const category = user && categoryOfNode(user);
           return !implementation && category === (publishing ? "flow" : "infrastructure") ? [identify(id)] : [];
         }),
       );
@@ -258,7 +259,7 @@ export function relationsOf(graph: Graph, definitions: Definitions, behavior: Be
         };
       });
   /** The knots that a mutation or a query says as one: its errors. */
-  const memberExtras = (owner: string, errors: number[]): Said[] => errorsOf(owner, errors.map(identify));
+  const memberExtras = (owner: string, errors: number[]): Said[] => errorsOf(owner, errors.map(refTo));
 
   /** The kinds that say anything, each with the knots that it says and the rows that it has. */
   const byKind: Record<string, Row> = {
@@ -287,7 +288,7 @@ export function relationsOf(graph: Graph, definitions: Definitions, behavior: Be
             .map((input) => ({
               id: identify(input.id),
               children: carried(input.id),
-              relation: texts.blueprint.relations.usedBy,
+              relation: "usedBy",
             })),
       ],
     },
@@ -365,13 +366,12 @@ export function relationsOf(graph: Graph, definitions: Definitions, behavior: Be
       : [];
   };
   /** Keep all declared requirements available in the knot, including those shown as links. */
-  const requirementsOf = (node: GraphNode) =>
-    entryIds(node, "requirements").map((id) => ({ text: shownName(definitions.get(id)!), id: identify(id) }));
+  const requirementsOf = (node: GraphNode) => entryIds(node, "requirements").map(refTo);
   /** Show a related knot once, in its first section. */
   const aroundOf = (node: GraphNode): LensRef[] => {
     const seen = new Set<string>();
     const builders = byKind[node.kind]?.around ?? [];
-    const ports = categoryOf(node.kind) === "flow" ? subscriptions(node) : [];
+    const ports = categoryOfNode(node) === "flow" ? subscriptions(node) : [];
     return [...builders.flatMap((build) => build(node)), ...ports, ...extrasOf(node).map(asRef)].filter(
       ({ id }) => !seen.has(id) && !!seen.add(id),
     );
@@ -382,8 +382,8 @@ export function relationsOf(graph: Graph, definitions: Definitions, behavior: Be
   const outcomes = new Map<string, Set<string>>();
   const note = (error: string, by: string) => outcomes.set(error, (outcomes.get(error) ?? new Set()).add(by));
   for (const node of graph.definitions) {
-    for (const error of byKind[node.kind]?.errors?.(node) ?? []) {
-      note(error, identify(node.id));
+    for (const { id } of byKind[node.kind]?.errors?.(node) ?? []) {
+      note(id, identify(node.id));
     }
     for (const key of ["mutations", "queries"] as const) {
       for (const { name, errors } of section(node, key)?.entries ?? []) {

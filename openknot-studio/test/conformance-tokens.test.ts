@@ -45,7 +45,7 @@ test("a space or a line break that changes what the code means is a change, and 
   const report = await judge(root, selection, written, [policyKnot]);
   assert.deepEqual(strays(report.conformance), []);
   // The knot has nothing to realise it, since nothing that it names has changed.
-  assert.deepEqual(report.conformance.missing, ["modify guard policy: a change of the node"]);
+  assert.deepEqual(report.conformance.missing, ["modify guard policy (app.ts): a change of the node"]);
   // Written another way and changed, the spaces count: they are not a knot's.
   const both = await patchOf(root, (text) =>
     flip(text).replace("run() { return `ok`; }", "run() {\n    return `ok`;\n  }"),

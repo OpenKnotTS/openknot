@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-/** What the `graph` tool returns as structured content and the UI shows. */
+/** What the `studio_graph` tool says of the target that it answers with, and the page shows. */
 export const knotSchema = z.object({
   kind: z.string(),
   name: z.string(),

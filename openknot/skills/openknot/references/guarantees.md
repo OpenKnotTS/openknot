@@ -19,7 +19,7 @@
 ## Listening
 
 - A listener's command is its own Unit of Work. Its failure is logged and does not undo the change that published; whether it runs again is decided by the broker or plug. An in-process bus loses it.
-- A broker or outbox may deliver twice. Make the listener's work repeatable: an upsert by a key of the event, or a check of `ctx.trigger.messageId` in the listener's `run`. A Notification takes its id from the event, so it is saved once; the channel may still be handed it twice.
+- A broker or outbox may deliver twice. Make the listener's work repeatable, as an upsert by a key of the event is, or declare it with `inbox({ name, handler })` of `@openknot-ts/inbox`: the message is recorded in the command's transaction and skipped when it comes again. It covers only what joins that transaction, and needs a store plug; a command that also publishes needs the outbox as well. A Notification takes its id from the event, so it is saved once; the channel may still be handed it twice.
 - Until it has run, others see the change without its consequence. If the request rules that out, it belongs in the command.
 - A `scheduler` runs every tick its driver delivers; whether ticks may run concurrently is the driver's decision, and a schedule is not a lock.
 

@@ -11,7 +11,7 @@ This folder groups independent workspace packages. It has no package manifest, e
 | [`@openknot-ts/versioning`](versioning/README.md)   | `versioned()`, `versioning`, `VersionConflict` and `VersionKey`               | Optimistic concurrency vocabulary                 |
 | [`@openknot-ts/lock`](lock/README.md)               | Lock contract and native implementations         | Exclusive, non-blocking execution with a lease    |
 | [`@openknot-ts/cache`](cache/README.md)             | Cache layers over consumer-owned native stores   | Read-through, write-through and snapshot caching  |
-| [`@openknot-ts/replication`](replication/README.md) | Instance and shared read layers across instances | `replicaStore` and `replicationChannel` contracts |
+| [`@openknot-ts/replication`](replication/README.md) | `replicationChannel` and `replicaStore` contracts | Memory in each instance, a shared store or both, kept coherent |
 | [`@openknot-ts/outbox`](outbox/README.md) | `outboxStore` contract | Publications stored with their change, delivered after commit |
 | [`@openknot-ts/inbox`](inbox/README.md) | `inbox()` over the `inboxWriters` contract | Listeners that handle each message once, recorded with their work |
 

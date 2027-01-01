@@ -9,12 +9,22 @@ export type Delivery =
 export interface Batch {
   readonly from: string;
   readonly number: number;
+  /** Deliveries before these did not reach the other instance, over HTTP or through the database. */
+  readonly lost: boolean;
   readonly deliveries: readonly Delivery[];
 }
 
 export type Frame =
-  /** `stored` when the sender left messages in the database, to be read before those it sends from now on. */
-  | { readonly kind: "hello"; readonly from: BrokerInstance; readonly stored: boolean }
+  | {
+      readonly kind: "hello";
+      readonly from: BrokerInstance;
+      /** The sender left messages in the database, to be read before those it sends from now on. */
+      readonly stored: boolean;
+      /** As for a batch. */
+      readonly lost: boolean;
+      /** An earlier greeting may not have arrived, so the other instance may not have sent to this one until now. */
+      readonly again: boolean;
+    }
   | { readonly kind: "bye"; readonly from: string }
   | ({ readonly kind: "batch" } & Batch);
 

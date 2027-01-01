@@ -80,3 +80,16 @@ replication.distributed({
 
 void sharedNoOrder;
 void listed;
+
+const storage = { persist: () => () => undefined, bind: () => ({}) };
+const byId = reader.compose({ byId: roleReader });
+
+// An instance layer alone needs no order and no store.
+const rolesLocal = replication.instance({ entity: "role", port: byId, load: listRoles, ...storage });
+providePlugs([replication({ roleReaders, rolesLocal })]);
+
+// @ts-expect-error A layer that loads names its entity.
+replication.instance({ port: byId, load: listRoles, ...storage });
+
+// @ts-expect-error A layer loads the entity that its port answers.
+replication.instance({ entity: "role", port: byId, load: listUsers, ...storage });

@@ -1095,6 +1095,9 @@ importers:
       '@openknot-ts/outbox':
         specifier: workspace:*
         version: link:../../../openknot-capabilities/outbox
+      '@openknot-ts/replication':
+        specifier: workspace:*
+        version: link:../../../openknot-capabilities/replication
       '@openknot-ts/wire':
         specifier: workspace:*
         version: link:../../../openknot-wire

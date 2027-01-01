@@ -1,16 +1,9 @@
 import type { ReplicaSubscriber } from "../src/index.ts";
-import {
-  decodeMessage,
-  encodeMessage,
-  encodeOrder,
-  redisReplicaStoreOf,
-  redisReplicationChannelOf,
-} from "../src/index.ts";
+import { encodeOrder, redisReplicaStoreOf, redisReplicationChannelOf } from "../src/index.ts";
 import { redisReplicaStore } from "../src/wire.ts";
 import { redisReplicationChannel } from "../src/wire.ts";
 import type { ReplicationHandlers } from "@openknot-ts/replication";
-import { ReplicaFenced, replicaStore } from "@openknot-ts/replication";
-import { replicationChannel } from "@openknot-ts/replication";
+import { encodeReplicationMessage, ReplicaFenced, replicaStore, replicationChannel } from "@openknot-ts/replication";
 import { composeModule, connectionWatch, defineApplication, runApplication, unit } from "@openknot-ts/wire";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -39,22 +32,6 @@ test("encoded orders compare as strings in the order of their values", () => {
   for (const invalid of [-1, 1.5, Number.NaN, 10n ** 20n]) {
     assert.throws(() => encodeOrder(invalid), TypeError);
   }
-});
-
-test("messages keep bigint keys and orders, and foreign messages are not replication messages", () => {
-  const message = {
-    type: "changes",
-    origin: "a",
-    keyspace: "role:v1",
-    changes: [{ entity: "role", id: 12n, order: 3n, type: "set" }],
-  } as const;
-  assert.deepEqual(decodeMessage(encodeMessage(message)), message);
-  assert.equal(decodeMessage(JSON.stringify({ hello: "world" })), undefined);
-  assert.equal(decodeMessage(JSON.stringify({ type: "changes", origin: "a", keyspace: "k" })), undefined);
-});
-
-test("malformed payloads are not replication messages", () => {
-  assert.equal(decodeMessage("not json"), undefined);
 });
 
 test("a channel listener does not throw on a malformed payload", async () => {
@@ -133,80 +110,24 @@ test("script rejections are recognized by their message, whatever their type", a
   assert.deepEqual(sent, ["EVALSHA", "EVAL"]);
 });
 
-const validChange = { entity: "role", id: "r1", order: 1, type: "set" } as const;
-const changeMessage = {
-  type: "changes",
-  origin: "external",
-  keyspace: "test:role:v1",
-  changes: [validChange],
-} as const;
+// What counts as a message is tested with the codec, in @openknot-ts/replication.
 const malformedMessages = [
-  ...[
-    null,
-    [],
-    "role",
-    1,
-    false,
-    {},
-    { ...validChange, entity: undefined },
-    { ...validChange, entity: 1 },
-    { ...validChange, id: undefined },
-    { ...validChange, id: null },
-    { ...validChange, id: {} },
-    { ...validChange, id: [] },
-    { ...validChange, id: true },
-    { ...validChange, order: undefined },
-    { ...validChange, order: null },
-    { ...validChange, order: {} },
-    { ...validChange, order: [] },
-    { ...validChange, order: true },
-    { ...validChange, type: undefined },
-    { ...validChange, type: "update" },
-  ].map((change) => JSON.stringify({ ...changeMessage, changes: [validChange, change] })),
-  ...["changes", "clear", "ready"].flatMap((type) =>
-    [
-      { ...changeMessage, type, origin: undefined },
-      { ...changeMessage, type, origin: {} },
-      { ...changeMessage, type, keyspace: undefined },
-      { ...changeMessage, type, keyspace: 1 },
-    ].map((message) => JSON.stringify(message)),
-  ),
-  JSON.stringify({ ...changeMessage, type: "unknown" }),
-  JSON.stringify({ ...changeMessage, changes: {} }),
-  JSON.stringify({ ...changeMessage, changes: null }),
-  JSON.stringify({ ...changeMessage, changes: undefined }),
-  '{"type":"changes","origin":"external","keyspace":"test:role:v1","changes":[null]}',
-  '{"type":"changes","origin":"external","keyspace":"test:role:v1","changes":[{"entity":"role","id":1e400,"order":1,"type":"set"}]}',
-  '{"type":"changes","origin":"external","keyspace":"test:role:v1","changes":[{"entity":"role","id":"r1","order":1e400,"type":"set"}]}',
-  '{"type":"changes","origin":"external","keyspace":"test:role:v1","changes":[{"entity":"role","id":{"$bigint":"invalid"},"order":1,"type":"set"}]}',
-  "null",
-  "[]",
-  "1",
   "not json",
+  '{"type":"changes","origin":"external","keyspace":"test:role:v1","changes":[null]}',
 ];
 const validMessages = [
-  changeMessage,
   {
-    ...changeMessage,
+    type: "changes",
+    origin: "external",
+    keyspace: "test:role:v1",
     changes: [
       { entity: "role", id: 2, order: 2, type: "delete" },
       { entity: "role", id: 3n, order: 3n, type: "set" },
-      { entity: "role", id: "r4", order: "revision", type: "delete" },
     ],
   },
-  { ...changeMessage, changes: [] },
   { type: "clear", origin: "external", keyspace: "test:role:v1" },
-  { type: "ready", origin: "external", keyspace: "test:role:v1" },
+  { type: "stale", origin: "external", keyspace: "role", ids: ["r1", 2, 3n] },
 ] as const;
-
-test("decodeMessage drops malformed change entries and envelopes", () => {
-  for (const payload of malformedMessages) {
-    assert.equal(decodeMessage(payload), undefined, payload);
-  }
-  for (const message of validMessages) {
-    assert.deepEqual(decodeMessage(encodeMessage(message)), message);
-  }
-});
 
 test("the channel drops malformed change entries before invoking its listener", async (t) => {
   const listeners = new Map<string, (message: string) => void>();
@@ -242,10 +163,10 @@ test("the channel drops malformed change entries before invoking its listener", 
     assert.deepEqual(delivered, [], payload);
   }
   for (const message of validMessages) {
-    listener(encodeMessage(message));
+    listener(encodeReplicationMessage(message));
   }
   assert.deepEqual(delivered, validMessages);
-  assert.deepEqual(ids, ["r1", 2, 3n, "r4"]);
+  assert.deepEqual(ids, [2, 3n]);
 });
 
 test("a subscription reports its connection's outages until it closes, and a failed one stops watching", async () => {

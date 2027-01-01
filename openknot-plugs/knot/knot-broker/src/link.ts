@@ -24,10 +24,13 @@ export interface Link {
 export function link(options: {
   readonly to: BrokerInstance;
   readonly self: BrokerInstance;
+  /** The other instance ran before this link, so messages for it may be lost already. */
+  readonly late: boolean;
   /** Numbers this instance's batches, across all of its links. */
   readonly next: () => number;
   readonly post: (frame: Frame) => Promise<void>;
-  readonly put: (batch: Batch) => Promise<void>;
+  /** Stores a batch for the other instance; false when the database did not take it. */
+  readonly put: (batch: Batch) => Promise<boolean>;
   /** Runs work in the broker's own context instead of the caller's. */
   readonly detached: <T>(work: () => T) => T;
   /** The instance is alive and yet out of reach, or was and is reached again. */
@@ -40,27 +43,35 @@ export function link(options: {
   let failedAt: number | undefined;
   let isolated = false;
   let stored = false;
+  /** Deliveries were lost, and the other instance does not know. */
+  let lost = options.late;
   let running: Promise<void> | undefined;
 
-  const batch = (deliveries: readonly Delivery[]): Batch => ({ from: self.id, number: next(), deliveries });
-  const keep = (each: Batch): Promise<void> => {
+  const batch = (deliveries: readonly Delivery[]): Batch => ({
+    from: self.id,
+    number: next(),
+    lost,
+    deliveries,
+  });
+  const keep = async (each: Batch): Promise<void> => {
     stored = true;
-    return put(each);
+    lost = !(await put(each));
   };
 
   async function introduce(): Promise<void> {
     try {
-      await post({ kind: "hello", from: self, stored });
+      await post({ kind: "hello", from: self, stored, lost, again: failedAt !== undefined });
       failedAt = undefined;
       stored = false;
+      lost = false;
       if (isolated) {
         isolated = false;
         onIsolated(false);
       }
     } catch {
-      if (failedAt === undefined) {
-        failedAt = performance.now();
-        // An empty batch tells the other instance to read the database often from now on.
+      // An empty batch tells the other instance to read the database often from now on, or that messages were lost.
+      if (failedAt === undefined || lost) {
+        failedAt ??= performance.now();
         await keep(batch([]));
       }
     }
@@ -71,6 +82,7 @@ export function link(options: {
     if (failedAt === undefined) {
       try {
         await post({ kind: "batch", ...numbered });
+        lost = false;
         return;
       } catch {
         failedAt = performance.now();

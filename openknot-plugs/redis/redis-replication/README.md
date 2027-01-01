@@ -1,6 +1,6 @@
 # @openknot-ts/redis-replication
 
-Implements the `replicaStore` and `replicationChannel` contracts of [`@openknot-ts/replication`](../../../openknot-capabilities/replication/README.md) over node-redis clients the application already manages.
+Implements the `replicaStore` and `replicationChannel` contracts of [`@openknot-ts/replication`](../../../openknot-capabilities/replication/README.md) over node-redis clients the application already manages. A replication without a shared layer needs only the channel.
 
 ## Usage
 

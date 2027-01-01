@@ -20,6 +20,13 @@ const slowReadMs = 1_000;
 /** Stored messages one statement takes. */
 const takeSize = 100;
 
+/** Hears when messages of other instances may not have arrived. */
+export interface GapWatch {
+  lost(): void;
+  /** What is published from now on arrives; what was missed does not come again. */
+  restored(): void;
+}
+
 export interface Broker {
   /** Emits each message under `route(channel)`; its listeners are this instance's subscriptions. */
   readonly events: EventEmitter;
@@ -27,6 +34,11 @@ export interface Broker {
   publish(channel: string, message: unknown): void;
   /** Calls `lost` when messages were missed, since the others had taken this instance for dead. */
   onMissed(lost: () => void): () => void;
+  /**
+   * Watches for messages that may be missing: also when another instance stopped responding, which may have died before
+   * it sent its last ones, and when one could neither reach this instance nor leave its messages in the database.
+   */
+  onGap(watch: GapWatch): () => void;
   /** Sets this instance's one consumer of a queue; `wake` runs when a lane, or any of them, may have a record for it. */
   consume(queue: string, wake: (lane?: number) => void): () => void;
   /** Says that a queue's lane has a new record: to the consumer of this instance, or else to the other instances. */
@@ -58,6 +70,7 @@ export const broker = resource({
     const links = new Map<string, Link>();
     const consumers = new Map<string, (lane?: number) => void>();
     const missed = new Set<() => void>();
+    const gaps = new Set<GapWatch>();
     /** The last batch taken from each instance. */
     const taken = new Map<string, number>();
     /** Instances whose messages arrive through the database. */
@@ -82,10 +95,30 @@ export const broker = resource({
       }
     }
 
+    function lose(): void {
+      for (const watch of gaps) {
+        watch.lost();
+      }
+    }
+
+    function restore(): void {
+      for (const watch of gaps) {
+        watch.restored();
+      }
+    }
+
+    function gap(): void {
+      lose();
+      restore();
+    }
+
     /** Hands out a batch after the ones before it, unless it arrived already. */
-    function accept({ from, number, deliveries }: Batch): Promise<void> {
+    function accept({ from, number, lost, deliveries }: Batch): Promise<void> {
       if (number > (taken.get(from) ?? 0)) {
         taken.set(from, number);
+        if (lost) {
+          gap();
+        }
         const emitted = emitting.then(() => emit(deliveries));
         emitting = emitted.catch(() => undefined);
         return emitted;
@@ -137,7 +170,7 @@ export const broker = resource({
       return reading;
     }
 
-    function meet(to: BrokerInstance): Link {
+    function meet(to: BrokerInstance, late = false): Link {
       const known = links.get(to.id);
       if (known !== undefined) {
         return known;
@@ -146,9 +179,17 @@ export const broker = resource({
       const added = link({
         to,
         self,
+        late,
         next: () => ++batches,
         post: (frame) => post(to, frame, closing.signal),
-        put: (batch) => store.put(to.id, JSON.stringify(batch)).catch(storeFailed),
+        put: (batch) =>
+          store.put(to.id, JSON.stringify(batch)).then(
+            () => true,
+            (error: unknown) => {
+              storeFailed(error);
+              return false;
+            },
+          ),
         detached,
         onIsolated: (isolated) =>
           isolated
@@ -182,9 +223,12 @@ export const broker = resource({
         case "bye":
           return part(frame.from);
         case "hello": {
-          meet(frame.from);
+          meet(frame.from, frame.again);
           if (frame.stored) {
             await collect();
+          }
+          if (frame.lost) {
+            gap();
           }
           if (slow.delete(frame.from.id)) {
             logger.info("Instance reaches this one again", { "openknot.broker.instance": frame.from.url });
@@ -209,14 +253,17 @@ export const broker = resource({
       }
 
       const present = new Set(members.map(({ id }) => id));
+      // They left without a farewell.
+      let unheard = false;
       for (const id of known) {
-        if (!present.has(id)) {
+        if (!present.has(id) && links.has(id)) {
           part(id);
+          unheard = true;
         }
       }
       for (const { silentMs, ...member } of members) {
         if (silentMs < expiryMs) {
-          meet(member).alive(silentMs);
+          meet(member, true).alive(silentMs);
         }
       }
       if (!counted) {
@@ -224,9 +271,12 @@ export const broker = resource({
         for (const lost of missed) {
           lost();
         }
+        lose();
         for (const each of links.values()) {
           each.greet();
         }
+        // The others send to this instance again once they answered its greeting.
+        void Promise.all([...links.values()].map((each) => each.settled())).then(restore);
       }
 
       const dead = members.filter(({ silentMs }) => silentMs >= expiryMs);
@@ -236,6 +286,10 @@ export const broker = resource({
           logger.warn("Instance stopped responding and was removed", { "openknot.broker.instance": url });
           part(id);
         }
+        unheard = true;
+      }
+      if (unheard && counted) {
+        gap();
       }
       await collect();
     }
@@ -307,6 +361,10 @@ export const broker = resource({
       onMissed(lost: () => void) {
         missed.add(lost);
         return () => void missed.delete(lost);
+      },
+      onGap(watch: GapWatch) {
+        gaps.add(watch);
+        return () => void gaps.delete(watch);
       },
       consume(queue: string, wake: (lane?: number) => void) {
         consumers.set(queue, wake);

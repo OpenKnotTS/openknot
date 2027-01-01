@@ -1,8 +1,49 @@
 # @openknot-ts/replication
 
-Keeps a per-instance layer and a shared store coherent with managed writes across application instances. A replication takes the source reader plug and wraps its readers through `decorate()`; listing it in a module brings the source plug with it.
+Keeps a per-instance layer, a shared store or both coherent with managed writes across application instances. A replication takes the source reader plug and wraps its readers through `decorate()`; listing it in a module brings the source plug with it.
 
-## Usage
+```text
+memory -> database            replication({ roleReaders, rolesLocal })
+store -> database             replication({ roleReaders, rolesShared })
+memory -> store -> database   replication({ roleReaders, rolesLocal, rolesShared })
+```
+
+## Memory over the database
+
+```ts
+import { brokerReplicationChannel } from "@openknot-ts/knot-broker/replication";
+
+export const rolesLocal = replication.instance({
+  entity: "role",
+  load: listRoles,
+  requirements: { localRoles },
+  port: reader.compose({ byId: findRole }),
+  persist:
+    ({ localRoles }) =>
+    (changes) =>
+      applyTo(localRoles, changes),
+  bind: ({ localRoles }) => ({ byId: (id) => localRoles.get(id) }),
+});
+
+export const roleReplication = replication({ roleReaders, rolesLocal });
+
+export const io = providePlugs([roleReplication, brokerReplicationChannel, drizzleBroker({ transaction })]);
+```
+
+```text
+commit -> the channel tells the ids -> every instance reads them again through byId -> its memory
+```
+
+- It needs a `replicationChannel` and nothing else: no store, lock, version or order. [`@openknot-ts/knot-broker`](../../openknot-plugs/knot/knot-broker/README.md) has one over the application's database and HTTP; that of [`@openknot-ts/redis-replication`](../../openknot-plugs/redis/redis-replication/README.md) works as well.
+- Each instance loads every state through `load` when it starts, and serves from the source until then; `startup: "blocking"` waits for it.
+- The port has a `byId` reader. Each changed state costs one `byId` per instance, four at a time, so a large or often written table belongs behind a shared layer.
+- The source must answer a committed change at once: a lagging read replica would put the older state back.
+- While a state is read again, it and the lists come from the source. An instance sees its own commit at once, and the others once they are told.
+- When the channel may have missed messages, the instance empties its layer, reads the source and loads again.
+- A failed load or refresh turns health `down`, and the next read or commit loads again. A failed publish is told again with the next event, or when the instance stops.
+- `rebuild` makes every instance load again, as after a change that bypassed the managed writers.
+
+## Memory and a shared store
 
 ```ts
 export const rolesLocal = replication.instance({
@@ -31,15 +72,18 @@ The application also selects plugs for `replicaStore` and `replicationChannel` (
 
 | Export | Description |
 | --- | --- |
-| `replication.instance({ requirements?, port, persist, bind, include? })` | The per-instance layer over application-owned storage. |
+| `replication.instance({ requirements?, port, persist, bind, include?, entity?, load?, startup? })` | The per-instance layer over application-owned storage. It names its `entity` and `load` only when there is no shared layer to load from. |
 | `replication.distributed({ entity, port, namespace, load, revision?, order?, include?, startup?, leaseMs?, bind? })` | The shared layer. `load` is a source reader that answers every state without arguments, as a list, `{ items }` or an async iterable of pages; a reader of anything else does not compile. |
-| `replication({ roleReaders, rolesLocal, rolesShared })` | Combines the source reader plug with its layers, named freely. Members: `health` (a check reporting failures as `down`) and `rebuild` (a function that rebuilds the keyspace). |
+| `replication({ roleReaders, rolesLocal?, rolesShared? })` | Combines the source reader plug with one or both layers, named freely. Members: `health` (a check reporting failures as `down`) and `rebuild` (a function that loads the layers again from the source). |
 | `replicaStore`, `replicationChannel` | Contracts the plugs implement. `ReplicaFenced` is the store's fence rejection. |
+| `encodeReplicationMessage`, `decodeReplicationMessage` | The text form of a message, for a channel plug. |
+
+The sections below describe a replication with a shared layer.
 
 ## Layers
 
 - **Shared.** Commits of the entity apply set-if-newer by `order`, with tombstones, then publish their keys. Reads go to `byId` or `bind({ store })`, and to the source until the keyspace `namespace:v{revision}` is complete for the store's current run.
-- **Instance.** Fed by the channel: each changed key is disabled, read from the shared layer, persisted and enabled again; the latest refresh of a key wins. A local commit disables its key before effects run. A refresh that completes during a reload stays disabled until the reload's last pass.
+- **Instance.** Fed by the channel: each changed key is disabled, read from the shared layer, persisted and enabled again; the latest refresh of a key wins. A local commit disables its key before effects run. A key changed during a reload stays disabled until it is refreshed after it.
 - **Instance lists** go to the next layer when `include` is set, when the Unit of Work wrote the entity, or while any key is refreshing.
 - **`include`** makes the shared layer partial: hydration skips failing states, a commit of one stores a tombstone, absence and lists go to the source.
 - Messages carry keys only: `changes`, `clear` and `ready`. A writer whose delete cascades returns a `deleted(state)` receipt for every cascaded row; writers that bypass managed writers publish through `replicationChannel` themselves.
@@ -62,6 +106,7 @@ The application also selects plugs for `replicaStore` and `replicationChannel` (
 - A failed shared write makes the keyspace dirty in the store and publishes `clear`, so every instance reads the source and the next event of any of them rebuilds, also when the one that failed stops. When the store cannot be told, the instance tells it with its next event, or while it stops.
 - A process that dies between its commit and the shared write, or a store outage that lasts until the instance stops, leaves nothing in the store: the others serve the older state until the entity's next commit or a `rebuild`.
 - A lost channel sends reads to the source, clears the instance layer and turns health `down` until its restoration.
+- A command that is still running when the instance stops commits as usual: the shared layer and the other instances get its change.
 - `stop()` does not wait for an in-flight `load()` or its next page: the attempt ends, releases its lock and writes nothing more.
 - While its channel is lost, `stop()` waits for neither a publish nor the unsubscription.
 

@@ -4597,7 +4597,7 @@ for (const overtaken of ["a refresh", "a retried reload", "a reload after a clea
 }
 
 test(
-  "a reload invalidates an older instance reply while another key's last pass is still held",
+  "a reload invalidates an older instance reply",
   {
     timeout: 10_000,
   },
@@ -4627,10 +4627,8 @@ test(
     // Keep the one-shot persist failure on a, rather than the peer's concurrent refresh.
     b.bus.drop("changes");
     const marker = store.holdNextMarker();
-    let releasePass = () => undefined as void;
     t.after(async () => {
       marker.release();
-      releasePass();
       reply.open();
       await Promise.all([a.app.stop(), b.app.stop()]);
     });
@@ -4646,12 +4644,78 @@ test(
     // r2's notification is still in flight when the retry's list takes the committed r2.
     a.bus.drop("changes");
     assert.equal((await b.save(role("r2", "viewer", 1))).isError, false);
-    const pass = a.store.holdNextGet();
-    releasePass = pass.release;
+    const reloaded = nextReload(w, await a.local());
     marker.release();
-    await pass.reading;
-    // No key has been enabled by a refresh since this read started; r1's last pass remains held.
+    await reloaded;
+    // No key has been enabled by a refresh since this read started: only the reload tells that its reply is old.
     reply.open();
     assert.deepEqual(await reading, role("r2", "viewer", 2));
   },
 );
+
+/** Stops an instance while a command runs, which commits once `commit` is called. */
+async function stopDuringCommand(w: World, each: Awaited<ReturnType<typeof instance>>, value: Role) {
+  const held = gate();
+  const running = each.app.withScope(async (scope) => {
+    const save = scope.resolve(w.save);
+    const find = scope.resolve(findRole);
+    await held.opened;
+    await save(value);
+    return find(value.id);
+  });
+  const stopped = each.app.stop();
+  await each.bus.closed;
+  await new Promise((resolve) => setImmediate(resolve));
+  return { commit: held.open, running, stopped };
+}
+
+test("a commit that ends while its instance stops reaches the store and the others", { timeout: 10_000 }, async () => {
+  const { w, store, bus, shared } = setup();
+  const a = await instance(w, store, bus, shared);
+  const b = await instance(w, store, bus, shared);
+  try {
+    await b.read("r1");
+    const { commit, running, stopped } = await stopDuringCommand(w, a, role("r1", "root", 1));
+    const told = bus.next((message) => message.type === "changes");
+    commit();
+    assert.equal((await running)?.version, 2);
+    await told;
+    await stopped;
+    const before = w.reads.byId;
+    assert.equal((await b.read("r1"))?.version, 2);
+    assert.equal(w.reads.byId, before);
+  } finally {
+    await Promise.all([a.app.stop(), b.app.stop()]);
+  }
+});
+
+test("such a commit that the store refuses makes the others load again", { timeout: 10_000 }, async () => {
+  const { w, store, bus, shared } = setup();
+  const a = await instance(w, store, bus, shared);
+  const b = await instance(w, store, bus, shared);
+  try {
+    const { commit, running, stopped } = await stopDuringCommand(w, a, role("r1", "root", 1));
+    a.store.failNextApply();
+    const cleared = bus.next((message) => message.type === "clear");
+    commit();
+    await running;
+    await cleared;
+    await stopped;
+    assert.equal((await b.read("r1"))?.version, 2);
+  } finally {
+    await Promise.all([a.app.stop(), b.app.stop()]);
+  }
+});
+
+test("such a commit does not wait for a store that is lost meanwhile", { timeout: 10_000 }, async (t) => {
+  const { w, store, bus, shared } = setup();
+  const a = await instance(w, store, bus, shared);
+  const { commit, running, stopped } = await stopDuringCommand(w, a, role("r1", "root", 1));
+  const apply = store.holdNextApply();
+  t.after(() => apply.release());
+  commit();
+  await apply.reading;
+  a.store.lose();
+  assert.equal((await running)?.version, 2);
+  await stopped;
+});

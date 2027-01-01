@@ -145,7 +145,7 @@ Each line of the sheet has one place. Nothing is decided again here; if a line f
 | Need | Package |
 | --- | --- |
 | one at a time across instances; sent once saved; handled once although delivered twice; two edits at once | `@openknot-ts/lock`, `@openknot-ts/outbox`, `@openknot-ts/inbox`, `@openknot-ts/versioning` |
-| read faster; a copy in every instance | `@openknot-ts/cache`, `@openknot-ts/replication` |
+| read faster; a copy in every instance | `@openknot-ts/cache`; `@openknot-ts/replication`, told of changes by `@openknot-ts/knot-broker` or `@openknot-ts/redis-replication` |
 | logs, failures nobody receives, traces, health | `@openknot-ts/logging`, `@openknot-ts/error-reporting`, `@openknot-ts/tracing`, `@openknot-ts/health` |
 | RabbitMQ, Redis, PostgreSQL | `@openknot-ts/rabbitmq`, `@openknot-ts/redis-client`, `@openknot-ts/postgres-client`, `@openknot-ts/drizzle-uow`, or `@openknot-ts/sql-uow` for plain SQL |
 | delivery of a `topic` or `broadcast` | `@openknot-ts/knot-pubsub` in one instance, `@openknot-ts/knot-broker` or `@openknot-ts/redis-pubsub` across them |

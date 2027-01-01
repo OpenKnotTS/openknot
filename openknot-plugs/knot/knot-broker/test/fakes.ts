@@ -4,7 +4,6 @@ import type { LogRecord } from "@openknot-ts/logging";
 import { logging } from "@openknot-ts/logging/wire";
 import type { OutboxRecord, OutboxStore } from "@openknot-ts/outbox";
 import { outboxStore } from "@openknot-ts/outbox";
-import type { Definition } from "@openknot-ts/wire";
 import { composeModule, defineApplication, runApplication, unit } from "@openknot-ts/wire";
 import { once } from "node:events";
 import type { AddressInfo, Socket } from "node:net";
@@ -156,10 +155,7 @@ export interface InstanceOptions {
 }
 
 /** Starts one application instance on loopback and keeps what it logs. */
-export async function instance(
-  definitions: readonly Definition[],
-  { store, outbox, env, stopTimeoutMs }: InstanceOptions,
-) {
+export async function instance(definitions: readonly object[], { store, outbox, env, stopTimeoutMs }: InstanceOptions) {
   const logs: LogRecord[] = [];
   const app = await runApplication(
     defineApplication({

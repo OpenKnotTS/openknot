@@ -43,6 +43,7 @@ The ports are ordinary Flow ports: moving to [`@openknot-ts/rabbitmq`](../../rab
 | `broadcastPlug({ channel, capacity? }, broadcast)` | Delivers a broadcast. |
 | `SubscriptionLostError` | Ends the subscriptions of an instance that the others had taken for dead. |
 | `brokerStore`, `BrokerStore` | The store contract, implemented by [`@openknot-ts/drizzle-broker`](../../drizzle/drizzle-broker/README.md) and, in plain SQL, [`@openknot-ts/sql-broker`](../../sql/sql-broker/README.md). Queues also need an `outboxStore`, such as [`@openknot-ts/drizzle-outbox`](../../drizzle/drizzle-outbox/README.md) or [`@openknot-ts/sql-outbox`](../../sql/sql-outbox/README.md). The stores create their own tables. |
+| `brokerReplicationChannel` from `/replication` | The `replicationChannel` of [`@openknot-ts/replication`](../../../openknot-capabilities/replication/README.md): keeps what every instance holds in memory coherent. |
 | `brokerHealth({ name? })` from `/health` | Down while the others take this instance for dead. `outboxHealth({ outbox: "roles.email" })` from `@openknot-ts/outbox/health` reports a queue whose listener keeps failing. |
 
 Messages are JSON values, and every subscriber receives the JSON form, also on the instance that published.
@@ -88,6 +89,20 @@ publish → this instance's subscribers, now
 - While the database is down, messages for it are lost: only HTTP is left, and it does not reach it.
 - HTTP is tried again every heartbeat. Once it works, the stored messages are read first, so the order holds.
 
+## Replication
+
+```text
+commit → the ids that changed → every other instance reads them again
+```
+
+Unlike a subscriber, a replication can make up for messages that never came: it loads again from the source. The broker tells it to when:
+
+- the others had taken this instance for dead; it reads the source until they have answered its greeting;
+- another instance stopped responding, since it may have died between its commit and its message: 3.5 heartbeats later;
+- messages for it were lost while both HTTP and the database were down: with the first contact after that.
+
+An instance that alone cannot reach the database keeps answering from its memory, and after 3.5 heartbeats the others stop telling it of changes. `brokerHealth` is down then, and the instance loads again once it reaches the database.
+
 ## Queues
 
 ```text
@@ -109,4 +124,4 @@ publish → a record for each queue, in the transaction of the change → commit
 
 ## Tests
 
-[test/topics.test.ts](test/topics.test.ts) runs several instances over HTTP: order, a cut network, a crash, a frozen instance, a database outage and the token. [test/queues.test.ts](test/queues.test.ts) covers queues, keys, retries, events set aside, leases and shutdown. The tests on real databases, with a killed process, are in [`@openknot-ts/drizzle-broker`](../../drizzle/drizzle-broker/README.md).
+[test/topics.test.ts](test/topics.test.ts) runs several instances over HTTP: order, a cut network, a crash, a frozen instance, a database outage and the token. [test/replication.test.ts](test/replication.test.ts) covers the memory of the instances, with every way to miss a change. [test/queues.test.ts](test/queues.test.ts) covers queues, keys, retries, events set aside, leases and shutdown. The tests on real databases, with a killed process, are in [`@openknot-ts/drizzle-broker`](../../drizzle/drizzle-broker/README.md).

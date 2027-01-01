@@ -1,4 +1,4 @@
-import { ReplicaFenced } from "@openknot-ts/replication";
+import { decodeReplicationMessage, encodeReplicationMessage, ReplicaFenced } from "@openknot-ts/replication";
 import type {
   ReplicaChange,
   ReplicaMarker,
@@ -129,71 +129,6 @@ export function encodeOrder(order: ReplicaChange["order"]): string {
 }
 
 const field = (id: ReplicaChange["id"]) => `${typeof id}:${String(id)}`;
-
-export function encodeMessage(message: ReplicationMessage): string {
-  return JSON.stringify(message, (_key, value: unknown) =>
-    typeof value === "bigint" ? { $bigint: value.toString() } : value,
-  );
-}
-
-export function decodeMessage(text: string): ReplicationMessage | undefined {
-  let value: unknown;
-
-  try {
-    value = JSON.parse(text, (_key, item: unknown) =>
-      typeof item === "object" && item !== null && typeof (item as { $bigint?: unknown }).$bigint === "string"
-        ? BigInt((item as { readonly $bigint: string }).$bigint)
-        : item,
-    );
-  } catch {
-    return undefined;
-  }
-
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return undefined;
-  }
-
-  const { type, origin, keyspace, changes } = value as Partial<Record<string, unknown>>;
-
-  if (typeof origin !== "string" || typeof keyspace !== "string") {
-    return undefined;
-  }
-
-  if (type === "clear" || type === "ready") {
-    return value as ReplicationMessage;
-  }
-
-  if (type !== "changes" || !Array.isArray(changes)) {
-    return undefined;
-  }
-
-  if (
-    !changes.every((change: unknown) => {
-      if (typeof change !== "object" || change === null || Array.isArray(change)) {
-        return false;
-      }
-
-      return (
-        "entity" in change &&
-        typeof change.entity === "string" &&
-        "id" in change &&
-        (typeof change.id === "string" ||
-          typeof change.id === "bigint" ||
-          (typeof change.id === "number" && Number.isFinite(change.id))) &&
-        "order" in change &&
-        (typeof change.order === "string" ||
-          typeof change.order === "bigint" ||
-          (typeof change.order === "number" && Number.isFinite(change.order))) &&
-        "type" in change &&
-        (change.type === "set" || change.type === "delete")
-      );
-    })
-  ) {
-    return undefined;
-  }
-
-  return value as ReplicationMessage;
-}
 
 function pairs(reply: unknown): Readonly<Record<string, string>> {
   if (Array.isArray(reply)) {
@@ -353,12 +288,12 @@ export function redisReplicationChannelOf(
   const name = options.channel ?? "openknot:replication";
   return Object.freeze({
     async publish(message: ReplicationMessage) {
-      await connections.commands.sendCommand(["PUBLISH", name, encodeMessage(message)]);
+      await connections.commands.sendCommand(["PUBLISH", name, encodeReplicationMessage(message)]);
     },
     async subscribe(handlers: Parameters<ReplicationChannel["subscribe"]>[0]) {
       // The channel carries only replication messages; anything else on it is not addressed to this replication.
       const listener = (text: string) => {
-        const message = decodeMessage(text);
+        const message = decodeReplicationMessage(text);
         if (message !== undefined) {
           handlers.message(message);
         }

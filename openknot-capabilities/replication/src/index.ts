@@ -1,17 +1,37 @@
-import type { ReaderComposition, ReaderDefinition, ReaderFunction } from "@openknot-ts/behavior";
-import { error, isReader, isReaderComposition } from "@openknot-ts/behavior";
-import { managedIdentity, isList, itemsOf, versionOf } from "@openknot-ts/behavior/internal/managed";
 import type {
-  CacheChange,
-  CompleteLoad,
-  CacheOrder,
+  ReplicaChange,
+  ReplicaMarker,
+  ReplicaStore,
+  ReplicationChannel,
+  ReplicationHandlers,
+  ReplicationMessage,
+} from "./contracts.ts";
+import { ReplicaFenced, replicaStore, replicationChannel } from "./contracts.ts";
+import type { InstanceDeclaration, InstanceOptions, InstanceOwner, LayerReader } from "./instance.ts";
+import {
+  createInstance,
+  decorations,
+  instanceReader,
+  memberNames,
+  membersOf,
+  readersOf,
+  reportFailure,
+  startupWork,
+} from "./instance.ts";
+import { localReplication } from "./local.ts";
+import type { ReaderComposition, ReaderDefinition, ReaderFunction } from "@openknot-ts/behavior";
+import { isReader, isReaderComposition } from "@openknot-ts/behavior";
+import { isList, managedIdentity, versionOf } from "@openknot-ts/behavior/internal/managed";
+import type {
   CacheMemberReads,
+  CacheOrder,
   CacheResult,
+  CompleteLoad,
   PortEntity,
   PortState,
 } from "@openknot-ts/cache";
 import type { LayerStop } from "@openknot-ts/cache/layers";
-import { keyOf, layered, layerStartup, pagesOf, storeWaits } from "@openknot-ts/cache/layers";
+import { keyOf, layerStartup, pagesOf, storeWaits } from "@openknot-ts/cache/layers";
 import { asCacheResult } from "@openknot-ts/cache/result";
 import type { UnattendedFailures } from "@openknot-ts/error-reporting";
 import { unattendedFailures } from "@openknot-ts/error-reporting/wire";
@@ -22,103 +42,35 @@ import { healthCheck } from "@openknot-ts/health";
 import type { Lock } from "@openknot-ts/lock";
 import { lock } from "@openknot-ts/lock/wire";
 import type { Tracing } from "@openknot-ts/tracing";
-import { withTrace } from "@openknot-ts/tracing";
 import { trace } from "@openknot-ts/tracing/wire";
 import type {
+  ConnectionWatch,
   Decoration,
   Plug,
   PlugDefinition,
   Provider,
   Requirements,
   ResolvedReferences,
-  ConnectionWatch,
 } from "@openknot-ts/wire";
-import { decorate, isPlug, optional, unit } from "@openknot-ts/wire";
-import { isThenable } from "@openknot-ts/wire/internal/synchronous";
-import { AsyncLocalStorage } from "node:async_hooks";
+import { isPlug, optional, resource, unit } from "@openknot-ts/wire";
 import { randomUUID } from "node:crypto";
 
-/** One state or tombstone of the shared store; a `delete` keeps its order as a tombstone. */
-export interface ReplicaChange {
-  readonly entity: string;
-  readonly id: EntityKey;
-  readonly order: CacheOrder;
-  readonly type: "set" | "delete";
-  readonly value?: unknown;
-}
-
-export interface ReplicaMarker {
-  readonly state: "loading" | "complete";
-  /** The states miss a committed change, so the keyspace needs another load whatever its state. */
-  readonly dirty: boolean;
-  readonly runId: string;
-  /** The load that wrote the states. */
-  readonly holder: string;
-}
-
-export const ReplicaFenced = error("ReplicaFenced", (keyspace: string) => ({
-  message: `Keyspace ${keyspace} has a newer hydration holder`,
-  keyspace,
-}));
-export interface ReplicaFenced extends ReturnType<typeof ReplicaFenced> {}
-
-/** The shared store of replications; a plug implements each operation atomically. */
-export interface ReplicaStore {
-  readonly connection?: ConnectionWatch;
-  /** Identifies the store's current run; it changes when the store restarts without its contents. */
-  runId(): Promise<string>;
-  marker(keyspace: string): Promise<ReplicaMarker | undefined>;
-  /** Starts a load: the marker is `loading`, clean and the holder's, whatever it was. */
-  begin(keyspace: string, load: Pick<ReplicaMarker, "runId" | "holder">): Promise<void>;
-  /**
-   * Ends the holder's load: the marker is `complete`. False, leaving it as it is, when it became dirty during the load.
-   * Writes only while the stored marker's holder equals the fence, otherwise rejects with ReplicaFenced.
-   */
-  complete(keyspace: string, fence: string): Promise<boolean>;
-  /** Makes the marker dirty until the next `begin`; a keyspace without one stays without. */
-  invalidate(keyspace: string): Promise<void>;
-  /**
-   * Stores each change whose order is newer than the stored state or tombstone, and a delete of the stored state's own
-   * order; returns the stored ones. With a fence, writes only while the stored marker's holder equals it,
-   * otherwise rejects with ReplicaFenced.
-   */
-  apply(keyspace: string, changes: readonly ReplicaChange[], fence?: string): Promise<readonly ReplicaChange[]>;
-  /**
-   * Removes states and tombstones but keeps the marker. Writes only while the stored marker's holder equals
-   * the fence, otherwise rejects with ReplicaFenced.
-   */
-  clear(keyspace: string, fence: string): Promise<void>;
-  /** The stored state, or undefined for a missing or deleted entity. */
-  get(keyspace: string, entity: string, id: EntityKey): Promise<unknown>;
-  list(keyspace: string, entity: string): Promise<readonly unknown[]>;
-  /** Removes a keyspace with its marker and tombstones. */
-  drop(keyspace: string): Promise<void>;
-}
-
-export type ReplicationMessage =
-  | {
-      readonly type: "changes";
-      readonly origin: string;
-      readonly keyspace: string;
-      readonly changes: readonly Omit<ReplicaChange, "value">[];
-    }
-  | { readonly type: "clear" | "ready"; readonly origin: string; readonly keyspace: string };
-
-export interface ReplicationHandlers {
-  message(message: ReplicationMessage): void;
-  /** The native subscription is lost; messages may be missed until `restored`. */
-  lost(): void;
-  restored(): void;
-}
-
-export interface ReplicationChannel {
-  /** Resolves once the subscription receives messages. */
-  subscribe(handlers: ReplicationHandlers): Promise<{ close(): Promise<void> }>;
-  publish(message: ReplicationMessage): Promise<void>;
-}
-
-export const replicaStore = unit.contract<ReplicaStore>();
-export const replicationChannel = unit.contract<ReplicationChannel>();
+export {
+  decodeReplicationMessage,
+  encodeReplicationMessage,
+  ReplicaFenced,
+  replicaStore,
+  replicationChannel,
+} from "./contracts.ts";
+export type {
+  ReplicaChange,
+  ReplicaMarker,
+  ReplicaStore,
+  ReplicationChannel,
+  ReplicationHandlers,
+  ReplicationMessage,
+} from "./contracts.ts";
+export type { InstanceOptions } from "./instance.ts";
 
 /** The distributed layer's typed reads of its keyspace. */
 export interface ReplicaView {
@@ -127,16 +79,6 @@ export interface ReplicaView {
 }
 
 const SectionMarker = Symbol.for("@openknot-ts/replication/section");
-
-export interface InstanceOptions<P extends ReaderDefinition | ReaderComposition, R extends Requirements> {
-  readonly requirements?: R;
-  readonly port: P;
-  readonly persist: (
-    dependencies: ResolvedReferences<R>,
-  ) => (changes: readonly CacheChange[]) => void | PromiseLike<void>;
-  readonly bind: (dependencies: ResolvedReferences<R>) => CacheMemberReads<P>;
-  readonly include?: (dependencies: ResolvedReferences<R>) => (state: unknown) => boolean;
-}
 
 export interface DistributedOptionsBase<P extends ReaderDefinition | ReaderComposition> {
   readonly entity: PortEntity<P>;
@@ -161,7 +103,7 @@ export type DistributedOptions<P extends ReaderDefinition | ReaderComposition> =
 
 export interface InstanceSection {
   readonly [SectionMarker]: "instance";
-  readonly options: InstanceOptions<ReaderDefinition | ReaderComposition, Requirements>;
+  readonly options: InstanceDeclaration;
 }
 
 export interface DistributedSection {
@@ -171,38 +113,27 @@ export interface DistributedSection {
   };
 }
 
-type ReplicationContracts = {
-  readonly __replicaStore: typeof replicaStore;
-  readonly __replicationChannel: typeof replicationChannel;
-  readonly __lock: typeof lock;
-};
+/** What the application selects a plug for; an instance layer alone needs only the channel. */
+type ReplicationContracts<T> = { readonly __replicationChannel: typeof replicationChannel } & ([
+  Extract<T[keyof T], DistributedSection>,
+] extends [never]
+  ? {}
+  : { readonly __replicaStore: typeof replicaStore; readonly __lock: typeof lock });
 
 type SourceOf<T> = Extract<T[keyof T], Plug<object, Requirements>>;
 
 /** The source plug, the decorations of its readers and the replication's own definitions; list it in a module. */
-export type Replication<S> =
+export type Replication<S, C extends Requirements> =
   S extends Plug<infer P, infer R>
     ? Readonly<Record<string, Decoration | PlugDefinition | Provider<unknown, never, "unit" | "resource">>> & {
-        readonly source: Plug<P, R & ReplicationContracts>;
-        /** Rebuilds the shared keyspace from the source, under the lock. */
+        readonly source: Plug<P, R & C>;
+        /** Loads the layers again from the source: the shared keyspace under the lock, or every instance its own. */
         readonly rebuild: Provider<() => Promise<void>, never, "unit">;
         readonly health: HealthCheckDefinition<Requirements>;
       }
     : never;
 
-interface Instance {
-  disabledAll: boolean;
-  /** A reload or refresh failed and the next read or commit reloads it. */
-  failed: boolean;
-  /** Invalidates in-flight answers across a refresh enabling a key, a reload or a clear. */
-  changes: number;
-  readonly disabled: Set<string>;
-  readonly read: Readonly<Record<string, ((...args: never[]) => unknown) | undefined>>;
-  disable(ids: readonly EntityKey[]): void;
-  refresh(ids: readonly EntityKey[]): void;
-  reload(): Promise<void>;
-  clear(): void;
-}
+type Composed<T> = Replication<SourceOf<T>, ReplicationContracts<T>>;
 
 interface Checked {
   /** The marker, when it shows the keyspace is current for this store run. */
@@ -212,37 +143,27 @@ interface Checked {
   readonly reload?: Promise<void> | undefined;
 }
 
-interface Replica {
+interface Replica extends InstanceOwner {
   /** The marker that made reads answer from the store, a new object per readiness; undefined while they go to the source. */
   ready: ReplicaMarker | undefined;
   superseded: boolean;
   suspended: boolean;
   healthy: boolean;
-  readonly instance: Instance | undefined;
   readonly read: Readonly<Record<string, ((...args: never[]) => unknown) | undefined>>;
-  lose(error: unknown): void;
   generation(): number;
   confirm(verified: ReplicaMarker, started: number): Promise<boolean>;
-  recheck(): void;
   start(
     load: () => unknown,
     byId: ((id: EntityKey) => unknown) | undefined,
   ): Promise<{ first: Promise<void>; stop: LayerStop }>;
   rebuild(): Promise<void>;
+  readonly storeOutages: Parameters<ConnectionWatch["watch"]>[0];
   flushBacklog(): void;
   untilLost<T>(work: Promise<T>): Promise<T | undefined>;
 }
 
 function isCurrent(marker: ReplicaMarker | undefined, runId: string): marker is ReplicaMarker {
   return marker !== undefined && marker.state === "complete" && !marker.dirty && marker.runId === runId;
-}
-
-function readersOf(port: ReaderDefinition | ReaderComposition): readonly ReaderDefinition[] {
-  return isReaderComposition(port) ? Object.values(port.members) : [port];
-}
-
-function membersOf(port: ReaderDefinition | ReaderComposition): Readonly<Record<string, ReaderDefinition>> {
-  return isReaderComposition(port) ? port.members : { value: port };
 }
 
 function isReaderPlug(
@@ -257,10 +178,12 @@ function section(value: unknown): "instance" | "distributed" | undefined {
     : undefined;
 }
 
-function instanceSection<const P extends ReaderDefinition | ReaderComposition, const R extends Requirements = {}>(
-  options: InstanceOptions<P, R>,
-): InstanceSection {
-  return Object.freeze({ [SectionMarker]: "instance" as const, options: options as InstanceSection["options"] });
+function instanceSection<
+  const P extends ReaderDefinition | ReaderComposition,
+  const R extends Requirements = {},
+  const L extends ReaderDefinition = ReaderDefinition,
+>(options: InstanceOptions<P, R, L>): InstanceSection {
+  return Object.freeze({ [SectionMarker]: "instance" as const, options: options as unknown as InstanceDeclaration });
 }
 
 function distributedSection<const P extends ReaderDefinition | ReaderComposition, const L extends ReaderDefinition>(
@@ -292,7 +215,7 @@ function distributedSection<const P extends ReaderDefinition | ReaderComposition
   });
 }
 
-function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): Replication<SourceOf<T>> {
+function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): Composed<T> {
   const values = Object.values(parts);
   const sources = values.filter(isReaderPlug);
   const instances = values.filter((value): value is InstanceSection => section(value) === "instance");
@@ -302,12 +225,16 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
     throw new TypeError("A replication has exactly one source reader plug");
   }
 
-  if (shared.length !== 1) {
-    throw new TypeError("A replication has exactly one distributed layer");
+  if (shared.length > 1) {
+    throw new TypeError("A replication has at most one distributed layer");
   }
 
   if (instances.length > 1) {
     throw new TypeError("A replication has at most one instance layer");
+  }
+
+  if (shared.length + instances.length === 0) {
+    throw new TypeError("A replication has an instance layer, a distributed layer or both");
   }
 
   if (values.length !== sources.length + instances.length + shared.length) {
@@ -315,19 +242,37 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
   }
 
   const source = sources[0]!;
-  const distributed = shared[0]!.options;
+  const distributed = shared[0]?.options;
   const local = instances[0]?.options;
 
   const sourceReaders = new Set(readersOf(source.port));
 
-  for (const port of [distributed.port, ...(local === undefined ? [] : [local.port])]) {
+  for (const { port } of [distributed, local].filter((layer) => layer !== undefined)) {
     if (!readersOf(port).every((reader) => sourceReaders.has(reader))) {
       throw new TypeError("A replication layer only answers readers of its source");
     }
   }
 
-  if (!sourceReaders.has(distributed.load)) {
+  const load = (distributed ?? local)?.load;
+
+  if (load !== undefined && !sourceReaders.has(load)) {
     throw new TypeError("A replication loads through a reader of its source");
+  }
+
+  if (distributed !== undefined) {
+    return sharedReplication(source, distributed, local) as unknown as Composed<T>;
+  }
+
+  return localReplication(source, local!) as unknown as Composed<T>;
+}
+
+function sharedReplication(
+  source: PlugDefinition,
+  distributed: DistributedSection["options"],
+  local: InstanceDeclaration | undefined,
+) {
+  if (local?.load !== undefined) {
+    throw new TypeError("With a distributed layer, the instance layer loads from it and names no entity or load");
   }
 
   const entity = distributed.entity as string;
@@ -345,160 +290,8 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
 
   const leaseMs = distributed.leaseMs ?? 60_000;
   const sharedMembers = membersOf(distributed.port);
-  const localMembers = local === undefined ? {} : membersOf(local.port);
   // The instance layer loads from the shared layer, so an include on either leaves it with a subset.
   const partialInstance = local?.include !== undefined || distributed.include !== undefined;
-
-  function createInstance(
-    dependencies: ResolvedReferences<Requirements>,
-    view: ReplicaView,
-    report: (error: unknown) => void,
-    outside: <T>(work: () => T) => T,
-  ): Instance | undefined {
-    if (local === undefined) {
-      return undefined;
-    }
-
-    const persist = local.persist(dependencies);
-    const include = local.include?.(dependencies) ?? (() => true);
-
-    const refreshing = new Map<string, number>();
-    const ids = new Map<string, EntityKey>();
-
-    let generation = 0;
-    let epoch = 0;
-
-    async function refreshOne(id: EntityKey): Promise<void> {
-      const key = keyOf(id);
-      instance.disable([id]);
-      const own = ++generation;
-      const started = epoch;
-      refreshing.set(key, own);
-
-      // The most recently started refresh of a key wins; an older one that completes later is discarded.
-      const current = () => refreshing.get(key) === own && epoch === started;
-
-      try {
-        const value = await view.get(id);
-
-        if (!current()) {
-          return;
-        }
-
-        await persist([
-          value !== undefined && include(value) ? { type: "set", key: id, value } : { type: "delete", key: id },
-        ]);
-
-        if (!current()) {
-          return;
-        }
-
-        refreshing.delete(key);
-
-        // A reload in flight may answer with an older list, so the key stays disabled for its last pass to refresh.
-        if (instance.disabledAll) {
-          return;
-        }
-
-        instance.changes++;
-        instance.disabled.delete(key);
-        ids.delete(key);
-      } catch (error) {
-        if (refreshing.get(key) === own) {
-          refreshing.delete(key);
-        }
-
-        instance.failed = true;
-
-        report(error);
-      }
-    }
-
-    const instance: Instance = {
-      disabledAll: true,
-      failed: false,
-      changes: 0,
-      disabled: new Set(),
-      read: local.bind(dependencies) as Instance["read"],
-      disable(list) {
-        for (const id of list) {
-          ids.set(keyOf(id), id);
-          instance.disabled.add(keyOf(id));
-        }
-      },
-      refresh(ids) {
-        outside(() => {
-          for (const id of ids) {
-            void refreshOne(id);
-          }
-        });
-      },
-      async reload() {
-        const started = ++epoch;
-        instance.changes++;
-        instance.disabledAll = true;
-        instance.failed = false;
-        try {
-          await persist([{ type: "clear" }]);
-
-          if (epoch !== started) {
-            return;
-          }
-
-          const values = await view.list();
-
-          if (epoch !== started) {
-            return;
-          }
-
-          const changes: CacheChange[] = [];
-
-          for (const value of values) {
-            const own = managedIdentity(value);
-
-            if (own !== undefined && include(value)) {
-              changes.push({ type: "set", key: own.id, value });
-            }
-          }
-
-          await persist(changes);
-
-          if (epoch !== started) {
-            return;
-          }
-
-          instance.disabledAll = false;
-          // Keys committed while the list was read may hold older states; they stay disabled until refreshed.
-          instance.refresh([...instance.disabled].flatMap((key) => (ids.has(key) ? [ids.get(key)!] : [])));
-        } catch (error) {
-          instance.failed = true;
-          report(error);
-        }
-      },
-      clear() {
-        outside(() => {
-          epoch++;
-          instance.disabledAll = true;
-          instance.changes++;
-
-          refreshing.clear();
-          instance.disabled.clear();
-          ids.clear();
-
-          try {
-            const pending = persist([{ type: "clear" }]);
-
-            if (pending !== undefined) {
-              pending.then(undefined, report);
-            }
-          } catch (error) {
-            report(error);
-          }
-        });
-      },
-    };
-    return instance;
-  }
 
   function createReplica(
     context: UnitOfWorkChanges,
@@ -510,9 +303,7 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
     dependencies: ResolvedReferences<Requirements>,
   ): Replica {
     const origin = randomUUID();
-    // Captures the context of application startup, including its tracing context.
-    // Start the application outside transactions; background work and its continuations retain this context.
-    const outside = AsyncLocalStorage.snapshot();
+    const { outside, pending, background } = startupWork();
 
     const view: ReplicaView = {
       get: (id) => store.get(keyspace, entity, id),
@@ -542,7 +333,6 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
     let reported = false;
     let hydrating: Promise<void> | undefined;
     let source: { readonly load: () => unknown; readonly byId: ((id: EntityKey) => unknown) | undefined } | undefined;
-    const pending = new Set<Promise<unknown>>();
     /** The keys to publish, newest change per entity and id; a failed publish keeps them for the next attempt. */
     const backlog = new Map<string, Omit<ReplicaChange, "value">>();
     const halted = () => stopped || storeLost || disabled;
@@ -568,15 +358,6 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
       await channelWaits.until(channel.publish(message), stopped && channelLost);
     }
 
-    function background(work: () => Promise<unknown>, onError: (error: unknown) => void): Promise<void> {
-      return outside(() => {
-        const task = work().then(() => undefined, onError);
-        pending.add(task);
-        task.then(() => pending.delete(task));
-        return task;
-      });
-    }
-
     function report(error: unknown): void {
       replica.healthy = false;
 
@@ -585,14 +366,7 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
       }
 
       reported = true;
-      // Logged and reported inside the failure's span, so both link it to the trace.
-      void withTrace(tracing, { name: `${namespace} replication failed`, failure: () => error }, async () =>
-        failures({
-          error,
-          source: "openknot.replication",
-          attributes: { "openknot.replication.namespace": namespace },
-        }),
-      );
+      reportFailure(tracing, failures, namespace, error);
     }
 
     /** Reads go to the source, and a marker reply already in flight no longer counts. */
@@ -657,6 +431,13 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
         throw error;
       }
     }
+    /** No later event of a stopped instance tells the store what it misses. */
+    async function handOver(): Promise<void> {
+      if (dirty && !storeLost && !disabled && !replica.superseded) {
+        await untilLost(invalidate()).catch(report);
+      }
+    }
+
     /** Final: reads go to the source, and store writes, publishing, hydrations and rebuilds stop. */
     function disable(error: unknown): void {
       if (disabled) {
@@ -1274,7 +1055,7 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
       async committed(committed: readonly CommittedChange[]) {
         const mine = committed.filter((change) => change.entity === entity);
 
-        if (mine.length === 0 || stopped || disabled) {
+        if (mine.length === 0 || disabled) {
           return;
         }
 
@@ -1300,6 +1081,11 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
           }
         } catch (error) {
           fail(error);
+
+          if (stopped) {
+            await handOver();
+          }
+
           return;
         }
 
@@ -1311,6 +1097,11 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
         }
 
         publishChanges(changes);
+
+        if (stopped) {
+          return;
+        }
+
         // Untracked, so stop never waits for a marker reply that a restored store need not send.
         const check = () => outside(() => readiness().then(undefined, lose));
 
@@ -1330,7 +1121,22 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
       superseded: false,
       suspended: false,
       healthy: true,
-      instance: createInstance(dependencies, view, report, outside),
+      instance:
+        local === undefined
+          ? undefined
+          : createInstance(
+              entity,
+              local,
+              dependencies,
+              {
+                get: view.get,
+                async *pages() {
+                  yield await view.list();
+                },
+              },
+              report,
+              outside,
+            ),
       read: (distributed.bind?.({ store: view }) ??
         ("byId" in sharedMembers ? { byId: (id: EntityKey) => view.get(id) } : {})) as Replica["read"],
       lose,
@@ -1343,24 +1149,13 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
       async start(load, byId) {
         source = { load, byId };
         const subscription = await channel.subscribe(handlers);
-        const unsubscribe = store.connection?.watch({
-          lost() {
-            storeLost = true;
-            replica.healthy = false;
-            unready();
-            waits.release();
-          },
-          restored() {
-            storeLost = false;
-            flushBacklog();
-            recover();
-          },
-        });
         const first = ensure(false);
         return {
           first,
+          /** Commands may still run and commit afterwards; the store and the other instances are told of those too. */
           async stop() {
             stopped = true;
+            replica.instance?.halt();
             reads.release();
             if (channelLost) {
               channelWaits.release();
@@ -1368,29 +1163,37 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
             const drained = (async () => {
               await channelWaits.until(subscription.close(), channelLost);
               await Promise.allSettled(pending);
-
-              // No later event of this instance tells the store.
-              if (dirty && !storeLost && !disabled && !replica.superseded) {
-                await invalidate().catch(report);
-              }
+              await handOver();
             })();
             // The work a lost store leaves over issues nothing new: it checks `halted` before its next call.
-            try {
-              await untilLost(drained);
-            } finally {
-              unsubscribe?.();
-            }
+            await untilLost(drained);
           },
         };
       },
       rebuild: () => ensure(true),
+      storeOutages: {
+        lost() {
+          storeLost = true;
+          replica.healthy = false;
+          unready();
+          waits.release();
+        },
+        restored() {
+          storeLost = false;
+          flushBacklog();
+          recover();
+        },
+      },
     };
 
     return replica;
   }
 
-  /** Built at startup, so the replication follows every commit from the first one. */
-  const replica = unit({
+  /**
+   * Built at startup, so the replication follows every commit from the first one. It watches the store until the last
+   * command has ended, so that none waits for a lost one.
+   */
+  const replica = resource({
     requirements: {
       ...local?.requirements,
       __changes: unitOfWorkChanges,
@@ -1400,7 +1203,7 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
       __trace: optional(trace),
       __failures: unattendedFailures,
     } as Requirements,
-    factory: ({
+    async initialize({
       __changes,
       __store,
       __channel,
@@ -1408,101 +1211,26 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
       __trace,
       __failures,
       ...dependencies
-    }: Record<string, unknown>) =>
-      createReplica(
+    }: Record<string, unknown>) {
+      const store = __store as ReplicaStore;
+      const value = createReplica(
         __changes as UnitOfWorkChanges,
-        __store as ReplicaStore,
+        store,
         __channel as ReplicationChannel,
         __lock as Lock,
         __trace as Tracing | undefined,
         __failures as UnattendedFailures,
         dependencies as ResolvedReferences<Requirements>,
-      ),
+      );
+      const unwatch = store.connection?.watch(value.storeOutages);
+      return { value, release: () => unwatch?.() };
+    },
   });
 
-  const localMemberNames = new Map<ReaderDefinition, string>(
-    Object.entries(localMembers).map(([name, reader]) => [reader, name]),
-  );
+  const localMemberNames = local === undefined ? new Map<ReaderDefinition, string>() : memberNames(local.port);
+  const sharedMemberNames = memberNames(distributed.port);
 
-  const sharedMemberNames = new Map<ReaderDefinition, string>(
-    Object.entries(sharedMembers).map(([name, reader]) => [reader, name]),
-  );
-
-  function instanceRead(
-    reader: ReaderDefinition,
-    next: ReaderFunction,
-    state: Replica,
-    context: UnitOfWorkChanges,
-  ): ReaderFunction | undefined {
-    const name = localMemberNames.get(reader);
-    const instance = state.instance;
-    const read = name === undefined ? undefined : instance?.read[name];
-
-    if (instance === undefined || read === undefined) {
-      return undefined;
-    }
-
-    const source = next as (...args: never[]) => unknown;
-
-    return ((...args: never[]) => {
-      state.recheck();
-
-      if (instance.disabledAll) {
-        return source(...args);
-      }
-
-      const started = instance.changes;
-
-      const answer = (cached: unknown) => {
-        if (instance.changes !== started) {
-          return source(...args);
-        }
-
-        const result = asCacheResult(cached);
-
-        if (result.kind !== "completed" || result.value === undefined) {
-          return source(...args);
-        }
-
-        const value = result.value;
-
-        // Lists are disabled while any key refreshes; other results while one of their keys does.
-        if (isList(value) && (partialInstance || context.wrote(entity) || instance.disabled.size > 0)) {
-          return source(...args);
-        }
-
-        const disabled = itemsOf(value).some((item) => {
-          const key = managedIdentity(item);
-          return key !== undefined && instance.disabled.has(keyOf(key.id));
-        });
-
-        return disabled || context.touched(value) ? source(...args) : value;
-      };
-
-      let cached: unknown;
-
-      try {
-        cached = read(...args);
-      } catch (error) {
-        state.lose(error);
-        return source(...args);
-      }
-
-      return isThenable(cached)
-        ? Promise.resolve(cached).then(answer, (error: unknown) => {
-            state.lose(error);
-            return source(...args);
-          })
-        : answer(cached);
-    }) as ReaderFunction;
-  }
-
-  function distributedRead(
-    reader: ReaderDefinition,
-    next: ReaderFunction,
-    state: Replica,
-    context: UnitOfWorkChanges,
-  ): ReaderFunction | undefined {
+  const distributedRead: LayerReader<Replica> = (reader, next, state, context) => {
     const name = sharedMemberNames.get(reader);
     const read = name === undefined ? undefined : state.read[name];
 
@@ -1561,28 +1289,10 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
 
       return value;
     }) as ReaderFunction;
-  }
+  };
 
   const distributedLayer = Object.freeze({});
   const instanceLayer = Object.freeze({});
-
-  function decorated(
-    readers: Iterable<ReaderDefinition>,
-    prefix: string,
-    layer: object,
-    read: typeof instanceRead,
-  ): readonly (readonly [string, Decoration])[] {
-    return [...readers].map((reader, index) => [
-      `${prefix}:${index}`,
-      decorate(reader, {
-        requirements: { replica, changes: unitOfWorkChanges } as Requirements,
-        wrap: (inner: unknown, { replica: state, changes }: Readonly<Record<string, unknown>>) => {
-          const next = inner as ReaderFunction;
-          return layered(layer, read(reader, next, state as Replica, changes as UnitOfWorkChanges) ?? next, next);
-        },
-      } as never),
-    ]);
-  }
 
   const byIdReader = sharedMembers.byId;
 
@@ -1618,22 +1328,27 @@ function compose<const T extends Readonly<Record<string, unknown>>>(parts: T): R
   // The distributed layer is listed first, so it is the closer one to the source.
   return Object.freeze({
     source,
-    ...Object.fromEntries(
-      decorated(
-        new Set([...sharedMemberNames.keys(), distributed.load]),
-        "distributed",
-        distributedLayer,
-        distributedRead,
-      ),
+    ...decorations(
+      replica,
+      new Set([...sharedMemberNames.keys(), distributed.load]),
+      "distributed",
+      distributedLayer,
+      distributedRead,
     ),
-    ...Object.fromEntries(decorated(localMemberNames.keys(), "instance", instanceLayer, instanceRead)),
+    ...decorations(
+      replica,
+      localMemberNames.keys(),
+      "instance",
+      instanceLayer,
+      instanceReader(localMemberNames, entity, partialInstance),
+    ),
     startup,
     rebuild,
     health,
-  }) as unknown as Replication<SourceOf<T>>;
+  });
 }
 
-/** Keeps a per-instance layer and a shared store coherent with managed writes across instances. */
+/** Keeps a per-instance layer, a shared store or both coherent with managed writes across instances. */
 export const replication: typeof compose & {
   readonly instance: typeof instanceSection;
   readonly distributed: typeof distributedSection;

@@ -11,6 +11,7 @@ This folder groups independent workspace packages. It has no package manifest, e
 | [`@openknot-ts/knot-health-bun`](knot-health-bun/README.md) | Health probes as Bun HTTP middleware                            |
 | [`@openknot-ts/knot-pubsub`](knot-pubsub/README.md)       | Local topic/broadcast delivery over a provided EventEmitter         |
 | [`@openknot-ts/knot-broker`](knot-broker/README.md)       | Topics, queues and replication between instances, over the application's database and HTTP |
+| [`@openknot-ts/knot-scheduler`](knot-scheduler/README.md) | Each tick of a scheduler once, on one instance, over the application's database |
 | [`@openknot-ts/knot-lock`](knot-lock/README.md)           | In-process lock for single instances and tests                      |
 | [`@openknot-ts/log-trace`](log-trace/README.md)           | `traceId` and `spanId` in every log record, without a tracing SDK    |
 | [`@openknot-ts/knot-rest`](knot-rest/README.md)           | REST routes over exposures, independent of the HTTP host            |

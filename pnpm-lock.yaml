@@ -55,6 +55,9 @@ catalogs:
     '@types/ws':
       specifier: 8.18.2
       version: 8.18.2
+    croner:
+      specifier: 11.2.1
+      version: 11.2.1
     drizzle-orm:
       specifier: 1.0.0-rc.5
       version: 1.0.0-rc.5
@@ -936,6 +939,49 @@ importers:
         specifier: 'catalog:'
         version: 7.0.2
 
+  openknot-plugs/drizzle/drizzle-scheduler:
+    dependencies:
+      '@openknot-ts/sql-scheduler':
+        specifier: workspace:*
+        version: link:../../sql/sql-scheduler
+      '@openknot-ts/sql-uow':
+        specifier: workspace:*
+        version: link:../../sql/sql-uow
+      drizzle-orm:
+        specifier: 'catalog:'
+        version: 1.0.0-rc.5(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(bun-types@1.4.4)(mysql2@3.24.6(@types/node@24.19.2))(pg@8.23.1)(zod@4.6.7)
+    devDependencies:
+      '@openknot-ts/drizzle-uow':
+        specifier: workspace:*
+        version: link:../drizzle-uow
+      '@openknot-ts/error-reporting':
+        specifier: workspace:*
+        version: link:../../../openknot-capabilities/error-reporting
+      '@openknot-ts/flow':
+        specifier: workspace:*
+        version: link:../../../openknot-flow
+      '@openknot-ts/knot-scheduler':
+        specifier: workspace:*
+        version: link:../../knot/knot-scheduler
+      '@openknot-ts/postgres-client':
+        specifier: workspace:*
+        version: link:../../postgres/postgres-client
+      '@openknot-ts/wire':
+        specifier: workspace:*
+        version: link:../../../openknot-wire
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
+      '@types/pg':
+        specifier: 'catalog:'
+        version: 8.23.1
+      pg:
+        specifier: 'catalog:'
+        version: 8.23.1
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
   openknot-plugs/drizzle/drizzle-uow:
     dependencies:
       '@openknot-ts/sql-uow':
@@ -1440,6 +1486,34 @@ importers:
         specifier: 'catalog:'
         version: 4.6.7
 
+  openknot-plugs/knot/knot-scheduler:
+    dependencies:
+      croner:
+        specifier: 'catalog:'
+        version: 11.2.1
+    devDependencies:
+      '@openknot-ts/behavior':
+        specifier: workspace:*
+        version: link:../../../openknot-behavior
+      '@openknot-ts/error-reporting':
+        specifier: workspace:*
+        version: link:../../../openknot-capabilities/error-reporting
+      '@openknot-ts/flow':
+        specifier: workspace:*
+        version: link:../../../openknot-flow
+      '@openknot-ts/logging':
+        specifier: workspace:*
+        version: link:../../../openknot-capabilities/logging
+      '@openknot-ts/wire':
+        specifier: workspace:*
+        version: link:../../../openknot-wire
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
   openknot-plugs/knot/log-trace:
     devDependencies:
       '@openknot-ts/behavior':
@@ -1904,6 +1978,42 @@ importers:
       '@openknot-ts/outbox':
         specifier: workspace:*
         version: link:../../../openknot-capabilities/outbox
+      '@openknot-ts/postgres-client':
+        specifier: workspace:*
+        version: link:../../postgres/postgres-client
+      '@openknot-ts/sql-uow':
+        specifier: workspace:*
+        version: link:../sql-uow
+      '@openknot-ts/wire':
+        specifier: workspace:*
+        version: link:../../../openknot-wire
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
+      '@types/pg':
+        specifier: 'catalog:'
+        version: 8.23.1
+      pg:
+        specifier: 'catalog:'
+        version: 8.23.1
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
+  openknot-plugs/sql/sql-scheduler:
+    devDependencies:
+      '@openknot-ts/behavior':
+        specifier: workspace:*
+        version: link:../../../openknot-behavior
+      '@openknot-ts/error-reporting':
+        specifier: workspace:*
+        version: link:../../../openknot-capabilities/error-reporting
+      '@openknot-ts/flow':
+        specifier: workspace:*
+        version: link:../../../openknot-flow
+      '@openknot-ts/knot-scheduler':
+        specifier: workspace:*
+        version: link:../../knot/knot-scheduler
       '@openknot-ts/postgres-client':
         specifier: workspace:*
         version: link:../../postgres/postgres-client
@@ -3112,6 +3222,10 @@ packages:
   cors@2.8.6:
     resolution: {integrity: sha512-tJtZBBHA6vjIAaF6EnIaq6laBBP9aq/Y3ouVJjEfoHbRBcHBAHYcMh/w8LDrk2PvIMMq8gmopa5D4V8RmbrxGw==}
     engines: {node: '>= 0.10'}
+
+  croner@11.2.1:
+    resolution: {integrity: sha512-hjI6YpuuHXKEuNp6JvNqqtz0KUxgTFGBoqQQ9A77kN5kF+INZdQoqFI9J7nQF8H9LXK/vKMVBt27X2qSljrd5A==}
+    engines: {node: '>=18.0'}
 
   cross-spawn@7.0.6:
     resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
@@ -4563,6 +4677,8 @@ snapshots:
     dependencies:
       object-assign: 4.1.1
       vary: 1.1.2
+
+  croner@11.2.1: {}
 
   cross-spawn@7.0.6:
     dependencies:

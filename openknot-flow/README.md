@@ -139,7 +139,7 @@ const invitationsTimer = plug({
 ```
 
 - Listener triggers carry optional `messageId` and one-based `attempt`; scheduler triggers carry `scheduledAt` (`Timestamp`, epoch milliseconds). Listeners and schedulers take no guards.
-- A schedule is an interval (`{ every: { milliseconds?, seconds?, minutes?, hours?, days? } }`) or `{ cron, timeZone }`; the driver implements it. No timer, cron engine or broker is bundled.
+- A schedule is an interval (`{ every: { milliseconds?, seconds?, minutes?, hours?, days? } }`) or `{ cron, timeZone }`; the plug implements it. Flow bundles no timer, cron engine or broker: [`@openknot-ts/knot-scheduler`](../openknot-plugs/knot/knot-scheduler/README.md) runs each tick once across instances, over the application's database.
 - Flow does not limit concurrent ticks; the driver decides whether a tick may start while another runs.
 - `bind()` receives `port`, `invoke`, its requirements and a source-lifetime `signal`, and returns `{ release() }`. Sources start after shared resources and before startup tasks, and stop after hosts during shutdown, draining what they admitted.
 

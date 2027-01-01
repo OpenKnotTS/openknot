@@ -1,6 +1,7 @@
-import { definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { definition, openPage } from "./fixtures/blueprint-page.ts";
 import { choosePick } from "./fixtures/blueprint-picker.ts";
 import { apart, settled } from "./fixtures/blueprint-scene.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 

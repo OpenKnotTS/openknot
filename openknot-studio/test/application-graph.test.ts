@@ -10,6 +10,7 @@ import { texts } from "../src/texts/index.ts";
 import { applicationGraph, flowGraph } from "./fixtures/containers.ts";
 import type { ContainerGraph } from "./fixtures/containers.ts";
 import { unusedNames } from "./fixtures/graph.ts";
+import { packagePath } from "./fixtures/packages.ts";
 import { declarationOf, packageManifest, packageUsing } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -23,12 +24,29 @@ import type { TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 
 const packages = {
-  wire: new URL("../../openknot-wire", import.meta.url).pathname,
+  wire: packagePath("wire"),
   core: new URL("../../openknot", import.meta.url).pathname,
-  flow: new URL("../../openknot-flow", import.meta.url).pathname,
-  behavior: new URL("../../openknot-behavior", import.meta.url).pathname,
+  flow: packagePath("flow"),
+  behavior: packagePath("behavior"),
 };
 const definition = "export const application = defineApplication({ modules: [] });\n";
+
+/** Runs `after` when a function of a builtin module has answered, with what it was asked and what it answers, until the test is done. */
+function afterCall<T extends object, K extends keyof T>(
+  t: TestContext,
+  module: T,
+  name: K,
+  after: (asked: unknown, answer: unknown) => unknown,
+) {
+  const original = module[name] as (...args: unknown[]) => unknown;
+  module[name] = ((...args: unknown[]) => after(args[0], original(...args))) as T[K];
+  // The code under test names the export, which is the replaced one once the builtin exports are synced.
+  syncBuiltinESMExports();
+  t.after(() => {
+    module[name] = original as T[K];
+    syncBuiltinESMExports();
+  });
+}
 
 test("discovery tolerates files and directories removed during a scan", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-changing-"));
@@ -40,25 +58,24 @@ test("discovery tolerates files and directories removed during a scan", async (t
     join(root, "stable.ts"),
     'import { expose } from "@openknot-ts/flow";\nimport { defineApplication, runApplication } from "@openknot-ts/wire";\nexport const endpoint = expose({});\nexport const stable = defineApplication({ inputs: [endpoint] }); runApplication(stable);',
   );
-  let running = true;
-  const churn = (async () => {
-    while (running) {
-      const dir = join(root, "changing");
-      await mkdir(dir, { recursive: true });
-      await writeFile(join(dir, "file.ts"), "export const value = 1;");
-      await rm(dir, { recursive: true, force: true });
+  const directory = join(root, "directory");
+  const file = join(root, "file.ts");
+  await mkdir(directory);
+  await writeFile(join(directory, "inner.ts"), "export const value = 1;");
+  await writeFile(file, "export const value = 1;");
+  // Both are removed when the scan has listed them, and has read neither.
+  afterCall(t, fs.promises, "readdir", async (listed, answer) => {
+    const entries = await answer;
+    if (listed === root) {
+      await Promise.all([directory, file].map((path) => rm(path, { recursive: true })));
     }
-  })();
-  try {
-    for (let index = 0; index < 100; index++) {
-      const result = await applicationGraph(root);
-      assert.ok(result.structuredContent.applications.some((app) => app.kind === "flow"));
-      assert.ok((await flowGraph(root)).containers.some((container) => container.id.startsWith("static:app:")));
-    }
-  } finally {
-    running = false;
-    await churn;
-  }
+    return entries;
+  });
+
+  const { containers } = await flowGraph(root);
+
+  assert.equal(containers.length, 1);
+  assert.ok(!fs.existsSync(directory) && !fs.existsSync(file), "both were removed during the scan");
 });
 
 test("a file that is removed right after it is read is skipped by the index and by the snapshot, not an error of either", async (t) => {
@@ -68,20 +85,11 @@ test("a file that is removed right after it is read is skipped by the index and 
   await writeFile(join(root, "b.ts"), "export const b = 1;\n");
   const a = join(root, "a.ts");
   const text = 'import { b } from "./b.ts";\nexport const a = b;\n';
-  // The file is removed as soon as it is read, which is what a workspace that changes during a scan does. The code
-  // under test names `readFileSync` of `node:fs`, which a builtin export that is synced again can be made to remove.
-  const read = fs.readFileSync;
-  fs.readFileSync = ((path: string, ...rest: unknown[]) => {
-    const data = (read as (...args: unknown[]) => unknown)(path, ...rest);
+  afterCall(t, fs, "readFileSync", (path, data) => {
     if (path === a) {
       fs.rmSync(a, { force: true });
     }
     return data;
-  }) as typeof fs.readFileSync;
-  syncBuiltinESMExports();
-  t.after(() => {
-    fs.readFileSync = read;
-    syncBuiltinESMExports();
   });
 
   await writeFile(a, text);
@@ -207,7 +215,7 @@ import { expose } from "@openknot-ts/flow";
 const endpoint = expose({}); const one = expose({}); const foreign = expose({});
 runApplication(defineApplication({ modules: [endpoint, provideFlow([one]).includeOnly([one, foreign])] }));`,
   });
-  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
+  await symlink(packagePath("flow"), join(root, "node_modules/@openknot-ts/flow"));
   const graph = (await flowGraph(root)).containers[0]?.graph;
   assert.ok(graph);
   assert.deepEqual(
@@ -331,7 +339,7 @@ test("a package target that is gone is an unknown application, as any target is"
     "lib/package.json": packageManifest({ name: "lib" }),
     "lib/ports.ts": 'import { expose } from "@openknot-ts/flow"; export const endpoint = expose({});',
   });
-  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
+  await symlink(packagePath("flow"), join(root, "node_modules/@openknot-ts/flow"));
   const listed = await structured(applicationGraph(root));
   assert.deepEqual(
     listed.applications.map(({ id }) => id),

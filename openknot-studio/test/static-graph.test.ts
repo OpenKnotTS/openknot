@@ -1,4 +1,4 @@
-import { compositionGroups, nodeName, shownName } from "../src/graph.ts";
+import { nodeName, shownName } from "../src/graph.ts";
 import type { Graph } from "../src/graph.ts";
 import { nodeIdentity } from "../src/identity.ts";
 import { graphProblem } from "../src/plan-analysis.ts";
@@ -9,6 +9,7 @@ import { texts } from "../src/texts/index.ts";
 import { flowGraph, applicationGraph } from "./fixtures/containers.ts";
 import { files, pick, workspace } from "./fixtures/discovery.ts";
 import { assertUnconnected, connected, declared, sameNode, unusedNames } from "./fixtures/graph.ts";
+import { linkPackages, packageEntry, packagePath } from "./fixtures/packages.ts";
 import {
   commonJsApi,
   commonJsExportTypes,
@@ -276,7 +277,7 @@ runApplication(defineApplication({ inputs: [a] }));`,
 test("compiled CommonJS tuple inputs follow the source map and loader namespace", async (t) => {
   const root = await temporaryWorkspace(t, "studio-commonjs-tuple-map-");
   const file = join(root, "ports.cts");
-  const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+  const flow = packageEntry("flow");
   await writeFile(
     file,
     `import { expose } from ${JSON.stringify(flow)};
@@ -533,8 +534,7 @@ test("default MTS export maps through TypeScript declaration and JavaScript maps
   const root = await mkdtemp(join(tmpdir(), "studio-default-mts-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "src"), { recursive: true });
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   const source = join(root, "src/factory.mts");
   await writeFile(
     source,
@@ -658,13 +658,7 @@ for (const inline of [false, true]) {
 test("reassigned alias targets do not retain the old declaration", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-reassigned-alias-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   const file = join(root, "main.ts");
   for (const [setup, write] of [
     ["let target = old;", "for (target of [replacement]) {}"],
@@ -689,8 +683,7 @@ const old = expose({}); const replacement = expose({}); ${setup} ${write} runApp
 test("for-of property writes do not retain an alias target's old source location", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-loop-property-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   await writeFile(
     join(root, "main.ts"),
     `import { runApplication, defineApplication, unit } from "@openknot-ts/wire";
@@ -716,8 +709,7 @@ runApplication(defineApplication({ modules: [consumer] }));`,
 test("for-of writes to an API property do not invent an App", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-loop-api-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   await writeFile(
     join(root, "main.ts"),
     `import { runApplication, defineApplication } from "@openknot-ts/wire";
@@ -731,8 +723,7 @@ api.start(defineApplication({}));`,
 test("shorthand for-of writes invalidate the API binding without invalidating untouched bindings", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-loop-shorthand-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   const file = join(root, "main.ts");
   for (const [write, expected] of [
     ["", true],
@@ -754,8 +745,7 @@ test("shorthand for-of writes invalidate the API binding without invalidating un
 test("assignment patterns distinguish default reads from wrapped binding writes", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-default-reads-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   const ts = join(root, "main.ts");
   for (const [change, expected] of [
     ["for ({ value = api.start } of [{}]) {}", true],
@@ -773,7 +763,7 @@ test("assignment patterns distinguish default reads from wrapped binding writes"
     );
   }
   await rm(ts);
-  const entry = fileURLToPath(new URL("../../openknot-wire/dist/index.js", import.meta.url));
+  const entry = packageEntry("wire");
   await writeFile(
     join(root, "main.cts"),
     `import wire = require(${JSON.stringify(entry)}); let value; for ({ value = wire.runApplication } of [{}]) {} wire.runApplication(wire.defineApplication({}));`,
@@ -784,13 +774,7 @@ test("assignment patterns distinguish default reads from wrapped binding writes"
 test("destructuring default reads do not mutate config inputs", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-config-default-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "main.ts"),
     `import { runApplication, defineApplication } from "@openknot-ts/wire"; import { expose } from "@openknot-ts/flow"; const port = expose({}); const config = { inputs: [port] }; let value; for ({ value = config.inputs } of [{}]) {} runApplication(defineApplication(config));`,
@@ -842,8 +826,7 @@ test("TypeScript maps for filenames with hash and question marks resolve as loca
 test("destructured exports respect final properties including spreads", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-destructure-precedence-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
+  await linkPackages(root, "flow");
   const file = join(root, "main.ts");
   for (const override of ["get endpoint() { return unknown; }", "endpoint() {}", "[key]() {}", "...unknown"]) {
     const source = `import { expose } from "@openknot-ts/flow";
@@ -865,13 +848,7 @@ export const flow = provideFlow([endpoint]);`;
 test("exported standalone calls keep distinct overrides and destructured exposures are roots", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-exported-roots-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow", "behavior"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow", "behavior");
   await writeFile(
     join(root, "tsconfig.json"),
     JSON.stringify({ compilerOptions: { module: "nodenext", moduleResolution: "nodenext" }, include: ["*.ts"] }),
@@ -909,8 +886,7 @@ export const { getRole } = defs;
 test("a replaced handler remains public and private dependencies stay in the Flow graph", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-public-command-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
+  await linkPackages(root, "flow");
   await writeFile(
     join(root, "main.ts"),
     `
@@ -931,8 +907,7 @@ export const otherEndpoint = expose({ handler: dependency });
 test("top-level caught throws continue and unreachable catches do not start apps", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-top-level-try-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   await writeFile(
     join(root, "main.ts"),
     `import { runApplication, defineApplication } from "@openknot-ts/wire";
@@ -945,13 +920,7 @@ try {} catch { runApplication(defineApplication({})); }`,
 test("scripts with imports and no exports expose standalone roots", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-script-roots-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["flow", "behavior"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "flow", "behavior");
   await writeFile(
     join(root, "main.ts"),
     `import { command } from "@openknot-ts/flow"; import { operation } from "@openknot-ts/behavior";
@@ -972,8 +941,7 @@ const job = command()({ run() {} }); const action = operation({});`,
 test("CommonJS exported assignments expose Flow roots", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-cjs-exports-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
+  await linkPackages(root, "flow");
   await writeFile(
     join(root, "main.cts"),
     `const { expose } = ${commonJsApi("flow")}; exports.endpoint = expose({ run() {} });`,
@@ -993,7 +961,7 @@ test("CommonJS package format exposes Flow roots in .ts", async (t) => {
   const flow = join(root, "node_modules/@openknot-ts/flow");
   await rm(flow);
   await mkdir(flow);
-  await symlink(fileURLToPath(new URL("../../openknot-flow/dist", import.meta.url)), join(flow, "dist"));
+  await symlink(join(packagePath("flow"), "dist"), join(flow, "dist"));
   await writeFile(
     join(flow, "package.json"),
     JSON.stringify({
@@ -1021,13 +989,7 @@ test("CommonJS package format exposes Flow roots in .ts", async (t) => {
 test("CommonJS exports follow object identity for composition and picker", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-cjs-identity-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "tsconfig.json"),
     JSON.stringify({
@@ -1067,8 +1029,7 @@ test("inline JavaScript source maps resolve original declarations", async (t) =>
   const root = await mkdtemp(join(tmpdir(), "studio-inline-map-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "src"), { recursive: true });
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   await writeFile(join(root, "package.json"), moduleManifest);
   const source = join(root, "src/factory.ts");
   await writeFile(
@@ -1120,8 +1081,7 @@ test("inline JavaScript source maps resolve original declarations", async (t) =>
 test("startup wrappers follow caught throws and skip unreachable catches and generator bodies", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-control-flow-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   const file = join(root, "main.ts");
   const header = `
 import { runApplication, defineApplication } from "@openknot-ts/wire";
@@ -1145,13 +1105,7 @@ const app = defineApplication({});
 test("Flow module inputs are active App ports", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-flow-input-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "main.ts"),
     `
@@ -1174,8 +1128,7 @@ runApplication(defineApplication({ modules: [provideFlow([endpoint]), database] 
 test("creating a generator iterator does not execute its startup", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-generator-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   await writeFile(
     join(root, "main.ts"),
     `import { runApplication, defineApplication } from "@openknot-ts/wire";
@@ -1188,8 +1141,7 @@ test("renamed ESM exports use JavaScript source maps without declaration maps", 
   const root = await mkdtemp(join(tmpdir(), "studio-esm-map-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "src"), { recursive: true });
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   await writeFile(join(root, "package.json"), moduleManifest);
   const source = join(root, "src/factory.ts");
   await writeFile(
@@ -1228,8 +1180,7 @@ export { createApp as make };`,
 test("includeOnly retains selected providers and their available dependencies", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-include-only-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   await writeFile(
     join(root, "main.ts"),
     `import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";
@@ -1249,13 +1200,7 @@ runApplication(defineApplication({ modules: [composeModule({ providers: { one, t
 test("Flow module includeOnly limits active inputs", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-selected-inputs-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "main.ts"),
     `import { runApplication, defineApplication } from "@openknot-ts/wire";
@@ -1274,13 +1219,7 @@ runApplication(defineApplication({ modules: [provideFlow([one, two]).includeOnly
 test("Flow includeOnly rejects the entire selection when an input is foreign", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-foreign-input-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "main.ts"),
     `
@@ -1305,13 +1244,7 @@ runApplication(defineApplication({ modules: [provideFlow([one]).includeOnly([one
 test("Behavior includeOnly retains its selected operation", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-selected-behavior-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "behavior"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "behavior");
   await writeFile(
     join(root, "main.ts"),
     `
@@ -1329,13 +1262,7 @@ runApplication(defineApplication({ modules: [provideBehavior([op]).includeOnly([
 test("direct module input ports appear in App inputs", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-listed-input-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "main.ts"),
     `
@@ -1355,13 +1282,7 @@ runApplication(defineApplication({ modules: [endpoint, action] }));`,
 test("App inputs follow module factories and selected object properties", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-module-values-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   const header = `import { runApplication, defineApplication } from "@openknot-ts/wire"; import { expose } from "@openknot-ts/flow"; const endpoint = expose({}); const unrelated = expose({});`;
   for (const [setup, modules] of [
     ["const getModules = () => [endpoint];", "getModules()"],
@@ -1388,13 +1309,7 @@ test("App inputs follow module factories and selected object properties", async 
 test("includeOnly resolves spread Behavior sources and exported Flow selections", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-selection-roots-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow", "behavior"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow", "behavior");
   await writeFile(
     join(root, "main.ts"),
     `import { runApplication, defineApplication } from "@openknot-ts/wire"; import { operation } from "@openknot-ts/behavior"; import { provideBehavior } from "@openknot-ts/behavior/wire"; const op = operation({}); const ops = [op]; runApplication(defineApplication({ modules: [provideBehavior([...ops]).includeOnly([op])] }));`,
@@ -1443,8 +1358,7 @@ test("includeOnly resolves spread Behavior sources and exported Flow selections"
 test("switch case evaluation and termination follow execution order", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-switch-order-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   const header = `import { defineApplication, runApplication } from "@openknot-ts/wire"; const app = defineApplication({});`;
   for (const [body, count] of [
     [`switch (0) { case 0: throw Error(); } runApplication(app);`, 0],
@@ -1475,8 +1389,7 @@ test("switch case evaluation and termination follow execution order", async (t) 
 test("known switches follow matching cases, default, fallthrough and break", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-switch-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   await writeFile(
     join(root, "main.ts"),
     `
@@ -1497,13 +1410,7 @@ start(0);`,
 test("composeModule includeOnly limits Flow inputs", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-compose-inputs-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "main.ts"),
     `import { runApplication, defineApplication, composeModule } from "@openknot-ts/wire"; import { provideFlow } from "@openknot-ts/flow/wire"; import { expose } from "@openknot-ts/flow";
@@ -1628,13 +1535,7 @@ console.log(JSON.stringify(await describeApplication(app)));`,
 test("Flow sources resolve namespace, loader and spread as active inputs", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-flow-sources-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "ports.ts"),
     `import { expose } from "@openknot-ts/flow"; export const endpoint = expose({});`,
@@ -1656,8 +1557,7 @@ test("Flow sources resolve namespace, loader and spread as active inputs", async
 test("cross-file handlers are grouped with their exposure while independent commands remain", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-cross-file-roots-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
+  await linkPackages(root, "flow");
   await writeFile(
     join(root, "commands.ts"),
     `import { command } from "@openknot-ts/flow"; export const create = command()({ run() {} }); export const alone = command()({ run() {} });`,
@@ -1685,8 +1585,7 @@ test("cross-file handlers are grouped with their exposure while independent comm
 test("indirect constant options and aliases retain confirmed handler relations", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-indirect-relations-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
+  await linkPackages(root, "flow");
   await writeFile(
     join(root, "commands.ts"),
     `import { command } from "@openknot-ts/flow"; export const create = command()({ run() {} }); export const alone = command()({ run() {} });`,
@@ -1713,13 +1612,7 @@ test("indirect constant options and aliases retain confirmed handler relations",
 test("input getters override spreads and false for loops do not start apps", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-getter-loop-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "tsconfig.json"),
     JSON.stringify({ compilerOptions: { module: "nodenext", moduleResolution: "nodenext" }, include: ["*.ts"] }),
@@ -1756,8 +1649,7 @@ runApplication(defineApplication({ ...base, ...later }));`;
 test("default export retains identity on moving but not replacement", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-default-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
+  await linkPackages(root, "flow");
   await writeFile(
     join(root, "tsconfig.json"),
     JSON.stringify({ compilerOptions: { module: "nodenext", moduleResolution: "nodenext" }, include: ["*.ts"] }),
@@ -1779,13 +1671,7 @@ test("default export retains identity on moving but not replacement", async (t) 
 test("router, composed exposures and factory parameters retain their declared relationships", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-relations-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow", "behavior"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow", "behavior");
   await symlink(
     new URL("../../openknot-plugs/trpc/trpc-router", import.meta.url).pathname,
     join(root, "node_modules/@openknot-ts/trpc-router"),
@@ -1866,13 +1752,7 @@ runApplication(defineApplication({ inputs: config.ports }));
 test("mutated composition objects and arrays do not confirm their old initializers", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-mutations-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "tsconfig.json"),
     JSON.stringify({ compilerOptions: { module: "nodenext", moduleResolution: "nodenext" }, include: ["*.ts"] }),
@@ -1903,13 +1783,7 @@ runApplication(defineApplication({ inputs: [endpoint, other, consumer], modules:
 test("uncertain wrapper assignments and calls do not retain stale input ports", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-uncertain-inputs-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   const file = join(root, "main.ts");
   const header = `import { runApplication, defineApplication } from "@openknot-ts/wire";
 import { command, expose } from "@openknot-ts/flow";
@@ -1937,13 +1811,7 @@ const original = defineApplication({ inputs: [endpoint] });
 test("wrapper invocations produce separate Apps identified by the application that each gives under their anchor", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-wrapper-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "tsconfig.json"),
     JSON.stringify({ compilerOptions: { module: "nodenext", moduleResolution: "nodenext" }, include: ["*.ts"] }),
@@ -2028,13 +1896,7 @@ const boot = (app: unknown) => runApplication(app);\n`;
 test("static graph applies mutations only from runtime module loads", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-runtime-graph-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "ports.ts"),
     `import { command } from "@openknot-ts/flow"; export const action = command()({}); export const options = { handler: action };`,
@@ -2117,13 +1979,7 @@ runApplication(defineApplication({ inputs: [ports.endpoint] }));`,
 test("Flow namespace excludes exports that originate in type-only imports", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-type-barrel-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "ports.ts"),
     `import { expose } from "@openknot-ts/flow"; export const endpoint = expose({}); export const active = expose({});`,
@@ -2154,8 +2010,7 @@ test("Flow namespace excludes exports that originate in type-only imports", asyn
 test("discovery ignores unreachable and type-only Wire calls", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-unreachable-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   const file = join(root, "main.ts");
   const projects = async () =>
     (await staticTargets(root)).filter((item) => item.application.id.startsWith("static:app:"));
@@ -2198,7 +2053,7 @@ test("CommonJS require uses Wire's runtime export conditions", async (t) => {
   const wire = join(supported, "node_modules/@openknot-ts/wire");
   await rm(wire);
   await mkdir(wire);
-  await symlink(fileURLToPath(new URL("../../openknot-wire/dist", import.meta.url)), join(wire, "dist"));
+  await symlink(join(packagePath("wire"), "dist"), join(wire, "dist"));
   await writeFile(
     join(wire, "package.json"),
     JSON.stringify({
@@ -2230,7 +2085,7 @@ test("CommonJS destructuring confirms the installed Wire entry's export", async 
   const root = await mkdtemp(join(tmpdir(), "studio-commonjs-wire-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const file = join(root, "main.ts");
-  const entry = fileURLToPath(new URL("../../openknot-wire/dist/index.js", import.meta.url));
+  const entry = packageEntry("wire");
   await writeFile(file, `const { runApplication } = require(${JSON.stringify(entry)}); runApplication({});`);
   assert.equal((await staticTargets(root)).filter((item) => item.application.id.startsWith("static:app:")).length, 1);
   const pkg = join(root, "node_modules/@openknot-ts/wire");
@@ -2251,8 +2106,7 @@ test("CommonJS destructuring confirms the installed Wire entry's export", async 
 test("startup discovery resolves the callee at the point of invocation", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-callee-order-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   const file = join(root, "main.ts");
   const header = 'import { runApplication } from "@openknot-ts/wire"; const app = {}; const fake = () => {};\n';
   const cases: [string, number][] = [
@@ -2320,8 +2174,7 @@ test("a Wire internal namesake is not the public startup export", async (t) => {
 test("a callback reference does not consume an independent Flow root", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-callback-roots-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
+  await linkPackages(root, "flow");
   await writeFile(
     join(root, "main.ts"),
     'import { command } from "@openknot-ts/flow"; const first = command()({}); const second = command()({ execute: () => first });',
@@ -2338,8 +2191,7 @@ test("workspace declaration maps only locate the source module, which is read as
   const pkg = join(root, "lib");
   await mkdir(join(pkg, "src"), { recursive: true });
   await mkdir(join(pkg, "dist"), { recursive: true });
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   await symlink(pkg, join(root, "node_modules/workspace-lib"));
   await writeFile(
     join(root, "tsconfig.json"),
@@ -2390,8 +2242,7 @@ test("workspace declaration maps only locate the source module, which is read as
 test("refresh retains a unique static declaration moved to another line", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-move-declaration-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
+  await linkPackages(root, "flow");
   const file = join(root, "main.ts");
   const source = 'import { command } from "@openknot-ts/flow";\nconst job = command()({});\n';
   await writeFile(file, source);
@@ -2405,13 +2256,7 @@ test("refresh retains a unique static declaration moved to another line", async 
 test("refresh distinguishes same-named declarations in different function scopes", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-scoped-declaration-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["flow", "wire"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "flow", "wire");
   const file = join(root, "main.ts");
   const header =
     'import { command } from "@openknot-ts/flow"; import { runApplication, defineApplication } from "@openknot-ts/wire";\n';
@@ -2438,8 +2283,7 @@ test("refresh distinguishes same-named declarations in different function scopes
 test("requiredBy traverses modules and providePlugs follows a plug factory", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-modules-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   await writeFile(
     join(root, "main.ts"),
     `import { runApplication, defineApplication, requiredBy, composeModule, providePlugs, plug, unit } from "@openknot-ts/wire";
@@ -2455,8 +2299,7 @@ runApplication(defineApplication({ modules: [requiredBy(composeModule({ provider
 test("unknown computed options cannot confirm an override", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-overrides-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   await writeFile(
     join(root, "main.ts"),
     `import { runApplication, defineApplication, unit, override } from "@openknot-ts/wire";
@@ -2472,13 +2315,7 @@ runApplication(defineApplication({ inputs: [dep] }), { overrides: [override(dep,
 test("standalone factory calls exclude unrelated properties and policies", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-standalone-factories-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["flow", "behavior"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "flow", "behavior");
   await writeFile(
     join(root, "main.ts"),
     `import { command } from "@openknot-ts/flow";
@@ -2502,13 +2339,7 @@ const features = { action: operation({}), task: makeCommand() };`,
 test("explicit Flow and Behavior roots retain selected declarations", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-roots-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["flow", "behavior"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "flow", "behavior");
   await writeFile(
     join(root, "main.ts"),
     `
@@ -2543,13 +2374,7 @@ export const behaviors = provideBehavior([action]);
 test("selected roots follow declared unit of work hooks and model capabilities", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-uow-capabilities-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow", "behavior"]) {
-    await symlink(
-      new URL(`../../openknot-${name}`, import.meta.url).pathname,
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow", "behavior");
   await writeFile(
     join(root, "main.ts"),
     `
@@ -2600,10 +2425,7 @@ test("TypeScript declaration maps locate CTS and MTS source declarations", async
     const pkg = join(root, ext);
     await mkdir(join(pkg, "src"), { recursive: true });
     await mkdir(join(pkg, "node_modules/@openknot-ts"), { recursive: true });
-    await symlink(
-      new URL("../../openknot-flow", import.meta.url).pathname,
-      join(pkg, "node_modules/@openknot-ts/flow"),
-    );
+    await symlink(packagePath("flow"), join(pkg, "node_modules/@openknot-ts/flow"));
     const source = join(pkg, `src/index.${ext}`);
     const load =
       ext === "cts" ? `const { command } = ${commonJsApi("flow")};` : 'import { command } from "@openknot-ts/flow";';
@@ -2642,9 +2464,7 @@ test("TypeScript declaration maps locate CTS and MTS source declarations", async
 test("two startups retain distinct overrides and reject the old definition ID", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-started-definition-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
-  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "definition.ts"),
     `import { defineApplication, unit } from "@openknot-ts/wire";
@@ -2693,9 +2513,7 @@ boot(base, 1); boot(base, 2); runApplication(base, { overrides: [{ target: depen
 test("unrelated resources do not alter a selected startup graph", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-unrelated-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
-  await symlink(new URL("../../openknot-flow", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/flow"));
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "main.ts"),
     `import { runApplication, defineApplication, unit } from "@openknot-ts/wire";
@@ -2731,8 +2549,7 @@ test("declaration maps resolve re-exported workspace wrapper functions", async (
   const pkg = join(root, "lib");
   await mkdir(join(pkg, "src"), { recursive: true });
   await mkdir(join(pkg, "dist"), { recursive: true });
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(new URL("../../openknot-wire", import.meta.url).pathname, join(root, "node_modules/@openknot-ts/wire"));
+  await linkPackages(root, "wire");
   await symlink(pkg, join(root, "node_modules/workspace-lib"));
   await writeFile(
     join(root, "tsconfig.json"),
@@ -2761,112 +2578,10 @@ test("declaration maps resolve re-exported workspace wrapper functions", async (
   assert.ok(!target.graph.problems.some(({ message }) => message.includes("alias()")));
 });
 
-test("the Modular startup App resolves workspace imports to source definitions", async () => {
-  const root = fileURLToPath(new URL("../../example/modular", import.meta.url));
-  const target = (await staticTargets(root)).find(
-    (item) => item.application.file === "container/src/serve.ts" && item.application.id.startsWith("static:app:"),
-  );
-  assert.ok(target);
-  const exposure = target.graph.definitions.find((node) => node.names.includes("createRoleExposure"));
-  assert.ok(exposure);
-  assert.equal(exposure.kind, "expose");
-  assert.equal(
-    target.graph.definitions
-      .find((node) => node.names.includes("trpcRouter"))
-      ?.dependencies.find((edge) => edge.name === "createRoleExposure")?.id,
-    exposure.id,
-  );
-  assert.equal(exposure.location?.file, join(root, "app/flow/src/exposures.ts"));
-  const { application } = await import("../../example/modular/container/src/application.ts");
-  const { describeApplication } = await import("../../openknot-wire/dist/index.js");
-  const runtime = await describeApplication(application);
-  const described = runtime.definitions.find((node) => node.names.includes("createRoleExposure"));
-  assert.equal(described?.kind, exposure.kind);
-  assert.equal(described?.binding, "implementation");
-  assert.equal(exposure.binding, "unknown");
-  const database = target.graph.definitions.find((node) => node.names.includes("database"));
-  assert.equal(database?.kind, runtime.definitions.find((node) => node.names.includes("database"))?.kind);
-  assert.equal(database?.location?.file, join(root, "plugs/io/src/database.ts"));
-  const transaction = target.graph.definitions.find((node) => node.names.includes("transaction"));
-  const runtimeTransaction = runtime.definitions.find((node) => node.names.includes("transaction"));
-  assert.equal(transaction?.dependencies.find((edge) => edge.name === "database")?.id, database?.id);
-  assert.equal(
-    runtimeTransaction?.dependencies.find((edge) => edge.name === "database")?.id,
-    runtime.definitions.find((node) => node.names.includes("database"))?.id,
-  );
-  assert.equal(transaction?.location?.file, join(root, "plugs/io/src/database.ts"));
-});
-
-test("the Quick Start startup App resolves local source definitions", async () => {
-  const root = fileURLToPath(new URL("../../example/quick-start", import.meta.url));
-  const target = (await staticTargets(root)).find(
-    (item) => item.application.file === "src/index.ts" && item.application.id.startsWith("static:app:"),
-  );
-  assert.ok(target);
-  const work = target.graph.definitions.find(
-    (node) => node.kind === "unit-of-work" && node.names.includes("defaultUnitOfWork"),
-  );
-  const binding = target.graph.definitions.find((node) => node.kind === "plug" && node.names.includes("unitOfWork"));
-  const handler = target.graph.definitions.find(
-    (node) => node.kind === "command" && node.names.includes("createRoleCommand"),
-  );
-  assert.ok(work && binding && handler);
-  assert.equal(handler.location?.file, join(root, "src/app/flow/commands.ts"));
-  assert.equal(handler.location?.line, 9);
-  assert.equal(handler.location?.declaration, JSON.stringify(["[]", "createRoleCommand"]));
-  assert.equal(handler.dependencies.find((edge) => edge.name === "unitOfWork")?.id, work.id);
-  assert.ok(binding.references.includes(work.id));
-  assert.ok(binding.dependencies.find((edge) => edge.name === "transaction")?.id);
-  assert.equal(work.binding, "unknown");
-  const role = target.graph.definitions.find((node) => node.kind === "model" && node.names.includes("Role"));
-  const log = target.graph.definitions.find((node) => node.kind === "model" && node.names.includes("Log"));
-  const writer = target.graph.definitions.find(
-    (node) => node.kind === "writer" && node.names.includes("saveRoleWriter"),
-  );
-  assert.ok(role && log && writer);
-  assert.equal(writer.dependencies.find((edge) => edge.name === "model")?.id, role.id);
-  const capability = target.graph.definitions.find(
-    (node) => node.kind === "capability" && node.names.includes("versioning"),
-  );
-  assert.ok(capability);
-  assert.ok(role.dependencies.some((edge) => edge.name === "capabilities" && edge.id === capability.id));
-  const exposure = target.graph.definitions.find((node) => node.names.includes("createRoleExposure"));
-  assert.ok(exposure);
-  assert.equal(
-    target.graph.definitions
-      .find((node) => node.names.includes("trpcRouter"))
-      ?.dependencies.find((edge) => edge.name === "createRoleExposure")?.id,
-    exposure.id,
-  );
-  const { application } = await import("../../example/quick-start/src/container/application.ts");
-  const { describeApplication } = await import("../../openknot-wire/dist/index.js");
-  const runtime = await describeApplication(application);
-  const described = runtime.definitions.find((node) => node.names.includes("createRoleExposure"));
-  assert.equal(exposure.kind, described?.kind);
-  assert.equal(described?.binding, "implementation");
-  assert.equal(exposure.binding, "unknown");
-  assert.equal(exposure.location?.file, join(root, "src/app/flow/exposures.ts"));
-  const groups = compositionGroups(target.graph);
-  const listener = target.graph.definitions.find((node) => node.names.includes("roleChangedListener"));
-  const adapter = target.graph.definitions.find((node) => node.names.includes("roleEvents"));
-  assert.ok(listener && adapter);
-  assert.ok(adapter.references.includes(listener.id));
-  assert.ok(
-    groups
-      .find((group) => group.kind === "listeners")
-      ?.branches.find((branch) => branch.node.id === listener.id)
-      ?.children.some((branch) => branch.node.id === adapter.id && branch.relation === "adapter"),
-  );
-});
-
 test("graph discovers a factory App alongside standalone flow and behavior without loading workspace code", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-static-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const scope = join(root, "node_modules/@openknot-ts");
-  await mkdir(scope, { recursive: true });
-  for (const name of ["wire", "flow", "behavior"]) {
-    await symlink(new URL(`../../openknot-${name}`, import.meta.url).pathname, join(scope, name));
-  }
+  await linkPackages(root, "wire", "flow", "behavior");
   await writeFile(
     join(root, "tsconfig.json"),
     JSON.stringify({
@@ -2941,11 +2656,7 @@ launch(factoryAlias([exposure], runtimeModules), { ["overrides"]: overrides });
 test("static targets preserve invocation identity, property precedence and stable identifiers", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-regressions-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const scope = join(root, "node_modules/@openknot-ts");
-  await mkdir(scope, { recursive: true });
-  for (const name of ["wire", "flow", "behavior"]) {
-    await symlink(new URL(`../../openknot-${name}`, import.meta.url).pathname, join(scope, name));
-  }
+  await linkPackages(root, "wire", "flow", "behavior");
   await writeFile(
     join(root, "tsconfig.json"),
     JSON.stringify({
@@ -3037,11 +2748,7 @@ start(defineApplication({ inputs: [], modules: [] }));
 test("static target IDs survive composition edits and members added to a module", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-stable-ids-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const scope = join(root, "node_modules/@openknot-ts");
-  await mkdir(scope, { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(new URL(`../../openknot-${name}`, import.meta.url).pathname, join(scope, name));
-  }
+  await linkPackages(root, "wire", "flow");
   await writeFile(
     join(root, "tsconfig.json"),
     JSON.stringify({ compilerOptions: { module: "nodenext", moduleResolution: "nodenext" }, include: ["*.ts"] }),
@@ -3108,11 +2815,7 @@ const a = expose({}); const b = expose({});\n`;
 test("the loose members of a package keep one target ID beside the explicit compositions of another kind", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-package-module-ids-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const scope = join(root, "node_modules/@openknot-ts");
-  await mkdir(scope, { recursive: true });
-  for (const name of ["wire", "flow", "behavior"]) {
-    await symlink(new URL(`../../openknot-${name}`, import.meta.url).pathname, join(scope, name));
-  }
+  await linkPackages(root, "wire", "flow", "behavior");
   await writeFile(join(root, "package.json"), packageManifest({ type: "module" }));
   await writeFile(
     join(root, "tsconfig.json"),
@@ -3169,11 +2872,7 @@ test("the loose members of a package keep one target ID beside the explicit comp
 test("a package is a target while it has no composition of its kind, and keeps its ID and label as one comes and goes", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-package-label-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const scope = join(root, "node_modules/@openknot-ts");
-  await mkdir(scope, { recursive: true });
-  for (const name of ["wire", "flow"]) {
-    await symlink(new URL(`../../openknot-${name}`, import.meta.url).pathname, join(scope, name));
-  }
+  await linkPackages(root, "wire", "flow");
   // Whatever the package exports, it is one target: the files of it are the package's.
   await writeFile(
     join(root, "package.json"),
@@ -3349,7 +3048,7 @@ test("the files passed in any order give the same targets", async (t) => {
 
 test("a CommonJS package is one target, as an ESM package is", async (t) => {
   const root = await temporaryWorkspace(t, "studio-cjs-package-");
-  const flow = `require(${JSON.stringify(fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url)))})`;
+  const flow = `require(${JSON.stringify(packageEntry("flow"))})`;
   await writeFile(
     join(root, "tsconfig.json"),
     JSON.stringify({ compilerOptions: { types: [], incremental: false }, include: ["**/*.cts"] }),
@@ -3380,8 +3079,8 @@ test("a CommonJS explicit composition has one ordinal however it is exported", a
     join(root, "tsconfig.json"),
     JSON.stringify({ compilerOptions: { types: [], incremental: false }, include: ["**/*.cts"] }),
   );
-  const flow = `require(${JSON.stringify(fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url)))})`;
-  const wire = `require(${JSON.stringify(fileURLToPath(new URL("../../openknot-flow/dist/wire.js", import.meta.url)))})`;
+  const flow = `require(${JSON.stringify(packageEntry("flow"))})`;
+  const wire = `require(${JSON.stringify(join(packagePath("flow"), "dist/wire.js"))})`;
   for (const body of [
     "exports.main = provideFlow([http]);",
     "const main = provideFlow([http]); exports.main = main;",
@@ -4128,7 +3827,7 @@ runApplication(defineApplication({ inputs: [expose({ handler })] }));
 
 test("a primitive is a node by default, by a factory, or in CommonJS, while destructured factory results appear only when reached", async (t) => {
   const root = await workspace(t, "studio-declared-forms-");
-  const behavior = fileURLToPath(new URL("../../openknot-behavior/dist/index.js", import.meta.url));
+  const behavior = packageEntry("behavior");
   await files(root, {
     "app.ts": emptyApp,
     "default.ts": 'import { model } from "@openknot-ts/behavior"; export default model()({});\n',

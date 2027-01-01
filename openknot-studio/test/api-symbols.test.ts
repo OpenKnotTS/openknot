@@ -1,12 +1,12 @@
 import { commonJsReference, declaredApi, indexCallSymbols, openKnotApi, symbolAt } from "../src/api-symbols.ts";
 import { analysisSnapshot, commonjsModule } from "../src/commonjs-snapshot.ts";
+import { packageEntry, packagePath } from "./fixtures/packages.ts";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 import { isCallExpression, isExpressionStatement, isVoidExpression } from "typescript/unstable/ast";
 import type { CallExpression, Node } from "typescript/unstable/ast";
 
@@ -430,9 +430,9 @@ test("unshadowed CommonJS require resolves an OpenKnot package", async (t) => {
   t.after(() => rm(root, { recursive: true, force: true }));
   const pkg = join(root, "node_modules/@openknot-ts/wire");
   await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(fileURLToPath(new URL("../../openknot-wire", import.meta.url)), pkg);
+  await symlink(packagePath("wire"), pkg);
   const file = join(root, "main.cts");
-  const entry = fileURLToPath(new URL("../../openknot-wire/dist/index.js", import.meta.url));
+  const entry = packageEntry("wire");
   await writeFile(file, `const { runApplication: run } = require(${JSON.stringify(entry)}); run({});`);
   const { close, snapshot } = analysisSnapshot([file]);
   try {

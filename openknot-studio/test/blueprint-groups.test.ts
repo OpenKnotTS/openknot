@@ -1,8 +1,10 @@
-import { knotsOf, exposures, flow, framesOf, grid, pagerOf, resize, settle } from "./fixtures/blueprint-frames.ts";
+import { knotsOf, exposures, flow, framesOf, grid, pagerOf, resize } from "./fixtures/blueprint-frames.ts";
 import type { Definition } from "./fixtures/blueprint-frames.ts";
-import { declaring, definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { declaring, definition, openPage } from "./fixtures/blueprint-page.ts";
 import { choosePick } from "./fixtures/blueprint-picker.ts";
+import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
 import { chooseKnot } from "./fixtures/blueprint-search.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
@@ -35,7 +37,7 @@ describe("The knots of one kind that are more than a page are a frame in pages",
         await pagerOf(opened)
           .label.filter({ hasText: /^2 \/ 2$/ })
           .waitFor();
-        await settle();
+        await sceneAtRest(opened.studio);
         assert.equal((await knotsOf(opened)).length, 1);
       }
     }
@@ -120,7 +122,7 @@ describe("The knots of one kind that are more than a page are a frame in pages",
       .locator("#headline")
       .filter({ hasText: /^route30$/ })
       .waitFor();
-    await settle();
+    await sceneAtRest(opened.studio);
     const selected = await studio.locator(".node.selected").evaluate((knot) => ({
       name: knot.querySelector(".node-name")?.textContent,
       opacity: Number(getComputedStyle(knot).opacity),
@@ -147,7 +149,7 @@ describe("The knots of one kind that are more than a page are a frame in pages",
       .filter({ hasText: /^route37$/ })
       .waitFor();
     const shown = async () => {
-      await settle();
+      await sceneAtRest(opened.studio);
       return studio.locator(".node.selected").evaluate((knot) => ({
         name: knot.querySelector(".node-name")?.textContent,
         opacity: Number(getComputedStyle(knot).opacity),
@@ -258,7 +260,7 @@ describe("The knots of one kind that are more than a page are a frame in pages",
       .label.filter({ hasText: /^1 \/ 2$/ })
       .waitFor();
     const label = async () => {
-      await settle();
+      await sceneAtRest(opened.studio);
       return page.frames()[1]!.evaluate(() => {
         const label = [...document.querySelectorAll<HTMLElement>(".floating-label")].find((candidate) =>
           candidate.textContent?.startsWith("Connected knots"),

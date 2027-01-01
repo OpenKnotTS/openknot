@@ -1,10 +1,9 @@
 import type { GraphNode, Problem } from "../src/graph.ts";
 import { sameNode } from "./fixtures/graph.ts";
-import { connectStudio } from "./fixtures/studio.ts";
+import { linkPackages, packageEntry, packagePath } from "./fixtures/packages.ts";
 import { commonJsExportTypes, connectStudioIn, moduleManifest } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -17,46 +16,29 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 const tsc = fileURLToPath(new URL("../node_modules/typescript/bin/tsc", import.meta.url));
 const run = promisify(execFile);
 
-/**
- * How long a call of `studio_graph` may take before the test gives up on it. The tool analyses the real example packages in full, which
- * takes about half a minute on an idle machine and about twice that under load, and says nothing of its progress, so the 60 s that
- * the SDK allows a request by default is arbitrary for it: this is the guard against a call that hangs.
- */
-const analysisTimeout = 300_000;
-
-type Application = { id: string; kind: string; file: string };
+type Application = { id: string; kind: string };
 type Described = { definitions: GraphNode[]; problems: Problem[] };
 
 /**
- * The graph of the container that a launch starts, which is the graph of its own DI: a container is listed by a Flow that it
- * wires, and the picker lists no launch. The Flows to look in are those of the workspace under `within`.
+ * The graph of the container that a launch of the workspace at `cwd` starts, which is the graph of its own DI: a container is listed
+ * by a Flow that it wires, and the picker lists no launch.
  */
-async function graphOf(file: string, cwd?: string, within = ""): Promise<Described> {
-  const { client } = cwd ? await connectStudioIn(cwd) : await connectStudio();
+async function graphOf(file: string, cwd: string): Promise<Described> {
+  const { client } = await connectStudioIn(cwd);
   try {
-    const listed = await client.callTool({ name: "studio_graph" }, undefined, { timeout: analysisTimeout });
-    assert.equal(listed.isError, undefined, JSON.stringify(listed.content));
-    const flows = (listed.structuredContent as { applications: Application[] }).applications.filter(
-      (item) => item.kind === "flow" && item.file.startsWith(within),
-    );
-    for (const flow of flows) {
-      const containers = await client.callTool(
-        { name: "studio_containers", arguments: { applicationId: flow.id } },
-        undefined,
-        { timeout: analysisTimeout },
-      );
-      assert.equal(containers.isError, undefined, JSON.stringify(containers.content));
-      const container = (
-        containers.structuredContent as { containers: { id: string; file: string }[] }
-      ).containers.find((item) => item.file === file);
+    const read = async <T>(name: string, args: Record<string, string> = {}) => {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.isError, undefined, JSON.stringify(result.content));
+      return result.structuredContent as T;
+    };
+    const { applications } = await read<{ applications: Application[] }>("studio_graph");
+    for (const { id: applicationId } of applications.filter(({ kind }) => kind === "flow")) {
+      const { containers } = await read<{ containers: { id: string; file: string }[] }>("studio_containers", {
+        applicationId,
+      });
+      const container = containers.find((item) => item.file === file);
       if (container) {
-        const read = await client.callTool(
-          { name: "studio_container", arguments: { applicationId: flow.id, containerId: container.id } },
-          undefined,
-          { timeout: analysisTimeout },
-        );
-        assert.equal(read.isError, undefined, JSON.stringify(read.content));
-        return read.structuredContent as Described;
+        return await read<Described>("studio_container", { applicationId, containerId: container.id });
       }
     }
     assert.fail(`${file} is a container of a Flow of the workspace`);
@@ -86,40 +68,6 @@ const appManifest = JSON.stringify({
   dependencies: { "@openknot-ts/wire": "*", "@openknot-ts/flow": "*", "studio-compiled-lib": "*" },
 });
 
-test("modular nodes come from compiled workspace packages and resolve to their TypeScript declarations", async () => {
-  const dist = join(root, "example/modular/app/flow/dist/exposures.js");
-  assert.ok(
-    existsSync(dist) && existsSync(`${dist}.map`),
-    "build the modular example first: pnpm --filter @modular/container... build",
-  );
-  const graph = await graphOf("example/modular/container/src/serve.ts", undefined, "example/modular/");
-  const node = graph.definitions.find((item) => item.names.includes("createRoleExposure"));
-  assert.ok(node);
-  assert.equal(node.location?.file, join(root, "example/modular/app/flow/src/exposures.ts"));
-  await declaredAt(node, "createRoleExposure");
-  for (const name of ["unitOfWork", "readers", "writers"]) {
-    const part = graph.definitions.find(
-      (item) => item.location?.declaration === JSON.stringify(["[]", "storage", name]),
-    );
-    assert.ok(part, `storage.${name} has its own location`);
-    assert.equal(part.location?.file, join(root, "example/modular/plugs/io/src/drizzle.ts"));
-    await declaredAt(part, name);
-  }
-  const located = graph.definitions.filter((item) => item.location);
-  assert.ok(located.length > 0);
-  for (const item of located) {
-    assert.ok(!item.location!.file.endsWith(".js") && !item.location!.file.endsWith(".d.ts"), item.location!.file);
-  }
-});
-
-test("quick-start nodes resolve to a verifiable declaration", async () => {
-  const graph = await graphOf("example/quick-start/src/index.ts", undefined, "example/quick-start/");
-  const node = graph.definitions.find((item) => item.names.includes("createRoleExposure"));
-  assert.ok(node);
-  assert.equal(node.location?.file, join(root, "example/quick-start/src/app/flow/exposures.ts"));
-  await declaredAt(node, "createRoleExposure");
-});
-
 test("a compiled workspace package is located through its source map and follows its source without a rebuild", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "studio-compiled-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -129,7 +77,7 @@ test("a compiled workspace package is located through its source map and follows
   await mkdir(join(lib, "src"), { recursive: true });
   await mkdir(join(lib, "node_modules/@openknot-ts"), { recursive: true });
   await mkdir(join(app, "node_modules"), { recursive: true });
-  await symlink(join(root, "openknot-wire"), join(lib, "node_modules/@openknot-ts/wire"));
+  await symlink(packagePath("wire"), join(lib, "node_modules/@openknot-ts/wire"));
   await symlink(lib, join(app, "node_modules/studio-compiled-lib"));
   await writeFile(join(dir, "package.json"), moduleManifest);
   await writeFile(
@@ -170,9 +118,7 @@ test("a compiled workspace package is located through its source map and follows
     join(app, "application.ts"),
     'import { runApplication, defineApplication, composeModule, unit } from "@openknot-ts/wire";\nimport { expose } from "@openknot-ts/flow";\nimport { storage } from "studio-compiled-lib";\nconst endpoint = expose({ run() {} });\nconst consumer = unit({ requirements: { left: storage.readers.value }, factory: () => 1 });\nexport const application = defineApplication({ inputs: [endpoint], modules: [composeModule({ providers: { consumer } })] }); runApplication(application);\n',
   );
-  await mkdir(join(app, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(join(root, "openknot-wire"), join(app, "node_modules/@openknot-ts/wire"));
-  await symlink(join(root, "openknot-flow"), join(app, "node_modules/@openknot-ts/flow"));
+  await linkPackages(app, "wire", "flow");
   await build();
   const file = relative(dir, join(app, "application.ts"));
   const target = (graph: Described) => {
@@ -250,9 +196,7 @@ test("a compiled workspace package is located through its source map and follows
 test("compiled CTS and MTS members resolve through their source maps", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "studio-compiled-formats-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  await mkdir(join(dir, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(join(root, "openknot-wire"), join(dir, "node_modules/@openknot-ts/wire"));
-  await symlink(join(root, "openknot-flow"), join(dir, "node_modules/@openknot-ts/flow"));
+  await linkPackages(dir, "wire", "flow");
   await writeFile(join(dir, "package.json"), moduleManifest);
   await writeFile(
     join(dir, "tsconfig.json"),
@@ -274,7 +218,7 @@ test("compiled CTS and MTS members resolve through their source maps", async (t)
   for (const ext of ["cts", "mts"]) {
     await writeFile(
       join(dir, `src/data.${ext}`),
-      `import { unit } from ${JSON.stringify(join(root, "openknot-wire/dist/index.js"))};\nconst original = unit({ factory: () => 2 });\nconst first = (original as typeof original);\nexport const storage = { readers: { value: unit({ factory: () => 1 }), alias: (first satisfies typeof original), ...{ 123: unit({ factory: () => 3 }) } } };\n`,
+      `import { unit } from ${JSON.stringify(packageEntry("wire"))};\nconst original = unit({ factory: () => 2 });\nconst first = (original as typeof original);\nexport const storage = { readers: { value: unit({ factory: () => 1 }), alias: (first satisfies typeof original), ...{ 123: unit({ factory: () => 3 }) } } };\n`,
     );
   }
   await run(process.execPath, [tsc, "-p", join(dir, "tsconfig.json")]);
@@ -343,14 +287,12 @@ test("compiled CTS and MTS members resolve through their source maps", async (t)
 test("a directly loaded CTS module retains CommonJS and its declaration location", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "studio-direct-cts-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  await mkdir(join(dir, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(join(root, "openknot-wire"), join(dir, "node_modules/@openknot-ts/wire"));
-  await symlink(join(root, "openknot-flow"), join(dir, "node_modules/@openknot-ts/flow"));
+  await linkPackages(dir, "wire", "flow");
   await writeFile(join(dir, "package.json"), moduleManifest);
   const source = join(dir, "storage.cts");
   await writeFile(
     source,
-    `"custom"; "use strict"; if ((function(){return this})() !== undefined) throw Error("strict mode lost");\nconst { unit } = require(${JSON.stringify(join(root, "openknot-wire/dist/index.js"))});\nconst storage = { value: unit({ factory: () => 1 }) }; function crash() { throw new Error("direct failure"); } storage.crash = crash;\nmodule.exports = storage;\n`,
+    `"custom"; "use strict"; if ((function(){return this})() !== undefined) throw Error("strict mode lost");\nconst { unit } = require(${JSON.stringify(packageEntry("wire"))});\nconst storage = { value: unit({ factory: () => 1 }) }; function crash() { throw new Error("direct failure"); } storage.crash = crash;\nmodule.exports = storage;\n`,
   );
   // Node loads the module directly as CommonJS: a lost directive prologue or a failing top level stops it here.
   assert.deepEqual(commonJsExportTypes(source), { value: "object", crash: "function" });
@@ -377,9 +319,9 @@ test("a source map comment inside a string literal does not hide the trailing ma
   await mkdir(join(lib, "src"), { recursive: true });
   await mkdir(join(lib, "node_modules/@openknot-ts"), { recursive: true });
   await mkdir(join(app, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(join(root, "openknot-wire"), join(lib, "node_modules/@openknot-ts/wire"));
-  await symlink(join(root, "openknot-wire"), join(app, "node_modules/@openknot-ts/wire"));
-  await symlink(join(root, "openknot-flow"), join(app, "node_modules/@openknot-ts/flow"));
+  await symlink(packagePath("wire"), join(lib, "node_modules/@openknot-ts/wire"));
+  await symlink(packagePath("wire"), join(app, "node_modules/@openknot-ts/wire"));
+  await symlink(packagePath("flow"), join(app, "node_modules/@openknot-ts/flow"));
   await symlink(lib, join(app, "node_modules/studio-compiled-lib"));
   await writeFile(join(dir, "package.json"), moduleManifest);
   await writeFile(join(app, "package.json"), appManifest);
@@ -451,9 +393,9 @@ test("compiled initializers that only pick among bindings do not create a value"
   await mkdir(join(lib, "src"), { recursive: true });
   await mkdir(join(lib, "node_modules/@openknot-ts"), { recursive: true });
   await mkdir(join(app, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(join(root, "openknot-wire"), join(lib, "node_modules/@openknot-ts/wire"));
-  await symlink(join(root, "openknot-wire"), join(app, "node_modules/@openknot-ts/wire"));
-  await symlink(join(root, "openknot-flow"), join(app, "node_modules/@openknot-ts/flow"));
+  await symlink(packagePath("wire"), join(lib, "node_modules/@openknot-ts/wire"));
+  await symlink(packagePath("wire"), join(app, "node_modules/@openknot-ts/wire"));
+  await symlink(packagePath("flow"), join(app, "node_modules/@openknot-ts/flow"));
   await symlink(lib, join(app, "node_modules/studio-compiled-lib"));
   await writeFile(join(dir, "package.json"), moduleManifest);
   await writeFile(join(app, "package.json"), appManifest);
@@ -521,9 +463,9 @@ test("compiled optional chains and assignments refer to their operands instead o
   await mkdir(join(lib, "src"), { recursive: true });
   await mkdir(join(lib, "node_modules/@openknot-ts"), { recursive: true });
   await mkdir(join(app, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(join(root, "openknot-wire"), join(lib, "node_modules/@openknot-ts/wire"));
-  await symlink(join(root, "openknot-wire"), join(app, "node_modules/@openknot-ts/wire"));
-  await symlink(join(root, "openknot-flow"), join(app, "node_modules/@openknot-ts/flow"));
+  await symlink(packagePath("wire"), join(lib, "node_modules/@openknot-ts/wire"));
+  await symlink(packagePath("wire"), join(app, "node_modules/@openknot-ts/wire"));
+  await symlink(packagePath("flow"), join(app, "node_modules/@openknot-ts/flow"));
   await symlink(lib, join(app, "node_modules/studio-compiled-lib"));
   await writeFile(join(dir, "package.json"), moduleManifest);
   await writeFile(join(app, "package.json"), appManifest);

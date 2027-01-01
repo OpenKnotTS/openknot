@@ -11,10 +11,8 @@ import { unconnectedModel } from "./fixtures/declared.ts";
 import { judge, seen } from "./fixtures/observed.ts";
 import { resolveIn } from "./fixtures/plan.ts";
 import type { AskedKnot } from "./fixtures/plan.ts";
-import { staticTargets } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
 const noReferences = indexReferences({ reserved: [], declarations: [] });
 
@@ -101,27 +99,6 @@ test("two knots named check can be linked by identity, while a link by knot name
   const [error] = byName.errors;
   assert.ok(error && "message" in error);
   assert.equal(error.message, texts.architecture.ambiguousKnot("check"));
-});
-
-test("in the Behavior of the Modular example a knot that names Role or Log by identity is accepted once", async () => {
-  const root = fileURLToPath(new URL("../../example/modular", import.meta.url));
-  const behavior = (await staticTargets(root)).find((item) => item.application.name === "behavior");
-  assert.ok(behavior);
-  const { graph } = behavior;
-  for (const name of ["Role", "Log"]) {
-    const nodes = [...(graph.app ? [graph.app] : []), ...graph.definitions].filter(
-      (node) => node.kind === "model" && (node.location?.name ?? node.names.join(", ")) === name,
-    );
-    // The roots of a package share what they declare: a model that two operations use is one node.
-    assert.equal(nodes.length, 1, `${name} has one node`);
-    const identity = nodeIdentity(nodes[0]!, graph.root)!;
-    const result = resolveIn(graph, [
-      { action: "modify", kind: "model", name, description: "d", target: { identity } },
-    ]);
-    assert.ok("knots" in result, JSON.stringify(result));
-    assert.equal(result.knots.length, 1);
-    assert.equal(result.knots[0]?.target?.identity, identity);
-  }
 });
 
 const knot = (

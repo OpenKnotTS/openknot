@@ -1,8 +1,9 @@
-import { flow } from "./fixtures/blueprint-frames.ts";
-import { definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { flow, resize } from "./fixtures/blueprint-frames.ts";
+import { definition, openPage } from "./fixtures/blueprint-page.ts";
 import { pickerValue } from "./fixtures/blueprint-picker.ts";
 import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
 import { chooseKnot } from "./fixtures/blueprint-search.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
@@ -33,8 +34,6 @@ describe("What is open stays open when the view is built again", { skip }, () =>
   const knot = ({ studio }: Opened, name: string) =>
     studio.locator(".node:not(.inactive)").filter({ has: studio.locator(".node-name", { hasText: name }) });
   /** The height of the frame that the page is shown in, which is what the view that fits the knots is of. */
-  const resize = ({ page }: Opened, height: number) =>
-    page.evaluate((value) => void (document.querySelector("iframe")!.style.height = `${value}px`), height);
   const refresh = async ({ studio }: Opened) => {
     await studio.locator("#refresh").click();
     await studio.locator('#stage[aria-busy="false"]').waitFor();
@@ -228,7 +227,7 @@ describe("The rows of the sections of a knot lead to the knot that they name", {
       .locator("#headline")
       .filter({ hasText: /^createRole$/ })
       .waitFor();
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await sceneAtRest(studio);
     const original = (await knot(studio, "createRole").boundingBox())!;
     const stage = (await studio.locator("#stage").boundingBox())!;
     await page.mouse.move(stage.x + 24, stage.y + stage.height - 24);
@@ -236,7 +235,7 @@ describe("The rows of the sections of a knot lead to the knot that they name", {
     await page.mouse.move(stage.x + 104, stage.y + stage.height - 64, { steps: 12 });
     await page.mouse.up();
     await studio.locator("#plus").click();
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await sceneAtRest(studio);
     const before = (await knot(studio, "createRole").boundingBox())!;
     const zoom = await studio.locator("#zoom").innerText();
     assert.ok(Math.abs(before.x - original.x) > 10);
@@ -252,7 +251,7 @@ describe("The rows of the sections of a knot lead to the knot that they name", {
       .locator("#headline")
       .filter({ hasText: /^createRole$/ })
       .waitFor();
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await sceneAtRest(studio);
     assert.equal(await studio.locator("#graph-view").inputValue(), "application");
     assert.equal(await studio.locator("#zoom").innerText(), zoom);
     const after = (await knot(studio, "createRole").boundingBox())!;

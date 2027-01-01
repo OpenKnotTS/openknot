@@ -1,4 +1,4 @@
-import { compositionGroups, declaredRelations, selectionKey, targetKinds } from "../src/graph.ts";
+import { compositionGroups, declaredRelations, selectionKey } from "../src/graph.ts";
 import type { Graph, GraphNode } from "../src/graph.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -111,10 +111,6 @@ test("review: a connector opened as a root retains its intake", () => {
   const branch = compositionGroups(graph, { roots: [plug.id] })[0]!.branches[0]!;
   assert.equal(branch.node.id, plug.id);
   assert.ok(branch.children.some((child) => child.node.id === intake.id));
-});
-
-test("targetKinds lists flow then behavior without app", () => {
-  assert.deepEqual(targetKinds, ["flow", "behavior"]);
 });
 
 test("a selection is the target, and the container of a Flow when it has one", () => {

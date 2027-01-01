@@ -2,7 +2,7 @@ import type { Selection } from "../../src/application-graph.ts";
 import type { Conformance } from "../../src/architecture.ts";
 import type { Inspection } from "../../src/blueprint-diff.ts";
 import { changedCharacters, uncoveredLines } from "../../src/code-coverage.ts";
-import { diffInChild, inspectSelection } from "../../src/plan-analysis.ts";
+import { compareCheckouts, inspectSelection } from "../../src/plan-analysis.ts";
 import type { Decision, PlanContext } from "../../src/plan.ts";
 import { decide, planContext } from "../../src/plan.ts";
 import { snapshot, withChanges } from "../../src/snapshots.ts";
@@ -127,19 +127,16 @@ export async function judge(
     const before = await snapshot(root, kept);
     apply();
     return await withChanges(root, before, async ({ base, preview, files, patch }) => {
-      const { judged, ...told } = await diffInChild(
-        {
-          base,
-          preview,
-          project: root,
-          selection,
-          files,
-          architecture: { knots: plan.architecture },
-          patch,
-          wiring: false,
-        },
-        new AbortController().signal,
-      );
+      const { judged, ...told } = await compareCheckouts({
+        base,
+        preview,
+        project: root,
+        selection,
+        files,
+        architecture: { knots: plan.architecture },
+        patch,
+        wiring: false,
+      });
       assert.ok(judged, "the knots mean on the snapshot what they mean in the workspace");
       return { ...told, files, conformance: judged };
     });

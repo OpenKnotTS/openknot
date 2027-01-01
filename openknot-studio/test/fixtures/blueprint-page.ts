@@ -5,9 +5,9 @@ import type { Opened } from "../../src/studio.ts";
 import { texts } from "../../src/texts/index.ts";
 import { hostChat } from "./chat.ts";
 import type { ContainerGraph } from "./containers.ts";
-import { hostPage } from "./host-page.ts";
+import { hostPage, showStudio } from "./host-page.ts";
+import type { Started } from "./host-page.ts";
 import { hostSettings } from "./settings.ts";
-import { connectStudio } from "./studio.ts";
 import type {
   McpUiHostCapabilities,
   McpUiHostContext,
@@ -15,17 +15,7 @@ import type {
   McpUiUpdateModelContextRequest,
 } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { build } from "esbuild";
-import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
-import { chromium } from "playwright-core";
-import type { Browser } from "playwright-core";
-
-const executablePath = process.env.CHROME_PATH ?? "/usr/bin/google-chrome";
-/** What a suite that needs a browser says when there is none to run it. */
-export const skip = !existsSync(executablePath) && "set CHROME_PATH to run against a Chrome executable";
 
 type Definition = {
   id: number;
@@ -70,32 +60,9 @@ export const declaring = (node: Definition, sections: Record<string, number[]>):
     })),
   }) as unknown as Definition;
 
-/** The browser, and the page of Studio that a host shows in it. */
-export async function startBrowser() {
-  const { client } = await connectStudio();
-  let html: string;
-  try {
-    const resource = await client.readResource({ uri: "ui://openknot/studio.html" });
-    const page = resource.contents[0];
-    assert.ok(page && "text" in page);
-    html = page.text;
-  } finally {
-    await client.close();
-  }
-  const host = (
-    await build({
-      entryPoints: [fileURLToPath(new URL("./host.ts", import.meta.url))],
-      bundle: true,
-      format: "iife",
-      write: false,
-    })
-  ).outputFiles[0]!.text;
-  return { browser: await chromium.launch({ executablePath }), html, host };
-}
-
 /** The page of Studio in a host that answers with the graph, and records what the page tells it. */
 export async function openPage(
-  started: { browser: Browser; html: string; host: string },
+  started: Started,
   t: { after(run: () => unknown): void },
   options: {
     definitions: Definition[];
@@ -110,6 +77,8 @@ export async function openPage(
     /** The capabilities that the host has, and no others. */
     exactly?: McpUiHostCapabilities;
     height?: number;
+    /** The page moves from a scene to the next: without it, it is at once where it goes. */
+    motion?: boolean;
     /** The theme of the host, which the page follows. */
     theme?: "light" | "dark";
     /** The settings that the server keeps: the defaults unless it says other. */
@@ -128,7 +97,7 @@ export async function openPage(
     init?: () => void;
   },
 ) {
-  const page = await hostPage(started.browser, options.height);
+  const page = await hostPage(started.browser, options);
   t.after(() => page.close());
   page.setDefaultTimeout(8000);
   if (options.init) {
@@ -303,13 +272,10 @@ export async function openPage(
       settings.answer(call) ?? { isError: true, content: [{ type: "text", text: `Unknown tool ${call.name}` }] }
     );
   });
-  await page.addScriptTag({ content: started.host });
-  await page.evaluate((args) => openStudio(...args), [
-    started.html,
-    {
-      content: [],
-      structuredContent: options.opened ?? {},
-    },
+  const studio = await showStudio(
+    page,
+    started,
+    { content: [], structuredContent: options.opened ?? {} },
     { ...options.context, ...(options.theme ? { theme: options.theme } : {}) },
     options.exactly ?? {
       message: { text: {}, resourceLink: {} },
@@ -317,8 +283,9 @@ export async function openPage(
       openLinks: {},
       ...options.capabilities,
     },
-  ] as Parameters<typeof openStudio>);
-  const studio = page.frameLocator("iframe");
+  );
   await studio.locator('#stage[aria-busy="false"]').waitFor();
+  // The page asks what the chat shows at intervals, and at once when the user comes back to it, as here with each change.
+  chat.changed = () => void studio.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   return { page, studio, state };
 }

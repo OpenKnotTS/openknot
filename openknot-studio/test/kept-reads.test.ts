@@ -1,7 +1,8 @@
 import { containersInChild, graphInChild, keptSelection, stopAnalyses } from "../src/plan-analysis.ts";
 import { texts } from "../src/texts/index.ts";
-import { definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { definition, openPage } from "./fixtures/blueprint-page.ts";
 import { directory } from "./fixtures/chat.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

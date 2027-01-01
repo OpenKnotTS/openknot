@@ -264,6 +264,29 @@ function holds({ knots }: Architecture, { graph, inspect }: Observed["base"]): b
   return "knots" in resolved && isDeepStrictEqual(resolved.knots, knots);
 }
 
+/** The same comparison as `diffInChild`, made in this process, which it holds while it works: the compiler's analysis is synchronous. */
+export const compareCheckouts = ({
+  base,
+  preview,
+  project,
+  selection,
+  files,
+  architecture,
+  patch,
+  wiring,
+}: DiffRequest): Promise<DiffResult> =>
+  blueprintDiff(
+    base,
+    preview,
+    project,
+    selection.applicationId,
+    files,
+    selection.container,
+    (observed) =>
+      holds(architecture, observed.base) ? conformance(architecture, observed, patch, files, wiring) : undefined,
+    newNames(architecture.knots),
+  );
+
 /** An answer that was kept: the targets that it was read from, and the paths that are not what they were then. */
 type Asked = { from: readonly string[]; changed: readonly Readonly<Stamp>[] };
 
@@ -437,18 +460,7 @@ function handlersOf(root: string): Handlers {
             ? kept.answer
             : undefined,
       ),
-    diff: ({ base, preview, project, selection, files, architecture, patch, wiring }) =>
-      blueprintDiff(
-        base,
-        preview,
-        project,
-        selection.applicationId,
-        files,
-        selection.container,
-        (observed) =>
-          holds(architecture, observed.base) ? conformance(architecture, observed, patch, files, wiring) : undefined,
-        newNames(architecture.knots),
-      ),
+    diff: compareCheckouts,
     graph: ({ applicationId }) => graph(applicationId),
     containers: async ({ applicationId }) => {
       const listed = await listing(applicationId);

@@ -7,12 +7,12 @@ import {
   framesOf,
   pagerOf,
   resize,
-  settle,
   withListeners,
 } from "./fixtures/blueprint-frames.ts";
 import type { Definition, Opened } from "./fixtures/blueprint-frames.ts";
-import { definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { definition, openPage } from "./fixtures/blueprint-page.ts";
 import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
@@ -63,7 +63,7 @@ describe(
         await show(opened);
         for (const height of [600, 900]) {
           await resize(opened, height);
-          await settle();
+          await sceneAtRest(opened.studio);
           for (let turned = 0; turned < 2; turned++) {
             const where = `${name}, ${height}px, ${turned ? "turned" : "page 1"}`;
             const hud = await opened.page
@@ -91,7 +91,7 @@ describe(
             }
             // The first frame is turned to its next page, and back to its first.
             await (turned ? pagerOf(opened, 0).previous : pagerOf(opened, 0).next).click();
-            await settle();
+            await sceneAtRest(opened.studio);
           }
         }
       }
@@ -103,7 +103,7 @@ describe(
       await flow(opened);
       await pagerOf(opened).next.waitFor();
       const highest = async () => {
-        await settle();
+        await sceneAtRest(opened.studio);
         return (await knotsOf(opened)).reduce((top, { y }) => Math.min(top, y), Infinity);
       };
       while (await pagerOf(opened).next.isEnabled()) {
@@ -116,11 +116,11 @@ describe(
     });
 
     test("the knots of a page do not overlap and are drawn whole, and the page that is turned to fades in", async (t) => {
-      const opened = await open(t, exposures(60));
+      const opened = await openPage(started, t, { definitions: exposures(60), motion: true });
       const { studio } = opened;
       await flow(opened);
       await pagerOf(opened).next.waitFor();
-      await settle();
+      await sceneAtRest(opened.studio);
       const boxes = () =>
         studio.locator("#canvas").evaluate(() =>
           [...document.querySelectorAll<HTMLElement>(".node")]
@@ -171,7 +171,7 @@ describe(
       await flow(opened);
       /** How far down the HUD reaches, and the knots that are shown above where it ends, once the scene is at rest. */
       const hudAndKnots = async () => {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await sceneAtRest(opened.studio);
         return opened.page.frames()[1]!.evaluate(() => {
           const bottom = document.getElementById("hud")!.getBoundingClientRect().bottom;
           const knots = [...document.querySelectorAll<HTMLElement>(".node")]
@@ -244,7 +244,7 @@ describe(
     };
     const zoom = ({ studio }: Opened) => studio.locator("#zoom").innerText();
     const settledZoom = async (opened: Opened) => {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await sceneAtRest(opened.studio);
       return zoom(opened);
     };
 
@@ -260,7 +260,7 @@ describe(
       await studio.locator("#source-toggle").click();
       await studio.locator("#source-code .source-line").first().waitFor();
       const open = async () => {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await sceneAtRest(opened.studio);
         return opened.page.frames()[1]!.evaluate(() => ({
           hud: document.getElementById("hud")!.getBoundingClientRect().bottom,
           knot: document.querySelector(".node.selected")!.getBoundingClientRect().top,
@@ -297,7 +297,7 @@ describe(
 
     test("a zoom that is made while the camera is moving to a knot ends where the user put the camera", async (t) => {
       const open = async (zooms: number) => {
-        const opened = await openPage(started, t, { definitions: endpoint() });
+        const opened = await openPage(started, t, { definitions: endpoint(), motion: true });
         await flow(opened);
         await opened.studio.locator(".node:not(.inactive)").filter({ hasText: "endpoint" }).first().click();
         // The camera is moving to the knot that was opened when the zoom is made.

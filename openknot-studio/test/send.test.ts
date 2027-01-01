@@ -4,25 +4,18 @@ import { chooseKnot } from "./fixtures/blueprint-search.ts";
 import { hostChat } from "./fixtures/chat.ts";
 import { applicationGraph, flowGraph } from "./fixtures/containers.ts";
 import { files } from "./fixtures/discovery.ts";
-import { hostPage } from "./fixtures/host-page.ts";
+import { hostPage, showStudio, skip, startBrowser } from "./fixtures/host-page.ts";
+import type { Started } from "./fixtures/host-page.ts";
 import { hostSettings } from "./fixtures/settings.ts";
-import { connectStudio } from "./fixtures/studio.ts";
 import { packageManifest, temporaryWorkspace } from "./fixtures/workspace.ts";
 import type { McpUiMessageRequest } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { build } from "esbuild";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { fileURLToPath } from "node:url";
-import { chromium } from "playwright-core";
-import type { Browser, Page } from "playwright-core";
-
-const executablePath = process.env.CHROME_PATH ?? "/usr/bin/google-chrome";
-const skip = existsSync(executablePath) ? false : "set CHROME_PATH to run against a Chrome executable";
+import type { Frame, Page } from "playwright-core";
 
 const header = `import { defineApplication, runApplication } from "@openknot-ts/wire";
 import { command, expose, guard } from "@openknot-ts/flow";
@@ -87,34 +80,15 @@ runApplication(defineApplication({ inputs: [composing, publishing, publishingAga
 `;
 
 describe("Blueprint in a host", { skip }, () => {
-  let browser: Browser;
-  let html: string;
-  let host: string;
+  let started: Started;
   before(async () => {
-    const { client } = await connectStudio();
-    try {
-      const { contents } = await client.readResource({ uri: "ui://openknot/studio.html" });
-      const page = contents[0];
-      assert.ok(page && "text" in page);
-      html = page.text;
-    } finally {
-      await client.close();
-    }
-    host = (
-      await build({
-        entryPoints: [fileURLToPath(new URL("./fixtures/host.ts", import.meta.url))],
-        bundle: true,
-        format: "iife",
-        write: false,
-      })
-    ).outputFiles[0]!.text;
-    browser = await chromium.launch({ executablePath });
+    started = await startBrowser();
   });
-  after(() => browser?.close());
+  after(() => started?.browser.close());
 
   type Opened = {
     page: Page;
-    studio: ReturnType<Page["frameLocator"]>;
+    studio: Frame;
     messages: McpUiMessageRequest["params"][];
     links: string[];
     calls: { name: string; arguments?: Record<string, unknown> | undefined }[];
@@ -128,7 +102,7 @@ describe("Blueprint in a host", { skip }, () => {
       result,
     ) => result,
   ): Promise<Opened> {
-    const page = await hostPage(browser);
+    const page = await hostPage(started.browser);
     t.after(() => page.close());
     const opened = { page, messages: [], links: [], calls: [] } as unknown as Opened;
     await page.exposeFunction("receiveMessage", (params: McpUiMessageRequest["params"]) => {
@@ -167,14 +141,13 @@ describe("Blueprint in a host", { skip }, () => {
       }
       return answer(call, (await applicationGraph(root, args?.applicationId)) as CallToolResult);
     });
-    await page.addScriptTag({ content: host });
-    await page.evaluate((args) => openStudio(...args), [
-      html,
-      (await applicationGraph(root)) as CallToolResult,
+    opened.studio = await showStudio(
+      page,
+      started,
+      { content: [] },
       {},
       { openLinks: {}, serverTools: {}, message: { text: {}, resourceLink: {} } },
-    ] as const);
-    opened.studio = page.frameLocator("iframe");
+    );
     await opened.studio.locator('#stage[aria-busy="false"]').waitFor();
     return opened;
   }

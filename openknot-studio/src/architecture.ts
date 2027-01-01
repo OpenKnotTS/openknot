@@ -284,8 +284,8 @@ function saidOtherwise(knot: ArchitectureKnot, group: readonly ObservedNode[], w
 
 /** What a node of the graph is, by its declaration: the same before the patch and after it, whichever side has the node. */
 const identityOf = (node: ObservedNode) => (node.before ?? node.after)?.identity;
-/** Whether a node that the patch leaves has a name, in the graph or in the code. */
-const isKnownAs = ({ name, after }: ObservedNode, wanted: string) => knownAs(name, after?.identity).includes(wanted);
+/** The names that a node that the patch leaves has, in the graph and in the code. */
+const namesOf = ({ name, after }: ObservedNode) => knownAs(name, after?.identity);
 
 /**
  * How a patch agrees with approved knots, in the graph that it makes and in the code that it changes.
@@ -488,12 +488,26 @@ export function conformance(
   }
   const byIdentity = Map.groupBy(observed.nodes, identityOf);
   const additions = observed.nodes.filter((node) => node.status === "added");
-  /** The nodes that a knot adds: those that are known by its name, or else those that the code binds to it. */
-  const addedAs = ({ kind, name }: ArchitectureKnot) => {
-    const alike = additions.filter((node) => node.kind === kind);
-    const named = alike.filter((node) => isKnownAs(node, name));
-    return named.length ? named : alike.filter((node) => node.aliases?.includes(name));
+  /** What the patch adds, by its kind and each of the names that `namesOf` gives it: a proposal has as many knots as nodes. */
+  const additionsBy = (namesOf: (node: ObservedNode) => Iterable<string>) => {
+    const index = new Map<string, ObservedNode[]>();
+    for (const node of additions) {
+      for (const name of new Set(namesOf(node))) {
+        const key = JSON.stringify([node.kind, name]);
+        const alike = index.get(key);
+        if (alike) {
+          alike.push(node);
+        } else {
+          index.set(key, [node]);
+        }
+      }
+    }
+    return ({ kind, name }: ArchitectureKnot) => index.get(JSON.stringify([kind, name]));
   };
+  const addedAsNamed = additionsBy(namesOf);
+  const addedAsBound = additionsBy((node) => node.aliases ?? []);
+  /** The nodes that a knot adds: those that are known by its name, or else those that the code binds to it. */
+  const addedAs = (knot: ArchitectureKnot) => addedAsNamed(knot) ?? addedAsBound(knot) ?? [];
   const knots = architecture.knots.map((knot) => {
     const missing: string[] = [];
     /** The nodes that the knot covers: every node of the one declaration that it adds, or that it targets. */
@@ -547,7 +561,7 @@ export function conformance(
         )
       ) {
         missing.push(texts.architecture.missingChange);
-      } else if (knot.renamed !== undefined && !group.some((node) => isKnownAs(node, knot.renamed!))) {
+      } else if (knot.renamed !== undefined && !group.some((node) => namesOf(node).includes(knot.renamed!))) {
         missing.push(texts.architecture.missingRename(knot.renamed));
       }
     }

@@ -19,7 +19,7 @@ import { applicationGraph } from "./fixtures/containers.ts";
 import { decisionsOf, policyKnot, referenceTo } from "./fixtures/plan.ts";
 import { packageManifest } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
-import { chmod, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -31,41 +31,29 @@ test("a comment-only preview opens only the graph's sources", async (t) => {
     "other/outside.ts": "export const unrelated = 1;\n",
   });
   const patch = await patchOf(root, (text) => text + "// Review.\n");
-  const ours = (files: string[]) =>
-    new Set(
+  const updateSnapshot = API.prototype.updateSnapshot;
+  /** The sources that the compiler opens while `work` is done, each by its path in the workspace or in a checkout of it. */
+  const opened = async (work: () => Promise<unknown>) => {
+    const files: string[] = [];
+    const collect = t.mock.method(
+      API.prototype,
+      "updateSnapshot",
+      function (this: API, ...args: Parameters<API["updateSnapshot"]>) {
+        files.push(...(args[0]?.openFiles ?? []).filter((file) => typeof file === "string"));
+        return updateSnapshot.apply(this, args);
+      },
+    );
+    await work();
+    collect.mock.restore();
+    return new Set(
       files
         .filter((file) => !file.includes("/node_modules/") && !file.includes("/__openknot_"))
         .map((file) => file.replace(/^.*\/(?:base|preview)\//, "").replace(root + "/", "")),
     );
-  const updateSnapshot = API.prototype.updateSnapshot;
-  const read: string[] = [];
-  const collect = t.mock.method(
-    API.prototype,
-    "updateSnapshot",
-    function (this: API, ...args: Parameters<API["updateSnapshot"]>) {
-      read.push(...(args[0]?.openFiles ?? []).filter((file) => typeof file === "string"));
-      return updateSnapshot.apply(this, args);
-    },
-  );
-  await applicationGraph(root, selection.applicationId);
-  collect.mock.restore();
-  const graphFiles = ours(read);
+  };
+  const graphFiles = await opened(() => applicationGraph(root, selection.applicationId));
   assert.ok(graphFiles.has("app.ts"));
-
-  // The comparison reads the checkouts in processes of its own: each tells what it opens.
-  const log = join(await realpath(root), "..", `opened-${process.pid}.txt`);
-  await writeFile(log, "");
-  t.after(() => rm(log, { force: true }));
-  const flags = [...process.execArgv];
-  process.execArgv.push(`--import=${pathToFileURL(join(import.meta.dirname, "fixtures/opened-files.ts"))}`);
-  process.env.OPENKNOT_OPENED_FILES = log;
-  try {
-    await judge(root, selection, patch, [policyKnot]);
-  } finally {
-    process.execArgv.splice(0, process.execArgv.length, ...flags);
-    delete process.env.OPENKNOT_OPENED_FILES;
-  }
-  assert.deepEqual(ours((await readFile(log, "utf8")).split("\n").filter(Boolean)), graphFiles);
+  assert.deepEqual(await opened(() => judge(root, selection, patch, [policyKnot])), graphFiles);
 });
 
 /** What a plan names an internal declaration by. */

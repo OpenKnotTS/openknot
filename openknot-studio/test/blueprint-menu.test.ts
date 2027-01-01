@@ -1,5 +1,8 @@
 import { texts } from "../src/texts/index.ts";
-import { declaring, definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { resize } from "./fixtures/blueprint-frames.ts";
+import { declaring, definition, openPage } from "./fixtures/blueprint-page.ts";
+import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
@@ -241,7 +244,7 @@ describe("What the menu asks the chat", { skip }, () => {
       await studio.locator("#plus").click();
     }
     const zoom = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await sceneAtRest(studio);
       return studio.locator("#zoom").innerText();
     };
     const set = await zoom();
@@ -254,13 +257,13 @@ describe("What the menu asks the chat", { skip }, () => {
 
   test("the zoom that the user has set is kept when the notice crosses a quarter of the aspect of the view", async (t) => {
     const opened = await open(t);
-    const { studio, page } = opened;
-    await page.evaluate(() => void (document.querySelector("iframe")!.style.height = "720px"));
+    const { studio } = opened;
+    await resize(opened, 720);
     for (let i = 0; i < 3; i++) {
       await studio.locator("#plus").click();
     }
     const zoom = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await sceneAtRest(studio);
       return studio.locator("#zoom").innerText();
     };
     const set = await zoom();

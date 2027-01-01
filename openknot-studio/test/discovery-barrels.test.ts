@@ -3,17 +3,17 @@ import type { Graph } from "../src/graph.ts";
 import { mappedSourceFile } from "../src/source-map.ts";
 import { files, pick, run, tsc, workspace } from "./fixtures/discovery.ts";
 import { assertUnconnected } from "./fixtures/graph.ts";
+import { packageEntry } from "./fixtures/packages.ts";
 import { connectStudio, serverPath } from "./fixtures/studio.ts";
 import { declarationOf, packageManifest, staticTargets } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
 test("CommonJS named barrel exports use the runtime value in composeModule providers", async (t) => {
   const root = await workspace(t, "studio-commonjs-barrel-providers-");
-  const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+  const flow = packageEntry("flow");
   await files(root, {
     "ports.cts": `import { expose } from ${JSON.stringify(flow)};
 export const endpoint = expose({ run() {} }); export const kept = expose({ run() {} });
@@ -59,7 +59,7 @@ for (const [form, barrel] of [
 ] as const) {
   test(`CommonJS ${form} barrel providers do not revive a deleted binding`, async (t) => {
     const root = await workspace(t, "studio-commonjs-runtime-barrel-");
-    const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+    const flow = packageEntry("flow");
     await files(root, {
       "ports.cts": `import { expose } from ${JSON.stringify(flow)};
 export const endpoint = expose({ run() {} }); export const kept = expose({ run() {} });
@@ -124,7 +124,7 @@ test("CommonJS default interop uses the marker at the emitted helper call", asyn
   ] as const) {
     await t.test(form, async (subtest) => {
       const root = await workspace(subtest, "studio-commonjs-marker-observation-");
-      const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+      const flow = packageEntry("flow");
       const sideEffect = expected.length > 1;
       await files(root, {
         "ports.cts": `import { expose } from ${JSON.stringify(flow)};
@@ -193,7 +193,7 @@ console.log(JSON.stringify(Object.entries(ports).filter(([, value]) => value?.ki
 
 test("Flow rejects the whole namespace when a CommonJS export is invalid", async (t) => {
   const root = await workspace(t, "studio-flow-invalid-commonjs-namespace-");
-  const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+  const flow = packageEntry("flow");
   await files(root, {
     "ports.cts": `import { expose } from ${JSON.stringify(flow)}; exports.kept = expose({ run() {} }); exports.bad = 42;`,
     "app.mts": `import { defineApplication } from "@openknot-ts/wire";
@@ -344,7 +344,7 @@ export const app = defineApplication({ modules: [provideFlow([independent, ports
 import { expose, guard } from "@openknot-ts/flow";
 import { provideFlow } from "@openknot-ts/flow/wire";`;
   const startup = "if (process.env.START_TEST_APP) runApplication(app);";
-  const compiledFlow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+  const compiledFlow = packageEntry("flow");
   const port = "expose({ run() {} })";
   const commonJs = `import { expose } from "@openknot-ts/flow"; exports.kept = ${port};`;
   const fixtures: {
@@ -750,7 +750,7 @@ export const version = 1;`,
 });
 
 test("review: App providers honor Node CommonJS namespace exports", async (t) => {
-  const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+  const flow = packageEntry("flow");
   for (const [form, statement, keys, count] of [
     ["computed key", 'const key = "hidden"; exports[key] = expose({ run() {} });', ["default", "module.exports"], 0],
     ["replacement", "module.exports = expose({ run() {} });", ["default", "module.exports"], 1],
@@ -868,7 +868,7 @@ test("review: the discovery follows Wire through an installed package re-export"
 
 test("the discovery follows an installed CommonJS export through import equals", async (t) => {
   const root = await workspace(t, "studio-installed-commonjs-barrel-");
-  const entry = fileURLToPath(new URL("../../openknot-wire/dist/index.js", import.meta.url));
+  const entry = packageEntry("wire");
   await files(root, {
     "tsconfig.json": '{"compilerOptions":{"module":"NodeNext"},"files":["main.cts","untyped.cts"]}',
     "node_modules/@vendor/api/package.json":

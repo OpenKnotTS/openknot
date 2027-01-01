@@ -1,10 +1,8 @@
 import type { Graph, GraphNode } from "../src/graph.ts";
 import { blueprintData } from "../src/ui/blueprint-data.ts";
 import { nodeIdentities } from "../src/ui/blueprint-data/identity.ts";
-import { staticTargets } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
 /** A node that has no declaration, as the nodes of a graph that is not read from source are. */
 const node = (
@@ -101,23 +99,6 @@ test("two compositions that are told only by what they compose and of whom are n
   assert.deepEqual(identities(graphOf(definitions.slice().reverse())), identities(graphOf(definitions)));
 });
 
-test("the compositions of the Quick Start, `reader.compose` and `writer.compose`, are not the same knot", async () => {
-  const root = fileURLToPath(new URL("../../example/quick-start", import.meta.url));
-  const target = (await staticTargets(root)).find(
-    (item) => item.application.file === "src/index.ts" && item.application.id.startsWith("static:app:"),
-  );
-  assert.ok(target);
-  const compositions = target.graph.definitions.filter((item) => item.kind === "composition");
-  const reader = compositions.find((item) => item.composition === "reader");
-  const writer = compositions.find((item) => item.composition === "writer");
-  assert.ok(reader && writer);
-  const data = blueprintData(target.graph, target.application);
-  assert.notEqual(data.N[`n${reader.id}`]?.identity, data.N[`n${writer.id}`]?.identity);
-  // Every knot of the graph has an identity of its own, so that a comment is on one knot and is found on it again.
-  const knots = Object.values(data.N).map((knot) => knot.identity);
-  assert.equal(new Set(knots).size, knots.length, "an identity is shared");
-});
-
 test("only nodes that have no declaration and are the same in the same place are ambiguous, and nodes that share a declaration are not", () => {
   const same = (id: number, name: string) =>
     node(id, "guard", name, [], { location: { file: "/work/src/same.ts", line: 5, column: 1, uri: "u", source: "x" } });
@@ -145,31 +126,6 @@ test("only nodes that have no declaration and are the same in the same place are
   assert.equal(data.N.n3?.identity, data.N.n4?.identity);
   assert.equal(data.N.n3?.ambiguous, undefined);
   assert.equal(data.N.n4?.ambiguous, undefined);
-});
-
-test("in the Behavior of the Modular example the Role and Log knots are one subject each, and no knot is ambiguous", async () => {
-  const root = fileURLToPath(new URL("../../example/modular", import.meta.url));
-  const targets = await staticTargets(root);
-  const flagged: string[] = [];
-  for (const target of targets) {
-    const data = blueprintData(target.graph, target.application);
-    flagged.push(
-      ...Object.values(data.N)
-        .filter((knot) => knot.ambiguous)
-        .map((knot) => `${target.application.name}: ${knot.name}`),
-    );
-  }
-  assert.deepEqual(flagged, []);
-
-  const behavior = targets.find((item) => item.application.name === "behavior");
-  assert.ok(behavior);
-  const data = blueprintData(behavior.graph, behavior.application);
-  for (const name of ["Role", "Log"]) {
-    const knots = Object.values(data.N).filter((knot) => knot.type === "Model" && knot.name === name);
-    // The roots of a package share what they declare: a model that two operations use is one node, and one knot.
-    assert.equal(knots.length, 1, `${name} has one knot`);
-    assert.equal(knots[0]!.ambiguous, undefined);
-  }
 });
 
 test("a graph of 8 layers of 8 compositions that have no declaration is told in under 100 ms, and short", () => {

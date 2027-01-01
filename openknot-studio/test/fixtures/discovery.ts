@@ -1,7 +1,8 @@
+import { linkPackages } from "./packages.ts";
 import { packageManifest, staticTargets } from "./workspace.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -15,13 +16,7 @@ export const tsc = fileURLToPath(new URL("../../node_modules/typescript/bin/tsc"
 export async function bareWorkspace(t: TestContext, prefix: string) {
   const root = await mkdtemp(join(tmpdir(), prefix));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow", "behavior"]) {
-    await symlink(
-      fileURLToPath(new URL(`../../../openknot-${name}`, import.meta.url)),
-      join(root, `node_modules/@openknot-ts/${name}`),
-    );
-  }
+  await linkPackages(root, "wire", "flow", "behavior");
   return root;
 }
 
@@ -40,9 +35,8 @@ export const files = async (root: string, sources: Record<string, string>) => {
 };
 
 export const pick = async (root: string, prefix: string, file: string) => {
-  const listed = await staticTargets(root, undefined, null);
-  const found = listed.find((target) => target.application.id.startsWith(prefix) && target.application.file === file);
-  assert.ok(found, `${prefix} ${file} is listed: ${listed.map((target) => target.application.id).join(", ")}`);
-  const selected = await staticTargets(root, undefined, found.application.id);
-  return selected.find((target) => target.application.id === found.application.id)!;
+  const targets = await staticTargets(root);
+  const found = targets.find(({ application }) => application.id.startsWith(prefix) && application.file === file);
+  assert.ok(found, `${prefix} ${file} is listed: ${targets.map(({ application }) => application.id).join(", ")}`);
+  return found;
 };

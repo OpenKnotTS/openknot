@@ -63,12 +63,6 @@ async function indexEntries(root: string): Promise<{ mode: string; blob: string;
     });
 }
 
-/** Copy what a checkout keeps in its Git directory under a name, if it keeps one, to a file. */
-async function copyKept(root: string, name: string, to: string): Promise<void> {
-  const own = await gitText(root, ["rev-parse", "--path-format=absolute", "--git-path", name]);
-  await copyFile(own, to).catch(nothingIfMissing);
-}
-
 /**
  * What no program may do to a blob: no filter driver (the one that large-file tools install, for one), and no driver of
  * diffs or merges. A Git directory's own `info/attributes` wins over the attributes of the files of the tree, so every
@@ -77,8 +71,21 @@ async function copyKept(root: string, name: string, to: string): Promise<void> {
  */
 const noPrograms = "* -filter !diff !merge\n";
 
-/** The settings that decide what Git converts between a file and a blob, and what it takes for a file: the user's own. */
-const converting = ["core.autocrlf", "core.eol", "core.safecrlf", "core.fileMode"];
+/** The settings that are the user's own: what Git ignores, and what it converts between a file and a blob, and takes for a file. */
+const userSettings = [
+  "core.excludesFile",
+  "core.attributesFile",
+  "core.autocrlf",
+  "core.eol",
+  "core.safecrlf",
+  "core.fileMode",
+];
+
+/** A setting as a file of Git's has it: a path that is of the home folder of the user stays one. */
+const settingLine = ([key, value]: readonly [string, string]) => {
+  const [section, name] = key.split(".");
+  return `[${section}]\n\t${name} = "${value.replace(/["\\]/g, "\\$&").replaceAll("\n", "\\n")}"\n`;
+};
 
 /**
  * A Git directory of its own, in `dir`, that reads the objects of a checkout through alternates, and works as the
@@ -86,28 +93,21 @@ const converting = ["core.autocrlf", "core.eol", "core.safecrlf", "core.fileMode
  * settings of conversion, and runs no program.
  */
 async function rawGitDir(dir: string, project: string, alternates: string[]): Promise<string> {
-  const format = await gitText(project, ["rev-parse", "--show-object-format"]);
+  // What the checkout ignores and converts is what its own Git directory says besides its files.
+  const kept = ["info/exclude", "info/attributes"];
+  const asked = ["--show-object-format", "--path-format=absolute", ...kept.flatMap((name) => ["--git-path", name])];
+  const [format, ...paths] = (await gitText(project, ["rev-parse", ...asked])).split("\n");
   await mkdir(dir, { recursive: true });
   await git(dir, ["init", "-q", `--object-format=${format}`]);
   const own = join(dir, ".git");
   await writeFile(join(own, "objects", "info", "alternates"), `${alternates.join("\n")}\n`);
   await mkdir(join(own, "info"), { recursive: true });
-  // What the checkout ignores and converts is what its own Git directory says besides its files.
-  await copyKept(project, "info/exclude", join(own, "info", "exclude"));
-  await copyKept(project, "info/attributes", join(own, "info", "attributes"));
+  for (const [at, name] of kept.entries()) {
+    await copyFile(paths[at]!, join(own, name)).catch(nothingIfMissing);
+  }
   await appendFile(join(own, "info", "attributes"), `\n${noPrograms}`);
-  for (const key of ["core.excludesFile", "core.attributesFile"]) {
-    const file = await configured(project, key, "path");
-    if (file !== undefined) {
-      await git(dir, ["config", "--local", key, file]);
-    }
-  }
-  for (const key of converting) {
-    const value = await configured(project, key);
-    if (value !== undefined) {
-      await git(dir, ["config", "--local", key, value]);
-    }
-  }
+  const settings = await configured(project, userSettings);
+  await appendFile(join(own, "config"), [...settings].map(settingLine).join(""));
   return own;
 }
 

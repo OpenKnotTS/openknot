@@ -72,15 +72,27 @@ export function git(
 }
 
 /**
- * What a checkout's effective settings say of a key (its own, the user's and the system's), or nothing where none does.
- * Git exits with 1 for a key that is not set, and for nothing else.
+ * What a checkout's effective settings say of some keys (its own, the user's and the system's), without those that none sets. Git
+ * lists each setting in the order that it reads them, where the last of a key is the one that holds, and one without a value is on.
+ * It exits with 1 when none of the keys is set, and for nothing else.
  */
-export async function configured(root: string, key: string, type?: "path"): Promise<string | undefined> {
+export async function configured(root: string, keys: readonly string[]): Promise<Map<string, string>> {
+  const names = keys.map((key) => key.toLowerCase().replaceAll(".", "\\."));
   try {
-    return await gitText(root, ["config", ...(type ? ["--type", type] : []), "--get", key]);
+    const listed = await git(root, ["config", "-z", "--get-regexp", `^(${names.join("|")})$`]);
+    return new Map(
+      listed
+        .toString("utf8")
+        .split("\0")
+        .filter(Boolean)
+        .map((setting) => {
+          const end = setting.indexOf("\n");
+          return end < 0 ? [setting, "true"] : [setting.slice(0, end), setting.slice(end + 1)];
+        }),
+    );
   } catch (error) {
     if (error instanceof GitFailure && error.code === 1) {
-      return undefined;
+      return new Map();
     }
     throw error;
   }

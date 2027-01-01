@@ -2,7 +2,7 @@ import { readSettings, settingsPath, writeSettings } from "../src/settings-file.
 import { appearanceOf, defaultSettings } from "../src/settings.ts";
 import { connectStudio, serverPath } from "./fixtures/studio.ts";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,10 +10,18 @@ import { fileURLToPath } from "node:url";
 
 const repositoryPath = fileURLToPath(new URL("../..", import.meta.url));
 
-/** A server whose settings are in a directory of the test. */
-async function connect(t: { after(run: () => unknown): void }, capabilities?: object) {
+type Ending = { after(run: () => unknown): void };
+
+/** A directory of settings of the test, and the file that Studio keeps them in there, which is not there yet. */
+async function settingsFolder(t: Ending) {
   const config = await mkdtemp(join(tmpdir(), "studio-settings-"));
-  const file = join(config, "openknot-studio", "settings.json");
+  t.after(() => rm(config, { recursive: true, force: true }));
+  return { config, file: join(config, "openknot-studio", "settings.json") };
+}
+
+/** A server whose settings are in a directory of the test. */
+async function connect(t: Ending, capabilities?: object) {
+  const { config, file } = await settingsFolder(t);
   const start = {
     command: process.execPath,
     args: [serverPath],
@@ -177,9 +185,9 @@ test("the mode is the host's when it is followed and the host says it, and the t
   assert.equal(appearanceOf({ ...defaultSettings.appearance, mode: "light" }, undefined).mode, "light");
 });
 
-test("writes of one file made at once are made one after the other, and every change stays", async () => {
+test("writes of one file made at once are made one after the other, and every change stays", async (t) => {
   for (let round = 0; round < 20; round++) {
-    const path = join(await mkdtemp(join(tmpdir(), "studio-race-")), "openknot-studio", "settings.json");
+    const { file: path } = await settingsFolder(t);
     await writeSettings({ appearance: {} }, path);
 
     const written = await Promise.all([
@@ -198,8 +206,8 @@ test("writes of one file made at once are made one after the other, and every ch
   }
 });
 
-test("a write that fails does not stop the writes after it", async () => {
-  const path = join(await mkdtemp(join(tmpdir(), "studio-race-")), "openknot-studio", "settings.json");
+test("a write that fails does not stop the writes after it", async (t) => {
+  const { file: path } = await settingsFolder(t);
   await mkdir(join(path, ".."), { recursive: true });
   await writeFile(path, "{ not json");
 

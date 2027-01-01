@@ -2,10 +2,11 @@ import { nodeIdentity } from "../src/identity.ts";
 import { texts } from "../src/texts/index.ts";
 import { knotBox, descriptionPixels } from "../src/ui/knot-size.ts";
 import { flow } from "./fixtures/blueprint-frames.ts";
-import { declaring, definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { declaring, definition, openPage } from "./fixtures/blueprint-page.ts";
 import { choosePick } from "./fixtures/blueprint-picker.ts";
 import { apart, named, opens, sceneAtRest, settled } from "./fixtures/blueprint-scene.ts";
 import { planOf, plannedKnot } from "./fixtures/chat.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 

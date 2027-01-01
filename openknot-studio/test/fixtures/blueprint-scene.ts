@@ -48,14 +48,8 @@ const sceneOf = ({ studio }: Opened) =>
 
 /** What is shown when the knots have come to their places, which is awaited. */
 export async function settled(opened: Opened) {
-  for (let previous = ""; ;) {
-    const now = JSON.stringify(await sceneOf(opened));
-    if (now === previous) {
-      return JSON.parse(now) as Scene;
-    }
-    previous = now;
-    await new Promise((resolve) => setTimeout(resolve, 300));
-  }
+  await sceneAtRest(opened.studio);
+  return sceneOf(opened);
 }
 
 /** Whether two rectangles are clear of each other. */

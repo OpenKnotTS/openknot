@@ -1,13 +1,13 @@
 import { files, workspace } from "./fixtures/discovery.ts";
+import { packageEntry } from "./fixtures/packages.ts";
 import { moduleManifest, staticTargets, temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
 const behavior = 'import { error, model } from "@openknot-ts/behavior";\n';
-const behaviorDist = fileURLToPath(new URL("../../openknot-behavior/dist/index.js", import.meta.url));
+const behaviorDist = packageEntry("behavior");
 
 /** The models and the errors of the Flow of a package that nothing wires, by the file that declares each and its name. */
 const unusedValues = async (root: string) => {

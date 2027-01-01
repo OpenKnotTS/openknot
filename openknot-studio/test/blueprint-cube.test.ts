@@ -3,11 +3,12 @@ import { texts } from "../src/texts/index.ts";
 import { spreadOf } from "../src/ui/blueprint/scene/rule.js";
 import { bindingPixels, knotBox, layerGap, nearestDistance, viewFocal, wrapperPixels } from "../src/ui/knot-size.ts";
 import { VIEW_MARGIN } from "../src/ui/view-margin.ts";
-import { wired } from "./fixtures/blueprint-frames.ts";
-import { definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { resize, wired } from "./fixtures/blueprint-frames.ts";
+import { definition, openPage } from "./fixtures/blueprint-page.ts";
 import { choosePick } from "./fixtures/blueprint-picker.ts";
 import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
 import { chooseKnot } from "./fixtures/blueprint-search.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
@@ -48,8 +49,11 @@ describe("One scene model: single front fit, in-place transitions, and depth rec
   });
   after(() => started?.browser.close());
 
-  const open = (t: Parameters<typeof openPage>[1], definitions: ReturnType<typeof wired>, height?: number) =>
-    openPage(started, t, { definitions, ...(height ? { height } : {}) });
+  const open = (
+    t: Parameters<typeof openPage>[1],
+    definitions: ReturnType<typeof wired>,
+    options: { height?: number; motion?: boolean } = {},
+  ) => openPage(started, t, { definitions, ...options });
   type Opened = Awaited<ReturnType<typeof open>>;
   /** The knot that is named so, by the whole of its name. */
   const knot = ({ studio }: Opened, name: string) =>
@@ -59,37 +63,29 @@ describe("One scene model: single front fit, in-place transitions, and depth rec
 
   /** Where the viewport and the active knots are on the screen, once the scene has come to rest. */
   async function measured({ studio }: Opened) {
-    const read = () =>
-      studio.locator("#canvas").evaluate((canvas) => {
-        const own = canvas.getBoundingClientRect();
-        const hud = document.getElementById("hud")!.getBoundingClientRect().bottom - own.top;
-        const world = JSON.parse(canvas.dataset.world || "{}") as World;
-        const knots = [...document.querySelectorAll<HTMLElement>(".node:not(.inactive)")]
-          .filter((node) => Number(getComputedStyle(node).opacity) > 0.05)
-          .map((node) => {
-            const box = node.getBoundingClientRect();
-            return {
-              name: node.querySelector(".node-name")?.textContent ?? "",
-              left: box.left - own.left,
-              top: box.top - own.top,
-              right: box.right - own.left,
-              bottom: box.bottom - own.top,
-            };
-          });
-        return {
-          view: { x0: 0, y0: hud, x1: own.width, y1: own.height },
-          front: world.front,
-          knots,
-        };
-      });
-    let last = JSON.stringify(await read());
-    for (let stable = 0; stable < 4;) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      const now = JSON.stringify(await read());
-      stable = now === last ? stable + 1 : 0;
-      last = now;
-    }
-    return JSON.parse(last) as Awaited<ReturnType<typeof read>>;
+    await sceneAtRest(studio);
+    return studio.locator("#canvas").evaluate((canvas) => {
+      const own = canvas.getBoundingClientRect();
+      const hud = document.getElementById("hud")!.getBoundingClientRect().bottom - own.top;
+      const world = JSON.parse(canvas.dataset.world || "{}") as World;
+      const knots = [...document.querySelectorAll<HTMLElement>(".node:not(.inactive)")]
+        .filter((node) => Number(getComputedStyle(node).opacity) > 0.05)
+        .map((node) => {
+          const box = node.getBoundingClientRect();
+          return {
+            name: node.querySelector(".node-name")?.textContent ?? "",
+            left: box.left - own.left,
+            top: box.top - own.top,
+            right: box.right - own.left,
+            bottom: box.bottom - own.top,
+          };
+        });
+      return {
+        view: { x0: 0, y0: hud, x1: own.width, y1: own.height },
+        front: world.front,
+        knots,
+      };
+    });
   }
 
   /** Every active knot that is shown fits inside the view rect below the HUD, and there are some. */
@@ -162,9 +158,6 @@ describe("One scene model: single front fit, in-place transitions, and depth rec
       .filter({ hasText: /^Behavior$/ })
       .waitFor();
   };
-  const resize = ({ page }: Opened, height: number) =>
-    page.evaluate((value) => void (document.querySelector("iframe")!.style.height = `${value}px`), height);
-
   const world = async (opened: Opened) => {
     await measured(opened);
     return opened.studio.locator("#canvas").evaluate((canvas) => JSON.parse(canvas.dataset.world || "{}") as World);
@@ -335,7 +328,9 @@ describe("One scene model: single front fit, in-place transitions, and depth rec
     const exposures = Array.from({ length: 14 }, (_, i) =>
       definition(10 + i, "expose", `route${String(i).padStart(2, "0")}`),
     );
-    const opened = await open(t, [...exposures, { ...definition(99, "plug", "gateway"), references: [10] }], 600);
+    const opened = await open(t, [...exposures, { ...definition(99, "plug", "gateway"), references: [10] }], {
+      height: 600,
+    });
     await knot(opened, "route00").waitFor();
     const settledWorld = await world(opened);
     const { front, knots, laid } = settledWorld;
@@ -389,7 +384,7 @@ describe("One scene model: single front fit, in-place transitions, and depth rec
   });
 
   test("Application ↔ Flow: non-members are not spread and the bay fades in place without moving", async (t) => {
-    const opened = await open(t, wired());
+    const opened = await open(t, wired(), { motion: true });
     await knot(opened, "endpoint").waitFor();
     const before = await world(opened);
     // Hidden views' knots are not members of Application and are never presented or spread.
@@ -527,7 +522,7 @@ describe("One scene model: single front fit, in-place transitions, and depth rec
     };
 
     // Case 1: paired input plug (`adapter`) bound to exposure `endpoint` (with guard `access` and command `handler`).
-    const paired = await open(t, wired(), 600);
+    const paired = await open(t, wired(), { height: 600 });
     await knot(paired, "endpoint").locator(".plug-link").click();
     await paired.studio
       .locator("#headline")
@@ -601,7 +596,7 @@ describe("One scene model: single front fit, in-place transitions, and depth rec
         definition(1, "command", "save", [10, 11, 12, 13, 14, 15]),
         { ...definition(50, "plug", "writers"), references: [10, 11, 12, 13, 14, 15] },
       ],
-      600,
+      { height: 600 },
     );
     await chooseKnot(multi.studio, "writers");
     await multi.studio

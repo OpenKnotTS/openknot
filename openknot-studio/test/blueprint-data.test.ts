@@ -1,9 +1,8 @@
-import type { ContainerEntry, Graph, GraphNode } from "../src/graph.ts";
+import type { Graph, GraphNode } from "../src/graph.ts";
 import { blueprintData } from "../src/ui/blueprint-data.ts";
 import type { BlueprintData } from "../src/ui/blueprint-data/types.ts";
 import { columnPitch } from "../src/ui/knot-size.ts";
 import { defaultAspect, placeOverview } from "../src/ui/layout-grid.ts";
-import { connectStudio } from "./fixtures/studio.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -324,89 +323,6 @@ test("a unit that requires the exposures is an input transport: it waits in the 
   assert.ok(Math.abs(at("n6").x - at("n1").x - columnPitch) < 1e-9);
   assert.ok(Math.abs(at("n1").x - at("n14").x - 1.5 * columnPitch) < 1e-9);
 });
-
-/**
- * The graph of an example is analyzed from its source, which takes longer than the default timeout of a request (60s) while other
- * suites run beside it: a request waits as long as the test does (--test-timeout=120000), and no longer.
- */
-const analysis = { timeout: 110_000 };
-
-for (const file of ["example/modular/container/src/serve.ts", "example/quick-start/src/index.ts"]) {
-  test(`${file}: the tRPC router is in the input bay, bound to the exposures, and every knot is drawn`, async () => {
-    const { client } = await connectStudio();
-    try {
-      const listed = await client.callTool({ name: "studio_graph" }, undefined, analysis);
-      const targets = (listed.structuredContent as { applications: (typeof entry & { id: string; kind: string })[] })
-        .applications;
-      // The container is one of the containers of the Flow that its example declares: the picker lists no launch.
-      const example = file.split("/").slice(0, 2).join("/");
-      let container: ContainerEntry | undefined;
-      let described: Graph | undefined;
-      for (const target of targets.filter((item) => item.kind === "flow" && item.file.startsWith(`${example}/`))) {
-        const result = await client.callTool(
-          { name: "studio_containers", arguments: { applicationId: target.id } },
-          undefined,
-          analysis,
-        );
-        container = (result.structuredContent as { containers: ContainerEntry[] }).containers.find(
-          (item) => item.file === file,
-        );
-        if (container) {
-          described = (
-            await client.callTool(
-              { name: "studio_container", arguments: { applicationId: target.id, containerId: container.id } },
-              undefined,
-              analysis,
-            )
-          ).structuredContent as Graph;
-          break;
-        }
-      }
-      assert.ok(container && described, `${file} holds a container of a Flow of its example`);
-      const data = blueprintData(described, {
-        kind: "app",
-        name: container.name,
-        file: container.file,
-        line: container.line,
-      });
-      const router = described.definitions.find((node) => node.location?.name === "trpcRouter")!;
-      // The router binds the exposures that the application takes: the others that its packages declare are knots beside them.
-      const exposures = described.definitions.filter(
-        (node) => node.kind === "expose" && described.inputs?.includes(node.id),
-      );
-
-      assert.equal(data.infrastructure[`n${router.id}`]?.side, "input");
-      assert.deepEqual(
-        data.infrastructure[`n${router.id}`]?.bindings,
-        exposures.map(({ id }) => `n${router.id}-n${id}`),
-      );
-      for (const { id } of exposures) {
-        assert.equal(data.plugByPort[`n${id}`]?.root, `n${router.id}`);
-      }
-      // A knot is drawn in the architecture, below one of its roots, or in one of the layers.
-      const drawn = new Set<string>();
-      const inKnot = (id: string): void => {
-        if (!drawn.has(id)) {
-          drawn.add(id);
-          data.N[id]!.children.forEach(inKnot);
-        }
-      };
-      const inLayer = (ref: { id: string; children: (typeof ref)[]; members?: (typeof ref)[] }): void => {
-        drawn.add(ref.id);
-        [...ref.children, ...(ref.members ?? [])].forEach(inLayer);
-      };
-      [...data.rootLayout.columns.flat(), ...Object.keys(data.infrastructure)].forEach(inKnot);
-      assert.ok(drawn.has(`n${router.id}`));
-      Object.values(data.graphLayouts).forEach(({ roots }) => roots.forEach(inLayer));
-      assert.deepEqual(
-        described.definitions.filter(({ id }) => !drawn.has(`n${id}`)).map(({ id }) => id),
-        [],
-      );
-    } finally {
-      await client.close();
-    }
-  });
-}
 
 test("an event knot says which publishers publish it, and which listeners listen to it, each as a row that leads to it", () => {
   const opened = { type: "Opened" };

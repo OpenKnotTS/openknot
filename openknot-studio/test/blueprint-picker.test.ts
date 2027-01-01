@@ -1,5 +1,7 @@
-import { definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { definition, openPage } from "./fixtures/blueprint-page.ts";
 import { choosePick, pickLabels, pickerValue } from "./fixtures/blueprint-picker.ts";
+import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
@@ -115,7 +117,7 @@ describe("The picker lists the kinds of a category, and the HUD holds it", { ski
     assert.equal(await popover(opened).isVisible(), false);
     assert.equal(await studio.locator("#kind-picker .picker-button:focus").count(), 1);
     // What Back would do is done at once: the knot is still open when it was not done.
-    await page.waitForTimeout(500);
+    await sceneAtRest(studio);
     assert.equal(await studio.locator("#headline").innerText(), "endpoint");
   });
 
@@ -149,7 +151,7 @@ describe("The picker lists the kinds of a category, and the HUD holds it", { ski
       await studio.locator("#group-by-model").check();
       await studio.locator(".node:not(.inactive) .node-name").getByText(`M${long}`, { exact: true }).first().click();
       await headline(opened, `M${long}`).waitFor();
-      await page.waitForTimeout(500);
+      await sceneAtRest(studio);
       const parts = await studio.locator("#stage").evaluate(() => {
         const rect = (selector: string) => {
           const { left, right } = document.querySelector(selector)!.getBoundingClientRect();

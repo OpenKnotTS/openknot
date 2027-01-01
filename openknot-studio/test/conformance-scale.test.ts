@@ -20,11 +20,12 @@ type Measure = (size: number) => number | Promise<number>;
 
 /**
  * What an operation takes for each of the sizes, which are the largest first: the first runs also compile the code, which is little
- * of the time of the largest and would be most of the smallest's. Each is the least of two rounds.
+ * of the time of the largest and would be most of the smallest's. Times that are not `linear` are measured once more, and the least
+ * of each size is what it takes: what the machine was doing meanwhile slows one round, and a cost that is there slows both.
  */
-async function leastOf(measure: Measure, sizes: number[]) {
+async function leastOf(measure: Measure, sizes: number[], linear: (least: number[]) => boolean) {
   const least = sizes.map(() => Infinity);
-  for (let round = 0; round < 2; round++) {
+  for (let round = 0; round < 2 && !(round && linear(least)); round++) {
     for (const [at, size] of sizes.entries()) {
       least[at] = Math.min(least[at]!, await measure(size));
     }
@@ -38,9 +39,11 @@ async function leastOf(measure: Measure, sizes: number[]) {
  * nothing is not divided by.
  */
 async function assertLinear(t: TestContext, measure: Measure, size: number, what: string) {
-  const [large = 0, small = 0] = await leastOf(measure, [size * 16, size]);
+  const linear = ([large = 0, small = 0]: number[]) => large < Math.max(small, 5) * 64;
+  const least = await leastOf(measure, [size * 16, size], linear);
+  const [large = 0, small = 0] = least;
   const times = `${what}: ${size} and ${size * 16} took ${small.toFixed(1)} and ${large.toFixed(1)} ms CPU`;
-  assert.ok(large < Math.max(small, 5) * 64, times);
+  assert.ok(linear(least), times);
   t.diagnostic(times);
 }
 
@@ -91,10 +94,12 @@ async function measureJudgment(
  * timing noise near zero from dominating the ratio. What is returned is the time of four times the size.
  */
 async function assertLinearGrowth(t: TestContext, measure: Measure, size: number, what: string) {
-  const [sixteen = 0, four = 0, one = 0] = await leastOf(measure, [size * 16, size * 4, size]);
+  const linear = ([sixteen = 0, four = 0, one = 0]: number[]) => sixteen - one < Math.max(four - one, 5) * 11;
+  const least = await leastOf(measure, [size * 16, size * 4, size], linear);
+  const [sixteen = 0, four = 0, one = 0] = least;
   const cpu = [one, four, sixteen].map((ms) => ms.toFixed(1)).join(", ");
   const times = `${what}: ${size}, ${size * 4} and ${size * 16} took ${cpu} ms CPU`;
-  assert.ok(sixteen - one < Math.max(four - one, 5) * 11, times);
+  assert.ok(linear(least), times);
   t.diagnostic(times);
   return four;
 }

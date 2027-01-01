@@ -1,11 +1,12 @@
 import { texts } from "../src/texts/index.ts";
 import { knotBox, unitOfWorkBox } from "../src/ui/knot-size.ts";
 import { VIEW_MARGIN } from "../src/ui/view-margin.ts";
-import { flow } from "./fixtures/blueprint-frames.ts";
-import { declaring, definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { flow, resize } from "./fixtures/blueprint-frames.ts";
+import { declaring, definition, openPage } from "./fixtures/blueprint-page.ts";
 import { choosePick } from "./fixtures/blueprint-picker.ts";
 import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
 import { chooseKnot } from "./fixtures/blueprint-search.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
@@ -82,14 +83,8 @@ describe("The knots of a kind that lie together are in one frame", { skip }, () 
     });
   /** What is shown when the knots have come to their places, which is awaited. */
   const settled = async (opened: Opened) => {
-    for (let previous = ""; ;) {
-      const now = JSON.stringify(await shown(opened));
-      if (now === previous) {
-        return JSON.parse(now) as Shown;
-      }
-      previous = now;
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    }
+    await sceneAtRest(opened.studio);
+    return shown(opened);
   };
   const apart = (a: Rect, b: Rect) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
 
@@ -456,8 +451,6 @@ describe("The knots of a kind that lie together are in one frame", { skip }, () 
   });
 
   // The scope of the knot that is open, and everything that is shown with it, are in the canvas, whatever its height is.
-  const resize = ({ page }: Opened, height: number) =>
-    page.evaluate((value) => void (document.querySelector("iframe")!.style.height = `${value}px`), height);
   /** Make the canvas `width` wide: the viewport is wider than it by what the page keeps around it, which is read from the page. */
   const narrowCanvas = async ({ page, studio }: Opened, width: number) => {
     const view = page.viewportSize()!;
@@ -721,14 +714,14 @@ describe("The knots of a kind that lie together are in one frame", { skip }, () 
 
     for (const height of [190, 160]) {
       await resize(opened, height);
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      await sceneAtRest(opened.studio);
     }
     await chooseKnot(opened.studio, "handler");
     await opened.studio
       .locator("#headline")
       .filter({ hasText: /^handler$/ })
       .waitFor();
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await sceneAtRest(opened.studio);
     assert.deepEqual(errors, []);
 
     await resize(opened, 900);
@@ -1347,6 +1340,7 @@ describe("The knots of a kind that lie together are in one frame", { skip }, () 
         definition(2, "command", "handler"),
         definition(3, "expose", "endpoint", [1, 2]),
       ],
+      motion: true,
     });
     const willChange = () => nodes(opened).evaluateAll((all) => all.map((knot) => getComputedStyle(knot).willChange));
     await settled(opened);

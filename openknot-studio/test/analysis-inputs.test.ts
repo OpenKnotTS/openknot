@@ -2,6 +2,7 @@ import { Inputs } from "../src/analysis-inputs.ts";
 import { withStaticTargets } from "../src/static-graph.ts";
 import { targetIndex } from "../src/target-index.ts";
 import { files } from "./fixtures/discovery.ts";
+import { linkPackages } from "./fixtures/packages.ts";
 import { moduleManifest, temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { chmod, mkdir, rm, symlink, unlink, writeFile } from "node:fs/promises";
@@ -152,13 +153,7 @@ test("a file that the compiler reads in a hidden folder is an input", async (t) 
     join(root, "app.ts"),
     `import { expose } from "@openknot-ts/flow";\nimport { dep } from "./.hidden/dep.js";\nexport const endpoint = expose({});\nvoid dep;\n`,
   );
-  await mkdir(join(root, "node_modules", "@openknot-ts"), { recursive: true });
-  for (const name of ["flow", "wire", "behavior"]) {
-    await symlink(
-      join(import.meta.dirname, "../..", `openknot-${name}`),
-      join(root, "node_modules", "@openknot-ts", name),
-    );
-  }
+  await linkPackages(root, "flow", "wire", "behavior");
   const inputs = await withStaticTargets(
     root,
     undefined,

@@ -1,6 +1,7 @@
 import { definition } from "./blueprint-page.ts";
 import type { openPage } from "./blueprint-page.ts";
 import { choosePick } from "./blueprint-picker.ts";
+import { sceneAtRest } from "./blueprint-scene.ts";
 
 export type Definition = ReturnType<typeof definition>;
 export type Opened = Awaited<ReturnType<typeof openPage>>;
@@ -48,12 +49,13 @@ export const flow = async ({ studio }: Opened) => {
     .waitFor();
 };
 /** The height of the frame that the page is shown in, which is what the view that fits the knots is of. */
-export const resize = ({ page }: Opened, height: number) =>
-  page.evaluate((value) => void (document.querySelector("iframe")!.style.height = `${value}px`), height);
-export const settle = () => new Promise((resolve) => setTimeout(resolve, 1500));
+export const resize = async ({ page }: Opened, height: number) => {
+  await page.evaluate((value) => void (document.querySelector("iframe")!.style.height = `${value}px`), height);
+  await page.frames()[1]!.waitForFunction((value) => innerHeight === value, height);
+};
 /** The frames that are drawn, once the scene is at rest. */
-export const framesOf = async ({ page }: Opened) => {
-  await settle();
+export const framesOf = async ({ page, studio }: Opened) => {
+  await sceneAtRest(studio);
   return page
     .frames()[1]!
     .evaluate(() => JSON.parse(document.getElementById("canvas")!.dataset.frames || "[]") as Frame[]);

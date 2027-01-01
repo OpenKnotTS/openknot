@@ -4,6 +4,7 @@ import type { Presentation } from "../src/studio.ts";
 import { texts } from "../src/texts/index.ts";
 import type { Presented } from "../src/ui/presentation.ts";
 import { checkout } from "./fixtures/app.ts";
+import { linkPackages, packagePath } from "./fixtures/packages.ts";
 import { connectStudio, serverPath } from "./fixtures/studio.ts";
 import { moduleManifest } from "./fixtures/workspace.ts";
 import { isToolVisibilityAppOnly } from "@modelcontextprotocol/ext-apps/app-bridge";
@@ -31,7 +32,7 @@ const containersOf = async (client: Awaited<ReturnType<typeof connectStudio>>["c
 const graphIn = ({ content: [block] }: CallToolResult) =>
   /^graph: (.+)$/m.exec(block?.type === "text" ? block.text : "")![1]!;
 
-const packagePath = fileURLToPath(new URL("..", import.meta.url));
+const studioPath = fileURLToPath(new URL("..", import.meta.url));
 const repositoryPath = fileURLToPath(new URL("../..", import.meta.url));
 
 /** Every tool of the server, and who may call it: the chat, the page, or both. The page is of none of them: `graph` opens it. */
@@ -254,8 +255,8 @@ test("Studio discovers and describes the applications of the folder that it is t
   t.after(() => rm(project, { recursive: true }));
   const dependencies = join(project, "node_modules", "@openknot-ts");
   await mkdir(dependencies, { recursive: true });
-  await symlink(join(repositoryPath, "openknot-wire"), join(dependencies, "wire"));
-  await symlink(join(repositoryPath, "openknot-flow"), join(dependencies, "flow"));
+  await symlink(packagePath("wire"), join(dependencies, "wire"));
+  await symlink(packagePath("flow"), join(dependencies, "flow"));
   await writeFile(join(project, "package.json"), moduleManifest);
   await writeFile(
     join(project, "application.ts"),
@@ -294,9 +295,7 @@ runApplication(defineApplication({ modules: [secondFlow] }));\n`,
 test("the graph tool answers through its process of analysis as it does in process: the first application, none, and one that is missing", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-graph-child-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(join(repositoryPath, "openknot-wire"), join(root, "node_modules/@openknot-ts/wire"));
-  await symlink(join(repositoryPath, "openknot-flow"), join(root, "node_modules/@openknot-ts/flow"));
+  await linkPackages(root, "wire", "flow");
   await writeFile(join(root, "package.json"), moduleManifest);
   await writeFile(
     join(root, "application.ts"),
@@ -354,9 +353,7 @@ export const application = defineApplication({ modules: [mainFlow] }); runApplic
 test("startup graph requests never execute workspace code", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-read-only-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  await symlink(join(repositoryPath, "openknot-wire"), join(root, "node_modules/@openknot-ts/wire"));
-  await symlink(join(repositoryPath, "openknot-flow"), join(root, "node_modules/@openknot-ts/flow"));
+  await linkPackages(root, "wire", "flow");
   await writeFile(join(root, "package.json"), moduleManifest);
   await writeFile(
     join(root, "application.ts"),
@@ -377,11 +374,7 @@ export const application = defineApplication({ inputs: [endpoint] }); runApplica
 test("MCP graph selects flow and behavior with evidenced factory container relationships", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "studio-mcp-tiers-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const scope = join(root, "node_modules/@openknot-ts");
-  await mkdir(scope, { recursive: true });
-  for (const name of ["wire", "flow", "behavior"]) {
-    await symlink(join(repositoryPath, `openknot-${name}`), join(scope, name));
-  }
+  await linkPackages(root, "wire", "flow", "behavior");
   await writeFile(join(root, "package.json"), moduleManifest);
   await writeFile(
     join(root, "tsconfig.json"),
@@ -495,9 +488,9 @@ test("applications discovered from the OpenKnot root produce their own descripti
 test("without a build the server stops with a clear message and an empty stdout", async (t) => {
   const unbuilt = await mkdtemp(join(tmpdir(), "openknot-studio-"));
   t.after(() => rm(unbuilt, { recursive: true }));
-  await cp(join(packagePath, "src"), join(unbuilt, "src"), { recursive: true });
-  await cp(join(packagePath, "package.json"), join(unbuilt, "package.json"));
-  await symlink(join(packagePath, "node_modules"), join(unbuilt, "node_modules"));
+  await cp(join(studioPath, "src"), join(unbuilt, "src"), { recursive: true });
+  await cp(join(studioPath, "package.json"), join(unbuilt, "package.json"));
+  await symlink(join(studioPath, "node_modules"), join(unbuilt, "node_modules"));
 
   const server = spawn(process.execPath, [join(unbuilt, "src/server.ts")], { stdio: ["ignore", "pipe", "pipe"] });
   const [stdout, stderr, [code]] = await Promise.all([text(server.stdout), text(server.stderr), once(server, "exit")]);

@@ -4,9 +4,10 @@ import type { PlanKnot } from "../src/plan-knot.ts";
 import type { Comparison, PlanRecord } from "../src/plans.ts";
 import { texts } from "../src/texts/index.ts";
 import { composition } from "./fixtures/blueprint-frames.ts";
-import { declaring, definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { declaring, definition, openPage } from "./fixtures/blueprint-page.ts";
 import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
 import { directory, plannedKnot, planOf, shownFlow } from "./fixtures/chat.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -301,7 +302,7 @@ describe("The page shows what its chat has on the graph", { skip }, () => {
   });
 
   test("while the plan is implemented each knot says how far it is, and the panel counts them and says which one is being written, or how many", async (t) => {
-    const opened = await open(t, { plan: changing({ work }) });
+    const opened = await open(t, { plan: changing({ work }), motion: true });
     const { studio, state } = opened;
     const line = (name: string) =>
       studio.locator(".node:not(.inactive)").filter({ hasText: name }).locator(".review-state").first();
@@ -349,17 +350,14 @@ describe("The page shows what its chat has on the graph", { skip }, () => {
 
     // It goes on while the user is on a knot: the page takes them nowhere, and reads no graph for it.
     await changes(opened).click();
-    await rows(opened).filter({ hasText: "access" }).focus();
+    const user = rows(opened).filter({ hasText: "access" });
+    await user.waitFor();
+    await user.focus();
     state.chat.progress({ step: "wire", knots: ["made", "made", "made"] });
     await says("wire", counted(3, 3, wired));
     assert.equal(await line("audit").innerText(), making.made);
     assert.deepEqual(await drawn("audit"), { ...written, ring: "none" });
-    assert.equal(
-      await rows(opened)
-        .filter({ hasText: "access" })
-        .evaluate((row) => row === document.activeElement),
-      true,
-    );
+    assert.equal(await user.evaluate((row) => row === document.activeElement), true);
     assert.equal(state.graphCalls.length, reads);
 
     // A knot of a later layer has nothing to do yet, and is not counted.
@@ -380,7 +378,8 @@ describe("The page shows what its chat has on the graph", { skip }, () => {
     state.chat.show(changing({ work, comparison: agreed, done: true }));
     await studio.locator(done).waitFor();
     assert.equal(await panel.locator('li[data-state="done"]').count(), Object.keys(steps).length);
-    assert.equal(await studio.locator("[data-making]").count(), 0);
+    // The knots are drawn again from the code, where none of them is being made.
+    await studio.locator("[data-making]").first().waitFor({ state: "detached" });
   });
 
   test("once the plan is done the panel says that its changes are in the code, and so does each knot", async (t) => {
@@ -1102,7 +1101,7 @@ describe("The page shows what its chat has on the graph", { skip }, () => {
   });
 
   test("the scene is at once where it goes when the user asks for less motion while the page is open", async (t) => {
-    const { page, studio } = await open(t);
+    const { page, studio } = await open(t, { motion: true });
     await sceneAtRest(studio);
     await page.emulateMedia({ reducedMotion: "reduce" });
     const moving = await studio.locator("#graph-view").evaluate((view: HTMLSelectElement) => {
@@ -1135,14 +1134,14 @@ describe("The page shows what its chat has on the graph", { skip }, () => {
     await studio.locator(".node.review-modify:not(.inactive)").filter({ hasText: "access" }).first().click();
     await studio.locator("#source-toggle").click();
     await studio.locator("#source-preview:not([hidden])").waitFor();
-    await sleep(900);
+    await sceneAtRest(studio);
     const world = () => studio.locator("#canvas").evaluate((canvas) => canvas.dataset.world);
     const first = await world();
     const { front } = JSON.parse(first!) as { front: { reserve: number } };
     assert.ok(front.reserve > 0, "the preview has room of its own beside the scene");
     for (const name of ["Modified", "Removed"]) {
       await studio.getByRole("switch", { name }).uncheck();
-      await sleep(300);
+      await sceneAtRest(studio);
       assert.equal(await world(), first, name);
       assert.equal(await studio.locator("#source-preview").isHidden(), false);
     }
@@ -1165,11 +1164,11 @@ describe("The page shows what its chat has on the graph", { skip }, () => {
     const box = (await canvas.boundingBox())!;
     await page.mouse.click(box.x + frame.x + frame.w / 2, box.y + frame.y + 6);
     await studio.locator(".frame-pager.focused").waitFor();
-    await sleep(900);
+    await sceneAtRest(studio);
     const zoom = () => studio.locator("#zoom").textContent();
     const focused = await zoom();
     await studio.locator("#stage").dispatchEvent("wheel", { deltaY: -300, cancelable: true, bubbles: true });
-    await sleep(900);
+    await sceneAtRest(studio);
     const wheeled = await zoom();
     assert.notEqual(wheeled, focused);
 
@@ -1177,12 +1176,12 @@ describe("The page shows what its chat has on the graph", { skip }, () => {
     const first = await world();
     for (const visibility of ["blur", "hide", "all"]) {
       await studio.locator("#review-visibility").selectOption(visibility);
-      await sleep(300);
+      await sceneAtRest(studio);
       assert.equal(await zoom(), wheeled, visibility);
       assert.equal(await world(), first, visibility);
     }
     await studio.locator("#review-status-filters").getByRole("switch", { name: "Unchanged" }).uncheck();
-    await sleep(300);
+    await sceneAtRest(studio);
     assert.equal(await zoom(), wheeled, "Unchanged");
   });
 

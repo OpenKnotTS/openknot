@@ -4,11 +4,12 @@ import { markerWorld, rowPitch } from "../src/ui/knot-size.ts";
 import { recordDraws } from "./fixtures/blueprint-draws.ts";
 import type { Recorded } from "./fixtures/blueprint-draws.ts";
 import { pagerOf, wired } from "./fixtures/blueprint-frames.ts";
-import { declaring, definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { declaring, definition, openPage } from "./fixtures/blueprint-page.ts";
 import { choosePick, pickerValue } from "./fixtures/blueprint-picker.ts";
 import { apart, named, opens, sceneAtRest, settled } from "./fixtures/blueprint-scene.ts";
 import type { Scene } from "./fixtures/blueprint-scene.ts";
 import { planOf, plannedKnot } from "./fixtures/chat.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
@@ -479,7 +480,6 @@ describe(
       await watchDraws(opened);
       await named(opened, "endpoint").locator(".plug-link").click();
       await opens(opened, "adapter");
-      await settled(opened);
       await sceneAtRest(opened.studio);
 
       const kinds = await kindsOf(opened);
@@ -499,7 +499,6 @@ describe(
       await watchDraws(opened);
       await named(opened, "endpoint").click();
       await opens(opened, "endpoint");
-      await settled(opened);
       await sceneAtRest(opened.studio);
 
       // The plug is not open, so no binding is drawn: a dashed line is the link that says the plug serves the exposure.
@@ -558,7 +557,8 @@ describe(
       await watchDraws(opened);
       // A Plan that is chosen is shown in the Focused view: the knots that it marks, with the links between them.
       await opened.studio.locator('#focus-view button[data-view="focused"][aria-pressed="true"]').waitFor();
-      await settled(opened);
+      // The scene at rest is drawn again, which is what is watched.
+      await opened.studio.locator("#fit").click();
       await sceneAtRest(opened.studio);
 
       const links = await opened.studio.locator("#canvas").evaluate((canvas) => {

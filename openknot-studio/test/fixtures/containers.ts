@@ -1,7 +1,7 @@
 import { graphResult, withApplicationGraphs } from "../../src/application-graph.ts";
-import type { Selection } from "../../src/application-graph.ts";
+import type { ApplicationTarget, Selection } from "../../src/application-graph.ts";
 import type { ContainerEntry, Graph, Launch } from "../../src/graph.ts";
-import { withStaticTargets } from "../../src/static-graph.ts";
+import { discoveredKinds, withStaticTargets } from "../../src/static-graph.ts";
 import assert from "node:assert/strict";
 
 /** What `studio_graph` answers for a workspace, read in this process: the first target when none is named. */
@@ -14,47 +14,56 @@ export type ContainerGraph = ContainerEntry & { graph: Graph };
 /** A Flow or Behavior of a workspace with the graph of its own, and the containers that it lists with the graph of each. */
 export type FlowGraph = Graph & { containers: ContainerGraph[] };
 
+/** The targets of the picker in its order, which is by their kind. */
+const inPickerOrder = (targets: ApplicationTarget[]) =>
+  targets.toSorted((a, b) => discoveredKinds.indexOf(a.kind) - discoveredKinds.indexOf(b.kind));
+
+const containersOf = (target: ApplicationTarget): ContainerGraph[] =>
+  target.containers().map(({ id, name, file, line, launch, ambiguous, describe }) => ({
+    id,
+    name,
+    file,
+    line,
+    launch: launch!,
+    ...(ambiguous ? { ambiguous } : {}),
+    graph: describe(),
+  }));
+
 /** What `studio_graph`, `studio_containers` and `studio_container` tell of a target, read from one snapshot: the first target when none is named. */
-export const flowGraph = async (root: string, applicationId?: string): Promise<FlowGraph> => {
-  const id = applicationId ?? (await applicationGraph(root)).structuredContent.applications[0]?.id;
-  return withApplicationGraphs(root, [], (targets) => {
-    const target = targets.find((one) => one.id === id)!;
+export const flowGraph = (root: string, applicationId?: string): Promise<FlowGraph> =>
+  withApplicationGraphs(root, [], (targets) => {
+    const target = inPickerOrder(targets).find(({ id }) => applicationId === undefined || id === applicationId);
     assert.ok(target, "the workspace has the target");
-    return {
-      ...target.describe(),
-      containers: target.containers().map(({ id, name, file, line, launch, ambiguous, describe }) => ({
-        id,
-        name,
-        file,
-        line,
-        launch: launch!,
-        ...(ambiguous ? { ambiguous } : {}),
-        graph: describe(),
-      })),
-    };
+    return { ...target.describe(), containers: containersOf(target) };
   });
-};
+
+/** Every Flow and Behavior that a workspace has in the picker, each with the same, read from one snapshot. */
+export const targetsOf = (root: string) =>
+  withApplicationGraphs(root, [], (targets) =>
+    inPickerOrder(targets).map((target) => ({
+      name: target.name,
+      graph: target.describe(),
+      containers: containersOf(target),
+    })),
+  );
 
 /** What a workspace offers to select: each target of the picker, and each container of each Flow, with what tells it to people. */
 export type Offered = Selection & { name: string; file: string; launch?: Launch; graph?: Graph };
 
-export const selectionsOf = async (root: string) => {
-  const offered: Offered[] = [];
-  for (const { id, name, file } of (await applicationGraph(root)).structuredContent.applications) {
-    offered.push({ applicationId: id, name, file });
-    for (const container of (await flowGraph(root, id)).containers) {
-      offered.push({
-        applicationId: id,
-        container: container.id,
-        name: container.name,
-        file: container.file,
-        launch: container.launch,
-        graph: container.graph,
-      });
-    }
-  }
-  return offered;
-};
+export const selectionsOf = (root: string) =>
+  withApplicationGraphs(root, [], (targets) =>
+    inPickerOrder(targets).flatMap((target): Offered[] => [
+      { applicationId: target.id, name: target.name, file: target.file },
+      ...containersOf(target).map(({ id, name, file, launch, graph }) => ({
+        applicationId: target.id,
+        container: id,
+        name,
+        file,
+        launch,
+        graph,
+      })),
+    ]),
+  );
 
 export const launchesOf = async (root: string) =>
   (await selectionsOf(root)).filter(({ container }) => container !== undefined);

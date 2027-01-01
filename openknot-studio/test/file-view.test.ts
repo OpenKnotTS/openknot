@@ -1,6 +1,5 @@
 import { shortPath } from "../src/short-path.ts";
-import { skip, startBrowser } from "./fixtures/blueprint-page.ts";
-import { hostPage } from "./fixtures/host-page.ts";
+import { hostPage, showStudio, skip, startBrowser } from "./fixtures/host-page.ts";
 import { hostSettings } from "./fixtures/settings.ts";
 import { connectStudioIn, temporaryWorkspace } from "./fixtures/workspace.ts";
 import type { McpUiHostCapabilities } from "@modelcontextprotocol/ext-apps/app-bridge";
@@ -82,14 +81,13 @@ describe("A snippet of code that is clicked opens the whole file", { skip }, () 
       }
       return (await client.callTool(call)) as CallToolResult;
     });
-    await page.addScriptTag({ content: started.host });
-    await page.evaluate((args) => openStudio(...args), [
-      started.html,
+    const studio = await showStudio(
+      page,
+      started,
       (await client.callTool({ name: "graph" })) as CallToolResult,
       {},
       options.capabilities ?? { openLinks: {}, serverTools: {}, message: { text: {}, resourceLink: {} } },
-    ] as Parameters<typeof openStudio>);
-    const studio = page.frameLocator("iframe");
+    );
     await studio.locator('#stage[aria-busy="false"]').waitFor();
     return { page, studio, links, calls, answered };
   }

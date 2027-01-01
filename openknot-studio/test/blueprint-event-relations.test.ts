@@ -1,5 +1,7 @@
-import { definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
-import { apart, named, opens, settled } from "./fixtures/blueprint-scene.ts";
+import { resize } from "./fixtures/blueprint-frames.ts";
+import { definition, openPage } from "./fixtures/blueprint-page.ts";
+import { apart, named, opens, sceneAtRest, settled } from "./fixtures/blueprint-scene.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
@@ -87,14 +89,14 @@ describe(
       const opened = await openPage(started, t, { definitions: definitions() });
       await selected(opened, "Opened");
       await opened.studio.locator("#plus").click();
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await sceneAtRest(opened.studio);
       const zoom = await opened.studio.locator("#zoom").innerText();
       await named(opened, "onOpened").click();
       await opens(opened, "onOpened");
       await opened.studio.locator("#back").click();
       await opens(opened, "Opened");
       assert.equal(await opened.studio.locator("#graph-view").inputValue(), "behavior");
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await sceneAtRest(opened.studio);
       assert.equal(await opened.studio.locator("#zoom").innerText(), zoom);
       await opened.studio.locator("#back").click();
       await opens(opened, "reopen");
@@ -140,11 +142,11 @@ describe(
           ...Array.from({ length: 28 }, (_, i) => definition(100 + i, "listener", `extra${i}`)),
         ],
       });
-      await opened.page.evaluate(() => void (document.querySelector("iframe")!.style.height = "1400px"));
+      await resize(opened, 1400);
       await selected(opened, "Opened");
       await named(opened, "onOpened").click();
       await opens(opened, "onOpened");
-      await opened.page.evaluate(() => void (document.querySelector("iframe")!.style.height = "600px"));
+      await resize(opened, 600);
       await settled(opened);
       await opened.studio.locator("#back").click();
       await opens(opened, "Opened");

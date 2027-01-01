@@ -1,18 +1,10 @@
-import {
-  knotsOf,
-  composition,
-  exposures,
-  flow,
-  framesOf,
-  pagerOf,
-  resize,
-  settle,
-} from "./fixtures/blueprint-frames.ts";
+import { knotsOf, composition, exposures, flow, framesOf, pagerOf, resize } from "./fixtures/blueprint-frames.ts";
 import type { Definition, Opened } from "./fixtures/blueprint-frames.ts";
-import { declaring, definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { declaring, definition, openPage } from "./fixtures/blueprint-page.ts";
 import { choosePick } from "./fixtures/blueprint-picker.ts";
-import { settled } from "./fixtures/blueprint-scene.ts";
+import { sceneAtRest, settled } from "./fixtures/blueprint-scene.ts";
 import { chooseKnot } from "./fixtures/blueprint-search.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
@@ -97,20 +89,14 @@ describe(
       });
     /**
      * How many faded knots are drawn behind the knots, in the last time that the scene is drawn, once the frame has the height that it
-     * is given and nothing moves: the count is read until it is the same twice, however long the scene takes to come to rest.
+     * is given and nothing moves.
      */
     const spritesBehind = async (opened: Opened, height: number) => {
       type Seen = { behind: { sprites: number } };
       const frame = opened.page.frames()[1]!;
       await resize(opened, height);
-      for (let before = -1; ;) {
-        await new Promise((resolve) => setTimeout(resolve, 600));
-        const now = await frame.evaluate(() => (window as unknown as Seen).behind.sprites);
-        if (now === before) {
-          return now;
-        }
-        before = now;
-      }
+      await sceneAtRest(opened.studio);
+      return frame.evaluate(() => (window as unknown as Seen).behind.sprites);
     };
     const knot = ({ studio }: Opened, name: string) =>
       studio.locator(".node:not(.inactive)").filter({ hasText: name }).first();
@@ -130,11 +116,11 @@ describe(
       const opened = await open(t, exposures(48));
       const { studio } = opened;
       await studio.locator(".frame-pager").first().waitFor();
-      await settle();
+      await sceneAtRest(opened.studio);
       await watchSprites(opened);
       await knot(opened, "route00").click();
       await headline(opened, "route00").waitFor();
-      await settle();
+      await sceneAtRest(opened.studio);
       const sprites = await spritesBehind(opened, 850);
       // Only the 11 other knots of the page of the open knot are behind it: the 36 that are on the other 3 pages are not.
       assert.ok(sprites <= 11, `${sprites} faded knots are drawn behind the open knot`);
@@ -150,7 +136,7 @@ describe(
         shown.overview!.push(await spritesBehind(opened, 850));
         await knot(opened, "route00").click();
         await headline(opened, "route00").waitFor();
-        await settle();
+        await sceneAtRest(opened.studio);
         shown.open!.push(await spritesBehind(opened, 900));
       }
       // The knots of the other pages are not drawn: it is as if they were not there, however many pages there are.
@@ -167,11 +153,11 @@ describe(
           ...exposures(count),
           { ...definition(500, "plug", "adapter"), references: [count] },
         ]);
-        await settle();
+        await sceneAtRest(opened.studio);
         await watchSprites(opened);
         await chooseKnot(opened.studio, "adapter");
         await headline(opened, "adapter").waitFor();
-        await settle();
+        await sceneAtRest(opened.studio);
         counts.push(await spritesBehind(opened, 850));
       }
       assert.ok(counts[0]! > 0, "no knot is drawn behind the implementation");
@@ -182,10 +168,10 @@ describe(
       /** The knots that are drawn whole, by name, in the implementation of the plug `transport`, which binds the ports of the ids. */
       const shownOf = async (ports: number[]) => {
         const opened = await open(t, [...exposures(30), definition(100, "unit", "transport", ports)]);
-        await settle();
+        await sceneAtRest(opened.studio);
         await chooseKnot(opened.studio, "transport");
         await headline(opened, "transport").waitFor();
-        await settle();
+        await sceneAtRest(opened.studio);
         return opened.page.frames()[1]!.evaluate(() => {
           const own = document.getElementById("canvas")!.getBoundingClientRect();
           const hud = document.getElementById("hud")!.getBoundingClientRect().bottom - own.top;
@@ -240,13 +226,13 @@ describe(
           ...commands,
         ]);
         await knot(opened, "endpoint").waitFor();
-        await settle();
+        await sceneAtRest(opened.studio);
         await watchSprites(opened);
         await knot(opened, "endpoint").click();
         await headline(opened, "endpoint").waitFor();
         await knot(opened, "run00").click();
         await headline(opened, "run00").waitFor();
-        await settle();
+        await sceneAtRest(opened.studio);
         shown.push(await spritesBehind(opened, 900));
       }
       // The commands on the other pages of the endpoint are not drawn, whatever their number: it is as if they were not there.
@@ -266,7 +252,7 @@ describe(
       const { studio } = opened;
       await chooseKnot(studio, "route12");
       await headline(opened, "route12").waitFor();
-      await settle();
+      await sceneAtRest(opened.studio);
       const scope = knot(opened, "uow12");
       await scope.waitFor();
       assert.ok(
@@ -310,7 +296,7 @@ describe(
       await pagerOf(opened)
         .label.filter({ hasText: /^2 \/ 2$/ })
         .waitFor();
-      await settle();
+      await sceneAtRest(opened.studio);
       const names = (await knotsOf(opened)).map(({ name }) => name);
       assert.ok(names.includes("route12") && names.includes("route13") && !names.includes("route00"));
       await studio.locator("#back").click();
@@ -339,7 +325,7 @@ describe(
       await pagerOf(opened)
         .label.filter({ hasText: /^5 \/ 5$/ })
         .waitFor();
-      await settle();
+      await sceneAtRest(opened.studio);
       assert.deepEqual((await knotsOf(opened)).map(({ name }) => name).sort(), ["Err48", "Err49", "Err50", "Err51"]);
     });
   },

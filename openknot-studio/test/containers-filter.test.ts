@@ -1,7 +1,8 @@
 import { texts } from "../src/texts/index.ts";
-import { definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { definition, openPage } from "./fixtures/blueprint-page.ts";
 import { planOf, plannedKnot } from "./fixtures/chat.ts";
 import type { ContainerGraph } from "./fixtures/containers.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -164,7 +165,7 @@ describe("Containers filter", { skip }, () => {
     await studio.locator("#containers").selectOption("one");
     await studio.locator(".node-name").getByText("adapter", { exact: true }).waitFor();
     await studio.locator("#containers").selectOption("two");
-    assert.equal(await studio.locator(".node-name").getByText("adapter", { exact: true }).count(), 0);
+    await studio.locator(".node-name").getByText("adapter", { exact: true }).waitFor({ state: "detached" });
   });
 
   test("a failed Flow read discards the old graph and returning reads it again", async (t) => {
@@ -304,7 +305,7 @@ describe("Containers filter", { skip }, () => {
   test("the page goes to the container that the plan of the chat is of, and stays where the user goes from there", async (t) => {
     const { studio, state } = await openPage(started, t, { definitions: [], containers: guarded("one", "two") });
     state.chat.show(planIn("two"));
-    await studio.locator("#plan-changes > summary").waitFor();
+    await studio.locator(".node").filter({ hasText: "own" }).waitFor();
     assert.equal(await studio.locator("#containers").inputValue(), "two");
     await studio.locator("#containers").selectOption("one");
     await studio.locator(".node-name").getByText("oneGuard", { exact: true }).waitFor();
@@ -478,6 +479,24 @@ describe("Containers filter", { skip }, () => {
       "one container",
       "two container",
     ]);
+  });
+
+  test("the graph is drawn while the containers are being found, and the chooser fills when they are", async (t) => {
+    const list = Promise.withResolvers<void>();
+    t.after(() => list.resolve());
+    const { studio } = await openPage(started, t, {
+      definitions: [definition(1, "guard", "access")],
+      containers: guarded("one"),
+      containersGate: () => list.promise,
+    });
+    await studio.locator(".node:not(.inactive)").filter({ hasText: "access" }).waitFor();
+    const chooser = studio.locator("#containers");
+    assert.deepEqual(await chooser.locator("option").allTextContents(), [texts.studio.findingContainers]);
+    assert.equal(await chooser.isDisabled(), true);
+    list.resolve();
+    await chooser.locator("option:not([value=''])").first().waitFor({ state: "attached" });
+    assert.deepEqual(await chooser.locator("option").allTextContents(), ["All", "one"]);
+    assert.equal(await chooser.isDisabled(), false);
   });
 
   test("another target ends the request of the containers of the Flow that was left, and its answer fills nothing", async (t) => {

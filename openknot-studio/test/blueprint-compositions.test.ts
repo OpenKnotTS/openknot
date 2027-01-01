@@ -1,6 +1,7 @@
 import { flow } from "./fixtures/blueprint-frames.ts";
-import { definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { definition, openPage } from "./fixtures/blueprint-page.ts";
 import { choosePick, pickLabels } from "./fixtures/blueprint-picker.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 

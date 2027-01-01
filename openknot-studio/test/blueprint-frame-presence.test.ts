@@ -2,9 +2,10 @@ import { texts } from "../src/texts/index.ts";
 import { PAGE_SIZE } from "../src/ui/layout-grid.ts";
 import { flow, pagerOf, withListeners } from "./fixtures/blueprint-frames.ts";
 import type { Opened } from "./fixtures/blueprint-frames.ts";
-import { openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { openPage } from "./fixtures/blueprint-page.ts";
 import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
 import { chooseKnot } from "./fixtures/blueprint-search.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
@@ -27,7 +28,7 @@ describe("A frame comes and goes with a presence of its own, and its pager with 
 
   /** The Application overview, with a paged frame of exposures and a single-page frame of listeners. */
   const open = async (t: Parameters<typeof openPage>[1]) => {
-    const opened = await openPage(started, t, { definitions: withListeners(exposureCount) });
+    const opened = await openPage(started, t, { definitions: withListeners(exposureCount), motion: true });
     await opened.studio.locator(".frame-pager").first().waitFor();
     await atRest(opened);
     return opened;

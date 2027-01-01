@@ -1,5 +1,6 @@
 import { compared } from "./fixtures/compared.ts";
 import { flowGraph, applicationGraph } from "./fixtures/containers.ts";
+import { linkPackages } from "./fixtures/packages.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -27,10 +28,7 @@ async function consumer(t: TestContext, prefix: string, declarationMap: boolean)
   const app = await temporaryWorkspace(t, prefix);
   const lib = join(app, "lib");
   await mkdir(join(lib, "src"), { recursive: true });
-  await mkdir(join(lib, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow", "behavior"]) {
-    await symlink(join(root, `openknot-${name}`), join(lib, `node_modules/@openknot-ts/${name}`));
-  }
+  await linkPackages(lib, "wire", "flow", "behavior");
   await symlink(lib, join(app, "node_modules/studio-lib"));
   // Each package declares what it uses, as pnpm requires of it.
   await writeFile(

@@ -1,5 +1,6 @@
 import { files, pick, run, tsc, workspace } from "./fixtures/discovery.ts";
 import { assertUnconnected, connected, declared } from "./fixtures/graph.ts";
+import { packageEntry } from "./fixtures/packages.ts";
 import {
   commonJsApi,
   commonJsExportTypes,
@@ -12,7 +13,6 @@ import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
 test("factory relations distinguish creations and preserve aliases", async (t) => {
   const root = await workspace(t, "studio-factory-relations-");
@@ -88,7 +88,7 @@ test("CommonJS function exports resolve through emitted JavaScript source maps",
 
 test("external import equals is indexed in a CommonJS module", async (t) => {
   const root = await workspace(t, "studio-import-equals-");
-  const entry = fileURLToPath(new URL("../../openknot-wire/dist/index.js", import.meta.url));
+  const entry = packageEntry("wire");
   await files(root, {
     "main.cts": `import wire = require(${JSON.stringify(entry)}); export {}; wire.runApplication(wire.defineApplication({}));`,
   });

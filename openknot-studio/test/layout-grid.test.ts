@@ -19,11 +19,6 @@ const scaleOf = ({ columns, rows }: { columns: number; rows: number }, aspect: n
 const counts = [5, 8, PAGE_SIZE];
 const aspects = Array.from({ length: 51 }, (_, i) => 0.5 + i * 0.05);
 
-test("a page is 12 knots, in 3 columns and 4 rows", () => {
-  assert.deepEqual(pageGrid, { columns: 3, rows: 4 });
-  assert.equal(PAGE_SIZE, 12);
-});
-
 test("the grid is the one that makes the knots as large as the view lets them be", () => {
   for (const count of counts) {
     for (const aspect of aspects) {

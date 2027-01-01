@@ -8,25 +8,20 @@ import type { Recorded } from "./fixtures/blueprint-draws.ts";
 import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
 import { hostChat } from "./fixtures/chat.ts";
 import { applicationGraph, flowGraph } from "./fixtures/containers.ts";
-import { hostPage } from "./fixtures/host-page.ts";
+import { hostPage, showStudio, skip, startBrowser } from "./fixtures/host-page.ts";
+import type { Started } from "./fixtures/host-page.ts";
 import { hostSettings } from "./fixtures/settings.ts";
-import { connectStudio } from "./fixtures/studio.ts";
-import { temporaryWorkspace } from "./fixtures/workspace.ts";
+import { sharedWorkspaces } from "./fixtures/workspace.ts";
 import type { McpUiHostContext } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { build } from "esbuild";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { chromium } from "playwright-core";
-import type { Browser, Frame } from "playwright-core";
-
-const executablePath = process.env.CHROME_PATH ?? "/usr/bin/google-chrome";
-const skip = existsSync(executablePath) ? false : "set CHROME_PATH to run against a Chrome executable";
+import type { Frame } from "playwright-core";
 
 const source = `import { defineApplication, runApplication } from "@openknot-ts/wire";
 import { command, expose, guard } from "@openknot-ts/flow";
@@ -78,30 +73,17 @@ type Reader = {
   ): void;
 };
 
+/** The workspace of each source, with what the server answers of it. */
+const workspaces = sharedWorkspaces("studio-appearance-", async (root, appSource) => {
+  await writeFile(join(root, "app.ts"), appSource);
+  return { graph: (await applicationGraph(root)) as CallToolResult, flow: await flowGraph(root) };
+});
+
 describe("Appearance in a host", { skip }, () => {
-  let browser: Browser;
-  let html: string;
-  let host: string;
+  let started: Started;
   /** The modules of the canvas of the Blueprint, as the page has them; they set `window.reader` when they run. */
   let reader: string;
   before(async () => {
-    const { client } = await connectStudio();
-    try {
-      const { contents } = await client.readResource({ uri: "ui://openknot/studio.html" });
-      const page = contents[0];
-      assert.ok(page && "text" in page);
-      html = page.text;
-    } finally {
-      await client.close();
-    }
-    host = (
-      await build({
-        entryPoints: [fileURLToPath(new URL("./fixtures/host.ts", import.meta.url))],
-        bundle: true,
-        format: "iife",
-        write: false,
-      })
-    ).outputFiles[0]!.text;
     reader = (
       await build({
         stdin: {
@@ -119,9 +101,9 @@ describe("Appearance in a host", { skip }, () => {
         write: false,
       })
     ).outputFiles[0]!.text;
-    browser = await chromium.launch({ executablePath });
+    started = await startBrowser();
   });
-  after(() => browser?.close());
+  after(() => started?.browser.close());
 
   /** The page of Studio in a host with the given theme, whose server keeps the given settings. */
   async function open(
@@ -141,9 +123,8 @@ describe("Appearance in a host", { skip }, () => {
       init?: () => void;
     } = {},
   ) {
-    const root = await temporaryWorkspace(t, "studio-appearance-");
-    await writeFile(join(root, "app.ts"), options.appSource ?? source);
-    const page = await hostPage(browser);
+    const { root, made } = await workspaces(options.appSource ?? source);
+    const page = await hostPage(started.browser);
     t.after(() => page.close());
     page.setDefaultTimeout(8000);
     if (options.init) {
@@ -173,28 +154,21 @@ describe("Appearance in a host", { skip }, () => {
         }
         // The containers of a Flow, as the server lists them: each with no graph, which is asked for by itself.
         if (call.name === "studio_containers") {
-          const { containers } = await flowGraph(root, call.arguments?.applicationId);
+          const { containers } = made.flow;
           return {
             content: [],
             structuredContent: { containers: containers.map(({ graph: _graph, ...entry }) => entry) },
           };
         }
-        return settings.answer(call) ?? chat.answer(call) ?? applicationGraph(root, call.arguments?.applicationId);
+        return settings.answer(call) ?? chat.answer(call) ?? made.graph;
       },
     );
     const context: McpUiHostContext = options.theme ? { theme: options.theme } : {};
-    await page.addScriptTag({ content: host });
-    await page.evaluate((args) => openStudio(...args), [
-      html,
-      options.withheld ? undefined : ((await applicationGraph(root)) as CallToolResult),
-      context,
-      {
-        openLinks: {},
-        ...(options.serverTools === false ? {} : { serverTools: {} }),
-        message: { text: {}, resourceLink: {} },
-      },
-    ] as Parameters<typeof openStudio>);
-    const studio = page.frameLocator("iframe");
+    const studio = await showStudio(page, started, options.withheld ? undefined : { content: [] }, context, {
+      openLinks: {},
+      ...(options.serverTools === false ? {} : { serverTools: {} }),
+      message: { text: {}, resourceLink: {} },
+    });
     if (!options.withheld) {
       await studio.locator("#headline").filter({ hasText: "App" }).waitFor();
     }
@@ -204,7 +178,7 @@ describe("Appearance in a host", { skip }, () => {
         theme: document.documentElement.dataset.theme,
         code: document.documentElement.dataset.code,
       }));
-    return { page, studio, frame, settings, themes, root };
+    return { page, studio, frame, settings, themes };
   }
   /** Waits for what a test of the page cannot await: the host answers, and the page shows it. */
   async function until(done: () => boolean | Promise<boolean>) {
@@ -490,10 +464,7 @@ describe("Appearance in a host", { skip }, () => {
 
     await waiting.studio.locator("html[data-theme=light]").waitFor();
     assert.equal(await waiting.studio.locator("#headline").innerText(), "Application architecture");
-    await waiting.page.evaluate(
-      async (result) => sendToolResult(result),
-      (await applicationGraph(waiting.root)) as CallToolResult,
-    );
+    await waiting.page.evaluate(() => sendToolResult({ content: [] }));
     await waiting.studio.locator("#headline").filter({ hasText: "App" }).waitFor();
     assert.deepEqual(await waiting.themes(), { theme: "light", code: "default-light" });
 

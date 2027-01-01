@@ -1,6 +1,9 @@
 import { VIEW_MARGIN } from "../src/ui/view-margin.ts";
-import { definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { resize } from "./fixtures/blueprint-frames.ts";
+import { definition, openPage } from "./fixtures/blueprint-page.ts";
+import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
 import { planOf, plannedKnot } from "./fixtures/chat.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
@@ -94,14 +97,8 @@ describe("The knots below an open knot follow the size of the view", { skip }, (
     });
   /** What is shown when the knots have come to their places, which is awaited. */
   const settled = async (opened: Opened) => {
-    for (let previous = ""; ;) {
-      const now = JSON.stringify(await shown(opened));
-      if (now === previous) {
-        return JSON.parse(now) as Awaited<ReturnType<typeof shown>>;
-      }
-      previous = now;
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    }
+    await sceneAtRest(opened.studio);
+    return shown(opened);
   };
   const operations = (state: Awaited<ReturnType<typeof shown>>) => {
     const frame = state.frames.find(({ label }) => label === "OPERATIONS 8");
@@ -114,18 +111,15 @@ describe("The knots below an open knot follow the size of the view", { skip }, (
     studio.locator("#stage").evaluate((stage, margin) => {
       const room = stage.getBoundingClientRect(),
         top = Math.ceil(document.getElementById("hud")!.getBoundingClientRect().bottom - room.top) + margin.gap;
-      return { width: room.width, height: room.height, top };
+      return { width: room.width, height: room.height, top, view: innerHeight };
     }, VIEW_MARGIN);
   /** Set the height of the view so that its knots are laid out for `aspect`. */
   const setAspect = async (opened: Opened, aspect: number) => {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const { width, height, top } = await aspectOf(opened);
+      const { width, height, top, view } = await aspectOf(opened);
       const wanted = (width - 2 * VIEW_MARGIN.side) / aspect + top + VIEW_MARGIN.bottom;
-      await opened.page.evaluate((delta) => {
-        const frame = document.querySelector("iframe")!;
-        frame.style.height = `${frame.getBoundingClientRect().height + delta}px`;
-      }, wanted - height);
-      await opened.page.waitForTimeout(200);
+      await resize(opened, Math.round(view + wanted - height));
+      await sceneAtRest(opened.studio);
     }
     const { width, height, top } = await aspectOf(opened);
     const reached = (width - 2 * VIEW_MARGIN.side) / (height - top - VIEW_MARGIN.bottom);

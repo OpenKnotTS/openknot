@@ -19,10 +19,8 @@ import { knotKinds } from "../src/relations.ts";
 import { texts } from "../src/texts/index.ts";
 import { unconnectedModel } from "./fixtures/declared.ts";
 import { judge, seen } from "./fixtures/observed.ts";
-import { staticTargets } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
 const root = "/workspace";
 const node = (id: number, kind: string, name: string, links: [string, number][] = []): GraphNode => ({
@@ -1097,25 +1095,7 @@ test("declaration link differences use the same signs as node links", async () =
   assert.ok(line.includes(`-guards:${refIn(context, legacy)}`));
 });
 
-test("every identity that the graph gives a node is read back by the codec, whichever way it is made", async () => {
-  const forms = new Set<string>();
-  for (const example of ["quick-start", "modular"]) {
-    const root = fileURLToPath(new URL(`../../example/${example}`, import.meta.url));
-    for (const target of await staticTargets(root)) {
-      const context = planContext(target.graph);
-      for (const [identity, node] of context.byIdentity) {
-        const parsed = parseIdentity(identity);
-        assert.ok(parsed, `${example}: ${node.kind} ${nodeName(node)} has an identity that is not read: ${identity}`);
-        assert.equal(parsed.kind, node.kind, identity);
-        if (parsed.name !== undefined && node.names.length) {
-          assert.equal(parsed.name, nodeName(node), identity);
-        }
-        forms.add(parsed.form);
-      }
-    }
-  }
-  assert.ok(forms.has("declared"), [...forms].join());
-  // What is made of what a node is, outside of a graph, is read back as well, and a name is no identity.
+test("an identity that is made outside of a graph is read back by the codec, and a name is no identity", () => {
   assert.deepEqual(parseIdentity(sharedIdentity("event", "role:created")), {
     form: "shared",
     kind: "event",

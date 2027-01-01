@@ -1,9 +1,10 @@
 import type { Graph } from "../src/graph.ts";
 import { blueprintData } from "../src/ui/blueprint-data.ts";
-import { openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { openPage } from "./fixtures/blueprint-page.ts";
 import { choosePick } from "./fixtures/blueprint-picker.ts";
 import { apart, named, opens, settled } from "./fixtures/blueprint-scene.ts";
 import { applicationGraph } from "./fixtures/containers.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";

@@ -36,7 +36,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "check": "tsc --noEmit",
-    "test": "node --test --test-isolation=none test/*.test.ts",
+    "test": "node --test test/*.test.ts",
     "prepack": "pnpm build"
   },
   "peerDependencies": {

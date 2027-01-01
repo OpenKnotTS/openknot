@@ -1,7 +1,9 @@
 import { texts } from "../src/texts/index.ts";
 import { layerGap } from "../src/ui/knot-size.ts";
-import { definition, openPage, skip, startBrowser } from "./fixtures/blueprint-page.ts";
+import { definition, openPage } from "./fixtures/blueprint-page.ts";
 import { choosePick } from "./fixtures/blueprint-picker.ts";
+import { sceneAtRest } from "./fixtures/blueprint-scene.ts";
+import { skip, startBrowser } from "./fixtures/host-page.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
@@ -72,7 +74,7 @@ describe(
         .filter({ hasText: /^Behavior$/ })
         .waitFor();
       await studio.locator("html[data-theme]").waitFor();
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await sceneAtRest(studio);
       const frame = page.frames().find((candidate) => candidate !== page.mainFrame())!;
       return frame.evaluate((statuses) => {
         const css = getComputedStyle(document.body);
@@ -102,7 +104,7 @@ describe(
         .locator("#headline")
         .filter({ hasText: /^endpoint$/ })
         .waitFor();
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await sceneAtRest(studio);
       const frame = page.frames().find((candidate) => candidate !== page.mainFrame())!;
       const blurs = await frame.evaluate(() =>
         [
@@ -142,7 +144,7 @@ describe(
         .filter({ hasText: /^handler$/ })
         .waitFor();
       await studio.locator(".node.uow", { hasText: "txn" }).waitFor();
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await sceneAtRest(studio);
       const { knots, laid } = await studio.locator("#canvas").evaluate(
         (canvas) =>
           JSON.parse(canvas.dataset.world || "{}") as {

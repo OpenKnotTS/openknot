@@ -56,6 +56,8 @@ export function hostChat(plan?: PlanRecord, at: Partial<Presentation> = {}) {
   return {
     /** What the page asked with, each time that it asked. */
     calls,
+    /** Told of each change of what the page is answered with. */
+    changed: undefined as (() => void) | undefined,
     show(next: PlanRecord | undefined) {
       this.turn({
         directory: shown[0]?.directory ?? directory,
@@ -64,14 +66,17 @@ export function hostChat(plan?: PlanRecord, at: Partial<Presentation> = {}) {
     },
     turn(next: Presentation | undefined) {
       shown = next ? [next, ...shown] : [];
+      this.changed?.();
     },
     /** The projects that the page may go to: with none said, the folder that is shown is the only one. */
     offer(next: Project[]) {
       projects = next;
+      this.changed?.();
     },
     /** How far the implementation is: it is no other thing to show, so the page is told of nothing else. */
     progress(next: Progress | undefined) {
       progress = next;
+      this.changed?.();
     },
     /** What the server kept of the workspace: with none said, the workspace was never read. */
     keep(next: { current: boolean } & Partial<KeptSelection>) {

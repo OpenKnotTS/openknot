@@ -1,6 +1,7 @@
 import { sourceMapPath } from "../src/source-map.ts";
 import { files, pick, run, tsc, workspace } from "./fixtures/discovery.ts";
 import { assertUnconnected, connected } from "./fixtures/graph.ts";
+import { packageEntry } from "./fixtures/packages.ts";
 import {
   commonJsApi,
   commonJsExportTypes,
@@ -14,7 +15,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 test("a CommonJS file of JavaScript is read as one whatever its name and the module detection of the compiler are", async (t) => {
   for (const [module, moduleResolution] of [
@@ -99,7 +100,7 @@ export const app = defineApplication({ modules: [composeModule(${options})] });`
 
 test("CommonJS ESM namespaces are invalid Flow sources", async (t) => {
   const root = await workspace(t, "studio-commonjs-esm-namespace-");
-  const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+  const flow = packageEntry("flow");
   await files(root, {
     "ports.cjs": `exports.endpoint = require(${JSON.stringify(flow)}).expose({ run() {} });`,
     "ports.cts": `import { expose } from ${JSON.stringify(flow)}; exports.endpoint = expose({ run() {} });`,
@@ -142,7 +143,7 @@ test("local file source roots accept colons inside relative URI paths", () => {
 
 test("a CommonJS destructuring write leaves other exports discoverable", async (t) => {
   const root = await workspace(t, "studio-commonjs-destructuring-exports-");
-  const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+  const flow = packageEntry("flow");
   await files(root, {
     "ports.cts": `import { expose } from ${JSON.stringify(flow)};
 exports.changed = expose({ run() {} }); exports.kept = expose({ run() {} }); const alias = exports;
@@ -175,7 +176,7 @@ exports.changed = expose({ run() {} }); exports.kept = expose({ run() {} }); con
 
 test("a Flow using default-imported CommonJS exports owns its enumerable members", async (t) => {
   const root = await workspace(t, "studio-commonjs-flow-ownership-");
-  const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+  const flow = packageEntry("flow");
   await files(root, {
     "ports.cts": `import { expose } from ${JSON.stringify(flow)}; export const endpoint = expose({ run() {} });`,
     "main.mts": `import ports from "./dist/ports.cjs";
@@ -203,7 +204,7 @@ export const flow = provideFlow([ports]);`,
 
 test("CommonJS provider namespaces enumerate own exports while direct reads see hidden getters", async (t) => {
   const root = await workspace(t, "studio-own-commonjs-exports-");
-  const flowEntry = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+  const flowEntry = packageEntry("flow");
   await files(root, {
     "ports.cts": `import { expose } from ${JSON.stringify(flowEntry)};
 export const visible = expose({ run() {} });
@@ -548,7 +549,7 @@ test("CommonJS default aliases and barrels match Node and TypeScript interop", a
   ] as const) {
     await t.test(`${extension} ${form}`, async (subtest) => {
       const root = await workspace(subtest, "studio-commonjs-default-interop-");
-      const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+      const flow = packageEntry("flow");
       const suffix = extension === "mts" ? "mjs" : "cjs";
       const binding = 'import { default as ports } from "./ports.cjs";';
       const bridge =
@@ -621,7 +622,7 @@ test("CommonJS destructuring aliases control the final exports in the App", asyn
   ] as const) {
     await t.test(form, async (subtest) => {
       const root = await workspace(subtest, "studio-commonjs-destructured-alias-");
-      const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+      const flow = packageEntry("flow");
       await files(root, {
         "ports.cts": `import { expose } from ${JSON.stringify(flow)};
 export const endpoint = expose({ run() {} }); export const kept = expose({ run() {} }); ${mutation}`,
@@ -658,7 +659,7 @@ runApplication(defineApplication({ modules: [provideFlow([ports])] }));`,
 
 test("an imported module can change a shared CommonJS export before provideFlow", async (t) => {
   const root = await workspace(t, "studio-commonjs-shared-export-");
-  const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+  const flow = packageEntry("flow");
   await files(root, {
     "ports.cts": `import { expose } from ${JSON.stringify(flow)};
 exports.endpoint = expose({ run() {} }); exports.kept = expose({ run() {} });`,
@@ -825,7 +826,7 @@ test("CommonJS destructuring through an array binding or default preserves the e
   ] as const) {
     await t.test(name, async (subtest) => {
       const root = await workspace(subtest, "studio-commonjs-indirect-alias-");
-      const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+      const flow = packageEntry("flow");
       await files(root, {
         "ports.cts": `import { expose } from ${JSON.stringify(flow)};
 export const endpoint = expose({ run() {} }); export const kept = expose({ run() {} });
@@ -860,7 +861,7 @@ runApplication(defineApplication({ modules: [provideFlow([ports])] }));`,
 
 test("CommonJS input mutations are observed at the composition site", async (t) => {
   const root = await workspace(t, "studio-commonjs-observation-");
-  const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+  const flow = packageEntry("flow");
   await files(root, {
     "ports.cts": `import { expose } from ${JSON.stringify(flow)};
 export const endpoint = expose({ run() {} }); export const kept = expose({ run() {} });`,
@@ -923,7 +924,7 @@ console.log(graph.definitions.filter(node => node.roles.includes("root")).length
 
 test("CommonJS truthy markers and default-object mutations match TypeScript and Node", async (t) => {
   const root = await workspace(t, "studio-commonjs-default-mutation-");
-  const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+  const flow = packageEntry("flow");
   await files(root, {
     "ports.cts": `import { expose } from ${JSON.stringify(flow)};
 module.exports = exports = { __esModule: "yes" };
@@ -968,7 +969,7 @@ console.log(JSON.stringify(Object.keys(ports)));`,
 
 test("a CommonJS export of a variable that is given another later is what the variable held when it was exported", async (t) => {
   const root = await workspace(t, "studio-commonjs-let-export-");
-  const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+  const flow = packageEntry("flow");
   await files(root, {
     "ports.cts": `import { expose } from ${JSON.stringify(flow)};
 module.exports = exports = { __esModule: "yes" };
@@ -1015,7 +1016,7 @@ console.log(JSON.stringify(Object.keys(ports)));`,
 
 test("a CommonJS marker that a constant takes from a variable that is given another value later is read as Node reads it", async (t) => {
   const root = await workspace(t, "studio-commonjs-marker-variable-");
-  const flow = fileURLToPath(new URL("../../openknot-flow/dist/index.js", import.meta.url));
+  const flow = packageEntry("flow");
   await files(root, {
     // The constant holds what the variable held when it was read: `"yes"`, which is truthy.
     "ports.cts": `import { expose } from ${JSON.stringify(flow)};

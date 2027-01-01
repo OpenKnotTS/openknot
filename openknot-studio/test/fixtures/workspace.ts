@@ -1,9 +1,10 @@
 import type { Graph } from "../../src/graph.ts";
 import { stopAnalyses } from "../../src/plan-analysis.ts";
 import { discoveredKinds, withStaticTargets } from "../../src/static-graph.ts";
+import { linkPackages, packageEntry } from "./packages.ts";
 import { connectStudio, serverPath } from "./studio.ts";
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after } from "node:test";
@@ -32,10 +33,7 @@ export const moduleManifest = packageManifest({ type: "module" });
 /** A workspace in which the OpenKnot packages resolve to this checkout, in a new temporary folder. */
 async function preparedWorkspace(prefix: string) {
   const root = await mkdtemp(join(tmpdir(), prefix));
-  await mkdir(join(root, "node_modules/@openknot-ts"), { recursive: true });
-  for (const name of ["wire", "flow", "behavior"]) {
-    await symlink(join(repositoryPath, `openknot-${name}`), join(root, `node_modules/@openknot-ts/${name}`));
-  }
+  await linkPackages(root, "wire", "flow", "behavior");
   // The workspace is a package that declares what it links, and what is under it can use that.
   await writeFile(join(root, "package.json"), packageManifest());
   await writeFile(
@@ -60,26 +58,30 @@ export async function temporaryWorkspace(t: TestContext, prefix: string) {
   return root;
 }
 
-/**
- * Workspaces that a file of tests makes once for each key, by `make` (a repository, say, and what is read of it), and
- * a copy of each for every test that asks for it: the copy is the test's own, and is removed after the test. The
- * workspaces that were made are removed when the file's tests are done.
- */
-export function workspaceTemplates<T>(prefix: string, make: (root: string, key: string) => Promise<T>) {
+/** Workspaces that a file of tests makes once for each key, by `make` (a repository, say, and what is read of it), which no test changes. */
+export function sharedWorkspaces<T>(prefix: string, make: (root: string, key: string) => Promise<T>) {
   const made = new Map<string, Promise<{ root: string; made: T }>>();
   after(async () => {
-    for (const template of made.values()) {
-      await rm((await template).root, { recursive: true, force: true });
+    for (const workspace of made.values()) {
+      await rm((await workspace).root, { recursive: true, force: true });
     }
   });
-  return async (t: TestContext, key: string) => {
+  return (key: string) => {
     if (!made.has(key)) {
       made.set(
         key,
         preparedWorkspace(prefix).then(async (root) => ({ root, made: await make(root, key) })),
       );
     }
-    const template = await made.get(key)!;
+    return made.get(key)!;
+  };
+}
+
+/** The same, with a copy of the workspace for every test that asks for it: the copy is the test's own, and is removed after the test. */
+export function workspaceTemplates<T>(prefix: string, make: (root: string, key: string) => Promise<T>) {
+  const templates = sharedWorkspaces(prefix, make);
+  return async (t: TestContext, key: string) => {
+    const template = await templates(key);
     const root = await mkdtemp(join(tmpdir(), prefix));
     t.after(() => {
       stopAnalyses();
@@ -96,7 +98,7 @@ export const connectStudioIn = (cwd: string, capabilities?: object) =>
 
 /** Node can require these synchronous ESM files directly. The package exports are import-only. */
 export function commonJsApi(name: "flow" | "wire"): string {
-  return `require(${JSON.stringify(join(repositoryPath, `openknot-${name}/dist/index.js`))})`;
+  return `require(${JSON.stringify(packageEntry(name))})`;
 }
 
 export function commonJsExportTypes(file: string): Record<string, string> {

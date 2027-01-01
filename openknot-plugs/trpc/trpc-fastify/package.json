@@ -33,7 +33,9 @@
     "example": "node examples/trpc.ts"
   },
   "peerDependencies": {
+    "@openknot-ts/error-reporting": "workspace:^",
     "@openknot-ts/fastify-server": "workspace:^",
+    "@openknot-ts/tracing": "workspace:^",
     "@openknot-ts/trpc-context": "workspace:^",
     "@openknot-ts/trpc-router": "workspace:^",
     "@openknot-ts/wire": "workspace:^",
@@ -48,6 +50,7 @@
     "@openknot-ts/error-reporting": "workspace:*",
     "@openknot-ts/fastify-server": "workspace:*",
     "@openknot-ts/flow": "workspace:*",
+    "@openknot-ts/tracing": "workspace:*",
     "@openknot-ts/trpc-context": "workspace:*",
     "@openknot-ts/trpc-router": "workspace:*",
     "@openknot-ts/wire": "workspace:*",

@@ -34,23 +34,24 @@
     "example": "node examples/sqlite.ts"
   },
   "peerDependencies": {
-    "@openknot-ts/versioning": "workspace:^",
+    "@openknot-ts/behavior": "workspace:^",
     "@openknot-ts/drizzle-writer": "workspace:^",
+    "@openknot-ts/versioning": "workspace:^",
     "@openknot-ts/wire": "workspace:^"
   },
   "dependencies": {
     "drizzle-orm": "catalog:"
   },
   "devDependencies": {
+    "@openknot-ts/behavior": "workspace:*",
+    "@openknot-ts/drizzle-uow": "workspace:*",
+    "@openknot-ts/drizzle-writer": "workspace:*",
+    "@openknot-ts/flow": "workspace:*",
     "@openknot-ts/versioning": "workspace:*",
     "@openknot-ts/wire": "workspace:*",
-    "@openknot-ts/behavior": "workspace:*",
     "@types/node": "catalog:",
-    "typescript": "catalog:",
-    "pg": "catalog:",
     "@types/pg": "catalog:",
-    "@openknot-ts/drizzle-uow": "workspace:*",
-    "@openknot-ts/flow": "workspace:*",
-    "@openknot-ts/drizzle-writer": "workspace:*"
+    "pg": "catalog:",
+    "typescript": "catalog:"
   }
 }

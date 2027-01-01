@@ -4,6 +4,7 @@ import { restNodeAnswer } from "@openknot-ts/knot-rest";
 import type { RestBodyOptions } from "@openknot-ts/knot-rest";
 import { providePlugs, unit } from "@openknot-ts/wire";
 import type { Requirements } from "@openknot-ts/wire";
+import { Readable } from "node:stream";
 
 /** A native plugin for the Fastify host serving the selected REST routes; other plugins' own routes take precedence. */
 export function fastifyRestPlugin<const R extends Requirements = {}>(
@@ -19,10 +20,13 @@ export function fastifyRestPlugin<const R extends Requirements = {}>(
         instance.removeAllContentTypeParsers();
         instance.addContentTypeParser("*", (_request, _payload, done) => done(null));
         instance.all("/*", async (request, reply) => {
-          const { status, headers, body } = await answer(request.raw, reply.raw);
+          const { status, headers, cookies, body } = await answer(request.raw, reply.raw);
+          if (reply.sent && body instanceof Readable) {
+            body.destroy();
+          }
           return reply
             .code(status)
-            .headers(headers ?? {})
+            .headers({ ...headers, ...(cookies === undefined ? {} : { "set-cookie": [...cookies] }) })
             .send(body);
         });
       },

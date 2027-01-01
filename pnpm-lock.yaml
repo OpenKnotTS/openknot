@@ -1297,6 +1297,9 @@ importers:
 
   openknot-plugs/knot/knot-rest:
     dependencies:
+      '@openknot-ts/knot-cors':
+        specifier: workspace:^
+        version: link:../knot-cors
       '@standard-schema/spec':
         specifier: 'catalog:'
         version: 1.1.0
@@ -1991,6 +1994,10 @@ importers:
         version: 8.19.0
 
   openknot-plugs/trpc/trpc-context:
+    dependencies:
+      '@openknot-ts/knot-cors':
+        specifier: workspace:^
+        version: link:../../knot/knot-cors
     devDependencies:
       '@openknot-ts/behavior':
         specifier: workspace:*

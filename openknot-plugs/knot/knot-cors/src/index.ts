@@ -1,6 +1,10 @@
+import { list, originForm } from "./origins.ts";
 import type { Requirements, RequirementsOptions, Resolved, ResolvedReferences } from "@openknot-ts/wire";
 import { config, unit } from "@openknot-ts/wire";
 import { z } from "zod";
+
+export { headerOf, isToken, parseCookies } from "./headers.ts";
+export { httpOriginConfig, isForged } from "./origins.ts";
 
 export interface CorsPolicy {
   /** The origins whose pages may read the responses, such as `https://app.example.com`; `*` is every origin. */
@@ -12,13 +16,6 @@ export interface CorsPolicy {
   /** How long a browser keeps a preflight's answer. */
   readonly maxAgeSeconds?: number | undefined;
 }
-
-const list = z.string().transform((value) =>
-  value
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter((entry) => entry !== ""),
-);
 
 /** Read only when `httpCors` is selected, which must then name its origins. */
 export const httpCorsConfig = config({
@@ -52,9 +49,7 @@ function cors({ origins, credentials = false, exposedHeaders = [], maxAgeSeconds
   if (origins === "*" && credentials) {
     throw new TypeError("CORS with credentials needs named origins: browsers refuse them with '*'.");
   }
-  // A browser sends scheme, host and port only, so any other form would never match.
-  const malformed =
-    origins === "*" ? undefined : origins.find((origin) => !/^[a-z][a-z\d+.-]*:\/\/[^/\sA-Z]+$/.test(origin));
+  const malformed = origins === "*" ? undefined : origins.find((origin) => !originForm.test(origin));
   if (malformed !== undefined) {
     throw new TypeError(`The CORS origin '${malformed}' must look like https://app.example.com.`);
   }

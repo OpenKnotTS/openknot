@@ -22,7 +22,7 @@ export const application = defineApplication({ modules: [behavior, flow, io, tra
 ## Behavior
 
 - Works on `IncomingMessage` and `ServerResponse` directly.
-- Reads a body only for routes that take one: requires `application/json` and enforces `REST_MAX_BODY_SIZE` from `content-length` and while streaming. 413 and 415 close the connection, because the rest of the body stays unread.
+- Reads a body only for routes that take one, as the route takes it, and enforces the route's limit or `REST_MAX_BODY_SIZE` from `content-length` and while streaming. A body that is refused, or left unread halfway, closes the connection.
 - The request's signal aborts when the response closes early, so a client that goes away cancels its execution and rolls its work back. A stopping host still answers what it admitted.
 - A request that a native middleware has already answered, such as a timeout that does not wait for the route, keeps that answer.
 
@@ -46,4 +46,4 @@ A custom handler does not bind the shared `httpHandler`, so several native serve
 pnpm --filter @openknot-ts/knot-rest-http-node example
 ```
 
-[test/http.test.ts](test/http.test.ts) runs on a real host: status codes, limits, a client disconnect that leaves no published or retained work, and a request admitted before stop that is still answered.
+[test/content.test.ts](test/content.test.ts) runs the [suite of every host](../knot-rest/test/content-tests.ts) on a real one: cookies, redirects, file downloads, streams and uploads; [test/http.test.ts](test/http.test.ts) status codes, limits, a client disconnect that leaves no published or retained work, and a request admitted before stop that is still answered.

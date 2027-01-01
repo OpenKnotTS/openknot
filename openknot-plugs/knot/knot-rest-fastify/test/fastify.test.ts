@@ -3,17 +3,19 @@ import { error, failure, success } from "@openknot-ts/behavior";
 import type { ErrorReport } from "@openknot-ts/error-reporting";
 import { errorReporter } from "@openknot-ts/error-reporting/wire";
 import type { FastifyPlugin } from "@openknot-ts/fastify-server";
-import { fastifyHttp, fastifyPlugins, fastifyServer } from "@openknot-ts/fastify-server";
+import { fastifyHttp, fastifyHttpServer, fastifyPlugins, fastifyServer } from "@openknot-ts/fastify-server";
 import { command, expose, publisher, query } from "@openknot-ts/flow";
 import { provideFlow } from "@openknot-ts/flow/wire";
 import { restRoutes } from "@openknot-ts/knot-rest";
 import type { LogRecord } from "@openknot-ts/logging";
 import { logging } from "@openknot-ts/logging/wire";
 import { config, defineApplication, plug, providePlugs, runApplication, unit } from "@openknot-ts/wire";
+import fastify from "fastify";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import type { IncomingMessage } from "node:http";
 import { request } from "node:http";
+import { connect as connectHttp2 } from "node:http2";
 import { connect } from "node:net";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
@@ -314,6 +316,47 @@ test("a client that goes away while it uploads is answered as cancelled and repo
       [],
     );
   } finally {
+    await app.stop();
+  }
+});
+
+test("over HTTP/2 a page of the application's own origin writes, and a body above the limit answers 413", async () => {
+  const server = fastifyHttpServer({
+    create: () => fastify({ http2: true }),
+    listen: () => ({ port: 0, host: "127.0.0.1" }),
+  });
+  const warnings: Error[] = [];
+  const warned = (warning: Error) => void warnings.push(warning);
+  process.on("warning", warned);
+  const app = await runApplication(
+    defineApplication({
+      modules: [providePlugs([server, roleRoutes]), restFastify, provideFlow([createRole, getRole])],
+    }),
+    { env: { REST_MAX_BODY_SIZE: "64" }, stopOn: [] },
+  );
+  const { origin } = new URL(app.resolve(server).url);
+  const client = connectHttp2(origin);
+  const status = async (from: string, name: string) => {
+    const stream = client.request({
+      ":method": "POST",
+      ":path": "/roles",
+      "content-type": "application/json",
+      origin: from,
+    });
+    stream.end(JSON.stringify({ name }));
+    const [headers] = (await once(stream, "response")) as [{ readonly ":status"?: number }];
+    stream.close();
+    return headers[":status"];
+  };
+  try {
+    assert.equal(await status(origin, "admin"), 201);
+    assert.equal(await status("http://evil.example", "admin"), 403);
+    assert.equal(await status(origin, "x".repeat(100)), 413);
+    await setTimeout(0);
+    assert.deepEqual(warnings, []);
+  } finally {
+    process.off("warning", warned);
+    client.close();
     await app.stop();
   }
 });

@@ -1,9 +1,14 @@
+import type { RestBodyRequest } from "./body.ts";
+import { valuesOf } from "./body.ts";
 import type { Issue } from "./errors.ts";
-import { InvalidInput, RestBodyError } from "./errors.ts";
+import { CrossOriginRequest, InvalidInput, RestBodyError } from "./errors.ts";
+import type { RestResponse } from "./response.ts";
+import { json, respondWith, withHead } from "./response.ts";
 import type { CompiledRoute, RestHeaders, RouteRequest } from "./routes.ts";
-import { declaredRestRoutes } from "./routes.ts";
+import { declaredRestRoutes, isRecord } from "./routes.ts";
 import type { UnattendedFailures } from "@openknot-ts/error-reporting";
 import { ActorAuthenticationError, InputCancelledError, InputUnavailableError } from "@openknot-ts/flow";
+import { headerOf, httpOriginConfig, isForged, parseCookies } from "@openknot-ts/knot-cors";
 import { propagationFields } from "@openknot-ts/tracing";
 import { config, unit } from "@openknot-ts/wire";
 import type { Requirements, RequirementsOptions, Resolved, ResolvedReferences } from "@openknot-ts/wire";
@@ -52,29 +57,15 @@ export interface RestRequest {
   readonly path: string;
   readonly query: URLSearchParams;
   readonly headers: RestHeaders;
-  /** Reads and parses the JSON body; called only by routes that take a body. */
-  readonly readBody: () => Promise<unknown>;
+  /** Reads the body as its route takes it; called only by routes that take one. */
+  readonly readBody: (body: RestBodyRequest) => Promise<unknown>;
   /** Aborts only when the client goes away, so admitted requests drain while the host stops. */
   readonly signal: AbortSignal;
 }
 
-/** What an adapter writes natively; a body is already serialized JSON. */
-export interface RestResponse {
-  readonly status: number;
-  readonly headers?: Readonly<Record<string, string>>;
-  readonly body?: string;
-}
-
-const jsonContentType = /^application\/json\s*(;|$)/i;
-
 /** Header lookup over a Node-style header record, as Node's and Fastify's requests carry it. */
-export function restHeaders(headers: Readonly<Record<string, string | readonly string[] | undefined>>): RestHeaders {
-  return {
-    get: (name) => {
-      const value = headers[name.toLowerCase()];
-      return typeof value === "string" || value === undefined ? value : value.join(", ");
-    },
-  };
+export function restHeaders(headers: Parameters<typeof headerOf>[0]): RestHeaders {
+  return { get: headerOf(headers) };
 }
 
 /**
@@ -84,40 +75,6 @@ export function restHeaders(headers: Readonly<Record<string, string | readonly s
 export function restUrl(target: string): URL {
   const origin = "http://localhost";
   return new URL(target.startsWith("/") ? `${origin}${target}` : target, origin);
-}
-
-/**
- * Reads a JSON body of at most `limit` bytes from the host's native byte stream, rejecting with `RestBodyError`
- * before a declared length above the limit is read and as soon as the bytes read exceed it.
- */
-export async function readJsonBody(
-  headers: RestHeaders,
-  chunks: AsyncIterable<Uint8Array> | null,
-  limit: number,
-): Promise<unknown> {
-  if (!jsonContentType.test(headers.get("content-type") ?? "")) {
-    throw RestBodyError(415, "The body must be application/json.");
-  }
-  if (Number(headers.get("content-length") ?? 0) > limit) {
-    throw RestBodyError(413, "The body is too large.");
-  }
-  // Decoded as it arrives; a streaming decoder keeps characters split across chunks whole.
-  const decoder = new TextDecoder();
-  let text = "";
-  let size = 0;
-  for await (const chunk of chunks ?? []) {
-    size += chunk.byteLength;
-    if (size > limit) {
-      throw RestBodyError(413, "The body is too large.");
-    }
-    text += decoder.decode(chunk, { stream: true });
-  }
-  text += decoder.decode();
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw RestBodyError(400, "The body is not valid JSON.");
-  }
 }
 
 export interface RestRouter {
@@ -188,19 +145,6 @@ function candidates(
   return found;
 }
 
-function json(status: number, body: unknown): RestResponse {
-  return { status, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
-}
-
-function queryOf(query: URLSearchParams): Readonly<Record<string, string | readonly string[]>> {
-  const values: Record<string, string | readonly string[]> = {};
-  for (const key of new Set(query.keys())) {
-    const all = query.getAll(key);
-    values[key] = all.length === 1 ? all[0]! : all;
-  }
-  return values;
-}
-
 function issuesOf(issues: readonly StandardSchemaV1.Issue[]): readonly Issue[] {
   return issues.map(({ message, path }) =>
     path === undefined
@@ -209,22 +153,22 @@ function issuesOf(issues: readonly StandardSchemaV1.Issue[]): readonly Issue[] {
   );
 }
 
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 async function inputOf(
   route: CompiledRoute,
   schema: StandardSchemaV1,
   params: Readonly<Record<string, string>>,
   query: Readonly<Record<string, unknown>>,
   request: RestRequest,
+  refused: (error: unknown) => void,
 ): Promise<unknown> {
-  const source = bodyMethods.has(route.method) ? await request.readBody() : query;
+  const { body: type, maxBodySize } = route;
+  const body = bodyMethods.has(route.method) ? await request.readBody({ type, maxBodySize, refused }) : undefined;
+  // An upload has no fields of its own: the query names it.
+  const source = body === undefined ? query : type === "stream" ? { ...query, body } : body;
   let data = source;
   if (route.params.length > 0) {
     if (!isRecord(source)) {
-      throw InvalidInput("A route with path parameters takes a JSON object.");
+      throw InvalidInput("A route with path parameters takes an object.");
     }
     const shared = route.params.filter((name) => name in source);
     if (shared.length > 0) {
@@ -239,15 +183,18 @@ async function inputOf(
   return result.value;
 }
 
-async function actorOf(route: CompiledRoute, request: RestRequest): Promise<unknown> {
+const tokenOf = (headers: RestHeaders): string | undefined => bearer.exec(headers.get("authorization") ?? "")?.[1];
+
+async function actorOf(route: CompiledRoute, { headers, cookies }: RouteRequest, signal: AbortSignal) {
   if (route.resolve === undefined) {
     return undefined;
   }
-  const token = bearer.exec(request.headers.get("authorization") ?? "")?.[1];
-  if (token === undefined) {
+  const token = tokenOf(headers) ?? (route.cookie === undefined ? undefined : cookies[route.cookie]);
+  // A cookie that was emptied is no credential either.
+  if (!token) {
     throw ActorAuthenticationError();
   }
-  const actor = await route.resolve(token, { signal: request.signal });
+  const actor = await route.resolve(token, { signal });
   if (actor === undefined || actor === null) {
     throw ActorAuthenticationError();
   }
@@ -271,13 +218,14 @@ function propagationOf(route: CompiledRoute, headers: RestHeaders): Readonly<Rec
 /** What the route's exposure is invoked with: the request's input, guard inputs, signal, actor and trace context. */
 async function invocationOf(
   route: CompiledRoute,
-  params: Readonly<Record<string, string>>,
+  view: RouteRequest,
   actor: unknown,
   request: RestRequest,
+  refused: (error: unknown) => void,
 ): Promise<object> {
-  const query = queryOf(request.query);
-  const view: RouteRequest = { params, query, headers: request.headers };
-  const input = route.input === undefined ? undefined : await inputOf(route, route.input, params, query, request);
+  const { params, query } = view;
+  const input =
+    route.input === undefined ? undefined : await inputOf(route, route.input, params, query, request, refused);
   return {
     ...route.guards?.(view),
     input,
@@ -288,7 +236,15 @@ async function invocationOf(
   };
 }
 
-async function responseOf(route: CompiledRoute, result: unknown): Promise<RestResponse> {
+async function responseOf(
+  route: CompiledRoute,
+  result: unknown,
+  view: RouteRequest,
+  request: RestRequest,
+): Promise<RestResponse> {
+  if (route.respond !== undefined) {
+    return respondWith(route, route.respond(result as never, view), request);
+  }
   let value = result;
   if (route.output !== undefined) {
     const checked = await route.output["~standard"].validate(value);
@@ -321,6 +277,9 @@ function mapped(route: CompiledRoute, cause: unknown, origin: Origin): RestRespo
         ...("issues" in cause ? { issues: cause.issues } : {}),
       });
     }
+    if (CrossOriginRequest.is(cause)) {
+      return json(403, { type: cause.type, message: cause.message });
+    }
   }
   if (ActorAuthenticationError.is(cause)) {
     const body = JSON.stringify({ type: cause.type, message: cause.message });
@@ -337,11 +296,11 @@ function mapped(route: CompiledRoute, cause: unknown, origin: Origin): RestRespo
     return json(handling, { type, message: (cause as Error).message });
   }
   if (handling !== undefined) {
-    const { status, body } = handling(cause as never);
+    const { status, body, ...head } = handling(cause as never);
     if (!Number.isInteger(status) || status < 400 || status > 599) {
       throw new TypeError(`REST route '${route.name}' mapped '${type}' to an invalid status.`);
     }
-    return body === undefined ? { status } : json(status, body);
+    return withHead(body === undefined ? { status } : json(status, body), head);
   }
   return undefined;
 }
@@ -372,7 +331,7 @@ export function restFailure(failures: UnattendedFailures, failure: unknown): Res
   return json(500, { type: "InternalError" });
 }
 
-function createRouter(routes: readonly CompiledRoute[]): RestRouter {
+function createRouter(routes: readonly CompiledRoute[], trustedOrigins: readonly string[]): RestRouter {
   const root = node();
   for (const route of routes) {
     insert(root, route);
@@ -399,21 +358,36 @@ function createRouter(routes: readonly CompiledRoute[]): RestRouter {
         return { status: 405, headers: { allow: [...allowed].join(", ") } };
       }
       const route = match.node.routes.get(method)!;
+      const view: RouteRequest = {
+        params: match.params,
+        query: valuesOf(request.query),
+        headers: request.headers,
+        cookies: parseCookies(request.headers.get("cookie")),
+      };
       // While the client's signal is aborted, a failure to read its request or resolve its actor is that cancellation, as
       // Flow's plug calls are.
       const received = (cause: unknown) =>
         request.signal.aborted ? InputCancelledError(request.signal.reason) : cause;
+      const header = (name: string) => request.headers.get(name);
+      // A page must be given a bearer token to send it, which proves what a browser's cookies do not.
+      if (tokenOf(request.headers) === undefined && isForged({ method, header }, trustedOrigins)) {
+        return failed(route, CrossOriginRequest(), "router");
+      }
       let actor: unknown;
       try {
-        actor = await actorOf(route, request);
+        actor = await actorOf(route, view, request.signal);
       } catch (cause) {
         // The resolver is a plug: its failure answers as an execution's does, by the credential's 401, 499, 503 or the
         // route's mapping, but never takes the answers only the router and its adapter raise, such as the input's 400.
         return failed(route, received(cause), "resolver");
       }
       let invocation: object;
+      let refusal: unknown;
+      const refused = (error: unknown) => {
+        refusal = error;
+      };
       try {
-        invocation = await invocationOf(route, match.params, actor, request);
+        invocation = await invocationOf(route, view, actor, request, refused);
       } catch (cause) {
         return failed(route, received(cause), "router");
       }
@@ -421,12 +395,18 @@ function createRouter(routes: readonly CompiledRoute[]): RestRouter {
       try {
         value = await route.invoke(invocation);
       } catch (cause) {
-        // Not caught again below: an unmapped failure of the execution answers 500, and one that only a mapping raises,
-        // as a mapping that throws or maps to an invalid status, rejects to the host.
-        return failed(route, cause, "execution");
+        if (refusal === undefined || request.signal.aborted) {
+          // Not caught again below: an unmapped failure of the execution answers 500, and one that only a mapping
+          // raises, as a mapping that throws or maps to an invalid status, rejects to the host.
+          return failed(route, cause, "execution");
+        }
+      }
+      // The upload was cut off, whatever the plug that read it made of that.
+      if (refusal !== undefined) {
+        return failed(route, refusal, "router");
       }
       try {
-        return await responseOf(route, value);
+        return await responseOf(route, value, view, request);
       } catch (cause) {
         return failed(route, cause, "router");
       }
@@ -436,11 +416,11 @@ function createRouter(routes: readonly CompiledRoute[]): RestRouter {
 
 /** Merges the selected route sets; overlapping routes fail startup with both names. */
 export const restRouter = unit({
-  requirements: { routes: declaredRestRoutes },
-  factory: ({ routes }): RestRouter => {
+  requirements: { routes: declaredRestRoutes, origins: httpOriginConfig },
+  factory: ({ routes, origins }): RestRouter => {
     if (routes.length === 0) {
       throw new Error("Declare at least one restRoutes() in the selected modules.");
     }
-    return createRouter(routes.flat());
+    return createRouter(routes.flat(), origins.HTTP_TRUSTED_ORIGINS);
   },
 });

@@ -40,6 +40,7 @@
     "@openknot-ts/wire": "workspace:^"
   },
   "dependencies": {
+    "@openknot-ts/knot-cors": "workspace:^",
     "@standard-schema/spec": "catalog:",
     "zod": "catalog:"
   },

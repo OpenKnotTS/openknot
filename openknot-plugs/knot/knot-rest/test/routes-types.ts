@@ -1,3 +1,4 @@
+import type { RestUpload } from "../src/index.ts";
 import { restRoutes } from "../src/index.ts";
 import { error, failure, success } from "@openknot-ts/behavior";
 import { ActorAuthenticationError, command, expose, guard, query } from "@openknot-ts/flow";
@@ -245,6 +246,8 @@ restRoutes({
     InvalidInput: 409,
     // @ts-expect-error The adapters' body failure is the framework's.
     RestBodyError: 409,
+    // @ts-expect-error The router answers it itself.
+    CrossOriginRequest: 409,
     // @ts-expect-error The actor resolution failure is the framework's.
     ActorAuthenticationError: 409,
     // @ts-expect-error A cancelled input is the framework's.
@@ -370,3 +373,43 @@ restRoutes({
 
 // @ts-expect-error A route has no option of another name.
 restRoutes({ port: getState, routes: { get: "/state", stauts: 201 } });
+
+// `respond` reads the exposure's own value and answers with headers, cookies and one kind of content.
+restRoutes({
+  port: roles,
+  authenticate: { cookie: "session" },
+  routes: {
+    findRole: {
+      get: "/roles/:id",
+      input: byId,
+      respond: (role, request) => {
+        const id: string = role.id;
+        const theme: string | undefined = request.cookies.theme;
+        // @ts-expect-error The value is the exposure's.
+        void role.name;
+        return { headers: { "cache-control": "no-cache" }, cookies: [{ name: "last", value: id }], body: theme };
+      },
+    },
+    listRoles: { get: "/roles", input: byPage, authenticate: false, respond: () => ({ content: new Blob([]) }) },
+  },
+});
+
+restRoutes({
+  port: findRole,
+  // @ts-expect-error `respond` replaces the output schema.
+  routes: { get: "/roles/:id", input: byId, output: roleOutput, respond: (role) => ({ body: role }) },
+});
+// @ts-expect-error Content is a Blob or a stream of bytes.
+restRoutes({ port: findRole, routes: { get: "/roles/:id", input: byId, respond: () => ({ content: "text" }) } });
+// @ts-expect-error A cookie credential names its cookie.
+restRoutes({ port: getState, authenticate: { cookies: "session" }, routes: { get: "/state" } });
+
+const store = expose({
+  handler: command<{ readonly id: string; readonly body: { readonly content: ReadableStream<Uint8Array> } }>()({
+    run: () => success(),
+  }),
+});
+const uploaded = z.object({ id: z.string(), body: z.custom<RestUpload>() });
+restRoutes({ port: store, routes: { put: "/files/:id", input: uploaded, body: "stream", maxBodySize: 1024 } });
+// @ts-expect-error A body is JSON, a form or a stream.
+restRoutes({ port: store, routes: { put: "/files/:id", input: uploaded, body: "xml" } });

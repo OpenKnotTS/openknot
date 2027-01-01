@@ -35,7 +35,7 @@ function integer(maximum = Number.MAX_SAFE_INTEGER) {
     .pipe(z.int({ error }).min(0, { error }).max(maximum, { error }));
 }
 
-/** Explicit environment values override native options; unset tuning keeps Bun's defaults. */
+/** Explicit environment values override native options; unset tuning keeps the host's defaults. */
 export const httpConfig = config({
   PORT: integer(65_535).optional(),
   HTTP_HOST: z.string().regex(/\S/, "must not be empty").optional(),
@@ -163,16 +163,19 @@ async function listenBunHttpServer<Data, Route extends string>(
   const websocket =
     nativeWebSocket === undefined ? undefined : trackedWebSocket(reportedWebSocket(nativeWebSocket, report), sockets);
 
+  // Bun counts the time that a handler works as idle, and gives it 10 seconds. This is the longest that it takes.
+  const idleTimeout = settings?.HTTP_IDLE_TIMEOUT_SECONDS ?? options.idleTimeout ?? 255;
+
   const native = Bun.serve<Data, Route>({
     development: false,
     ...options,
+    idleTimeout,
     ...(settings !== undefined && options.unix === undefined
       ? {
           port: settings.PORT ?? options.port ?? 3000,
           hostname: settings.HTTP_HOST ?? options.hostname ?? "127.0.0.1",
         }
       : {}),
-    ...(settings?.HTTP_IDLE_TIMEOUT_SECONDS === undefined ? {} : { idleTimeout: settings.HTTP_IDLE_TIMEOUT_SECONDS }),
     ...(settings?.HTTP_MAX_REQUEST_BODY_SIZE === undefined
       ? {}
       : { maxRequestBodySize: settings.HTTP_MAX_REQUEST_BODY_SIZE }),
@@ -184,7 +187,7 @@ async function listenBunHttpServer<Data, Route extends string>(
         ? new Response("Internal Server Error", { status: 500 })
         : options.error.call(this, error);
     },
-    fetch(request, server) {
+    async fetch(request, server) {
       if (stopping) {
         return new Response("Service Unavailable", { status: 503 });
       }
@@ -192,7 +195,17 @@ async function listenBunHttpServer<Data, Route extends string>(
         return new Response("Bad Request", { status: 400 });
       }
 
-      return dispatch.call(server, request, server);
+      let response: Response | void | undefined;
+      try {
+        response = await dispatch.call(server, request, server);
+        return response;
+      } finally {
+        // A handler that works for longer stops the timeout with `server.timeout(request, 0)`. Bun would leave it so for
+        // the connection's next wait; only an answer that closes its connection has no such wait.
+        if (response?.headers.get("connection") !== "close") {
+          server.timeout(request, idleTimeout);
+        }
+      }
     },
     // fetch is supplied by DI independently of the native WebSocket/route option union.
   } as Serve.Options<Data, Route>);

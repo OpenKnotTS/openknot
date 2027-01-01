@@ -1,6 +1,7 @@
-import type { RestRequest } from "../src/index.ts";
+import { readJsonBody } from "../src/body.ts";
+import type { RestRequest, RestResponse } from "../src/index.ts";
 import { RestBodyError, restRouter, restRoutes } from "../src/index.ts";
-import { readJsonBody, restFailure, restHeaders } from "../src/router.ts";
+import { restFailure, restHeaders } from "../src/router.ts";
 import { error, failure, success } from "@openknot-ts/behavior";
 import type { ErrorReport } from "@openknot-ts/error-reporting";
 import { errorReporter } from "@openknot-ts/error-reporting/wire";
@@ -155,6 +156,12 @@ function request(
   };
 }
 
+/** The text of an answer in JSON, which is not a file or a stream. */
+function textOf({ body = "" }: RestResponse): string {
+  assert.ok(typeof body === "string");
+  return body;
+}
+
 const authorized = { authorization: "Bearer good", "x-access": "allow" };
 
 test("routes answer with their exposure's value, status and input from path, query and body", async () => {
@@ -201,25 +208,25 @@ test("input, authentication and guard inputs are checked before the exposure run
     const router = app.resolve(restRouter);
     const invalid = await router.handle(request("POST", "/roles", { body: { name: "" }, headers: authorized }));
     assert.equal(invalid.status, 400);
-    assert.deepEqual(JSON.parse(invalid.body!), {
+    assert.deepEqual(JSON.parse(textOf(invalid)), {
       type: "InvalidInput",
       message: "The input is invalid.",
-      issues: [{ message: JSON.parse(invalid.body!).issues[0].message, path: ["name"] }],
+      issues: [{ message: JSON.parse(textOf(invalid)).issues[0].message, path: ["name"] }],
     });
     const shared = await router.handle(request("PUT", "/roles/r1", { body: { id: "r2", name: "x" } }));
     assert.equal(shared.status, 400);
-    assert.match(JSON.parse(shared.body!).message, /'id' is both a path parameter and a request field/);
+    assert.match(JSON.parse(textOf(shared)).message, /'id' is both a path parameter and a request field/);
     assert.equal((await router.handle(request("PUT", "/roles/r1", { body: ["x"] }))).status, 400);
     for (const headers of [{}, { authorization: "Basic good" }, { authorization: "Bearer bad" }]) {
       const denied = await router.handle(request("POST", "/roles", { body: { name: "admin" }, headers }));
-      assert.deepEqual([denied.status, JSON.parse(denied.body!).type], [401, "ActorAuthenticationError"]);
+      assert.deepEqual([denied.status, JSON.parse(textOf(denied)).type], [401, "ActorAuthenticationError"]);
       assert.equal(denied.headers?.["www-authenticate"], "Bearer");
     }
     const forbidden = await router.handle(
       request("POST", "/roles", { body: { name: "admin" }, headers: { authorization: "Bearer good" } }),
     );
     assert.deepEqual(
-      [forbidden.status, JSON.parse(forbidden.body!)],
+      [forbidden.status, JSON.parse(textOf(forbidden))],
       [403, { type: "AccessDenied", message: "AccessDenied" }],
     );
   } finally {
@@ -250,12 +257,12 @@ test("errors answer through the route's map and framework defaults, without inte
   const router = app.resolve(restRouter);
   try {
     const taken = await router.handle(request("POST", "/roles", { body: { name: "taken" }, headers: authorized }));
-    assert.deepEqual([taken.status, JSON.parse(taken.body!)], [409, { taken: "taken" }]);
+    assert.deepEqual([taken.status, JSON.parse(textOf(taken))], [409, { taken: "taken" }]);
     const internal = await router.handle(request("POST", "/roles", { body: { name: "explode" }, headers: authorized }));
     assert.deepEqual([internal.status, internal.body], [500, JSON.stringify({ type: "InternalError" })]);
     const conflict = await router.handle(request("PUT", "/roles/r1", { body: { name: "x" } }));
     assert.deepEqual(
-      [conflict.status, JSON.parse(conflict.body!)],
+      [conflict.status, JSON.parse(textOf(conflict))],
       [409, { type: "WriteConflict", message: "Write conflict on r1" }],
     );
     // A typed error a plug threw and no route maps answers 500 without its message. Flow has already reported it,
@@ -278,7 +285,7 @@ test("errors answer through the route's map and framework defaults, without inte
     assert.deepEqual(await router.handle(request("PUT", "/roles/r1", { body: tooLarge })), { status: 413 });
     const malformed = await router.handle(request("PUT", "/roles/r1", { body: RestBodyError(400, "malformed JSON") }));
     assert.deepEqual(
-      [malformed.status, JSON.parse(malformed.body!)],
+      [malformed.status, JSON.parse(textOf(malformed))],
       [400, { type: "InvalidInput", message: "malformed JSON" }],
     );
     const controller = new AbortController();
@@ -389,7 +396,7 @@ test("an exposure's own error named like one of Flow's is declared and mapped li
     try {
       const answered = await app.resolve(restRouter).handle(request("POST", "/clashing"));
       assert.deepEqual(
-        [answered.status, JSON.parse(answered.body!)],
+        [answered.status, JSON.parse(textOf(answered))],
         [409, { type: "UnitOfWorkError", message: "declared by the exposure" }],
       );
     } finally {
@@ -434,10 +441,10 @@ test("the router answers a failed credential and an exposure's own input error, 
   try {
     const router = app.resolve(restRouter);
     const unauthorized = await router.handle(request("POST", "/guarded"));
-    assert.deepEqual([unauthorized.status, JSON.parse(unauthorized.body!).type], [401, "ActorAuthenticationError"]);
+    assert.deepEqual([unauthorized.status, JSON.parse(textOf(unauthorized)).type], [401, "ActorAuthenticationError"]);
     const authored = await router.handle(request("POST", "/declaring"));
     assert.deepEqual(
-      [authored.status, JSON.parse(authored.body!)],
+      [authored.status, JSON.parse(textOf(authored))],
       [400, { type: "InvalidInput", message: "declared by the exposure" }],
     );
     const lookalike = request("POST", "/resolved", { headers: { authorization: "Bearer lookalike" } });

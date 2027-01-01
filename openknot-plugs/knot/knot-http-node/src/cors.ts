@@ -1,7 +1,7 @@
 import type { HttpMiddleware } from "./handler.ts";
 import { httpMiddleware } from "./handler.ts";
 import type { CorsOptions } from "@openknot-ts/knot-cors";
-import { corsAnswer } from "@openknot-ts/knot-cors";
+import { corsAnswer, headerOf } from "@openknot-ts/knot-cors";
 import type { Requirements } from "@openknot-ts/wire";
 import { providePlugs, unit } from "@openknot-ts/wire";
 
@@ -13,13 +13,7 @@ export function nodeCorsMiddleware<const R extends Requirements = {}>(options: C
     factory:
       ({ answer }): HttpMiddleware =>
       (request, response, next) => {
-        const { preflight, vary, headers } = answer({
-          method: request.method,
-          header: (name) => {
-            const value = request.headers[name];
-            return Array.isArray(value) ? value.join(", ") : value;
-          },
-        });
+        const { preflight, vary, headers } = answer({ method: request.method, header: headerOf(request.headers) });
         if (vary !== undefined) {
           response.appendHeader("vary", vary);
         }

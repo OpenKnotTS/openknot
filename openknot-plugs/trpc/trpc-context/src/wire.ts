@@ -4,10 +4,11 @@ import { actorAuthentication, createTrpcContext } from "./index.ts";
 import { unattendedFailures } from "@openknot-ts/error-reporting/wire";
 import type { ExecutionActor } from "@openknot-ts/flow";
 import { executionActorResolver } from "@openknot-ts/flow/wire";
+import { headerOf, httpOriginConfig, isForged, isToken, parseCookies } from "@openknot-ts/knot-cors";
 import { trace } from "@openknot-ts/tracing/wire";
 import type { Provider, ResolvedReferences } from "@openknot-ts/wire";
 import { optional, providePlugs, unit } from "@openknot-ts/wire";
-import type { TRPCError } from "@trpc/server";
+import { TRPCError } from "@trpc/server";
 
 /** Keep application actor augmentation intact across declaration emission. */
 export interface TrpcAuthenticationMiddleware extends ActorAuthenticationMiddleware<ExecutionActor> {}
@@ -23,6 +24,36 @@ export const trpcAuthentication = unit({
   requirements: { resolve: executionActorResolver },
   factory: ({ resolve }): TrpcAuthenticationMiddleware => actorAuthentication(resolve),
 });
+
+type CookieRequirements = {
+  readonly resolve: typeof executionActorResolver;
+  readonly origins: typeof httpOriginConfig;
+};
+
+/**
+ * `trpcAuthentication` that also takes the token from this cookie, when the request names none itself. A browser sends a
+ * cookie by itself, so a mutation or a WebSocket that it authenticates must come from the application's own pages or
+ * from `HTTP_TRUSTED_ORIGINS`.
+ */
+export function trpcCookieAuthentication(
+  cookie: string,
+): Provider<TrpcAuthenticationMiddleware, ResolvedReferences<CookieRequirements>, "unit", CookieRequirements> {
+  if (!isToken(cookie)) {
+    throw new TypeError("trpcCookieAuthentication() requires the name of a cookie.");
+  }
+  return unit({
+    requirements: { resolve: executionActorResolver, origins: httpOriginConfig },
+    factory: ({ resolve, origins }): TrpcAuthenticationMiddleware =>
+      actorAuthentication(resolve, ({ method, headers }) => {
+        const header = headerOf(headers);
+        const token = parseCookies(header("cookie"))[cookie];
+        if (token !== undefined && isForged({ method, header }, origins.HTTP_TRUSTED_ORIGINS)) {
+          throw new TRPCError({ code: "FORBIDDEN", message: "A page of another origin sent this request." });
+        }
+        return token;
+      }),
+  });
+}
 
 /** What tRPC's native `onError` tells about a failed request, whatever its router's context is. */
 export interface TrpcFailure {

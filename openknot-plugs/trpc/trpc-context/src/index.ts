@@ -27,9 +27,21 @@ export interface TrpcContext {
   readonly propagation: PropagationCarrier;
 }
 
+/** What a credential other than a token of the client's own is read from; a WebSocket has no method. */
+export interface TrpcCredentialRequest {
+  readonly method: string | undefined;
+  readonly headers: Readonly<Record<string, string | string[] | undefined>>;
+}
+
+/** Reads the token of a request that names none itself, such as from a cookie. */
+export type TrpcCredential = (request: TrpcCredentialRequest) => string | undefined;
+
 /** Credentials remain in the request closure and never enter a Flow request. */
 export interface TrpcAuthenticationContext extends TrpcContext {
-  readonly authenticate: <Actor>(resolve: ActorResolver<Actor>) => Promise<Actor | undefined>;
+  readonly authenticate: <Actor>(
+    resolve: ActorResolver<Actor>,
+    credential?: TrpcCredential,
+  ) => Promise<Actor | undefined>;
 }
 
 export interface TrpcContextOptions {
@@ -39,6 +51,7 @@ export interface TrpcContextOptions {
 /** The shared request fields supplied by native Node HTTP, Fastify and Express adapters. */
 export interface TrpcContextInput {
   readonly req: {
+    readonly method?: string | undefined;
     readonly headers: {
       readonly authorization?: string | undefined;
       readonly [name: string]: string | string[] | undefined;
@@ -96,11 +109,18 @@ export function createTrpcContext(options: TrpcContextOptions = {}): TrpcContext
     // query, so a client-sent `upgrade` header must not let an HTTP or SSE request authenticate with a URL token.
     const connectionToken = info.url === null ? info.connectionParams?.token : undefined;
 
-    const authenticate = async <Actor>(resolve: ActorResolver<Actor>): Promise<Actor | undefined> => {
+    const authenticate = async <Actor>(
+      resolve: ActorResolver<Actor>,
+      credential?: TrpcCredential,
+    ): Promise<Actor | undefined> => {
       signal.throwIfAborted();
-      const token = authorization === undefined ? connectionToken : /^Bearer[ \t]+(\S+)$/i.exec(authorization)?.[1];
+      const token =
+        authorization === undefined
+          ? (connectionToken ??
+            credential?.({ method: info.url === null ? undefined : req.method, headers: req.headers }))
+          : /^Bearer[ \t]+(\S+)$/i.exec(authorization)?.[1];
 
-      if (authorization === undefined && connectionToken === undefined) {
+      if (authorization === undefined && token === undefined) {
         return undefined;
       }
       if (token === undefined || !/^\S+$/.test(token)) {

@@ -6,7 +6,7 @@ This folder groups independent workspace packages. It has no package manifest, e
 | ------------------------------------------------------ | ------------------------------------------------------------------- |
 | [`@openknot-ts/knot-http-node`](knot-http-node/README.md) | Native Node HTTP host, `httpHandler` and `httpMiddleware` contracts |
 | [`@openknot-ts/knot-http-bun`](knot-http-bun/README.md)   | Native Bun HTTP host, Fetch handler and middleware contracts        |
-| [`@openknot-ts/knot-cors`](knot-cors/README.md)           | The CORS policy and headers that both HTTP hosts share              |
+| [`@openknot-ts/knot-cors`](knot-cors/README.md)           | CORS, trusted origins and cookies, shared by hosts and protocols    |
 | [`@openknot-ts/knot-health`](knot-health/README.md)       | Health probes for the Node and Fastify hosts, and shared routing    |
 | [`@openknot-ts/knot-health-bun`](knot-health-bun/README.md) | Health probes as Bun HTTP middleware                            |
 | [`@openknot-ts/knot-pubsub`](knot-pubsub/README.md)       | Local topic/broadcast delivery over a provided EventEmitter         |

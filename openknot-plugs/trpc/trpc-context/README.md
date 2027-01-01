@@ -7,7 +7,7 @@ The native tRPC request context: it keeps credentials private, resolves the acto
 | Entry | Export | Description |
 | --- | --- | --- |
 | `@openknot-ts/trpc-context` | `createTrpcContext({ tracing? })` | Context factory returning `TrpcAuthenticationContext`. |
-| | `actorAuthentication(resolve)` | Native middleware that supplies a verified `ctx.actor`. |
+| | `actorAuthentication(resolve, credential?)` | Native middleware that supplies a verified `ctx.actor`. `credential({ method, headers })` reads the token of a request that names none itself. |
 | | `authenticationErrorFormatter` | Adds public authentication failures to `error.data.authenticationError`, and replaces the message of every `INTERNAL_SERVER_ERROR` with `Internal server error`. |
 | | `invokeFlow(ctx, invoke, request?)`, `flowInput(reference, value)` | Call a Flow input from a procedure. |
 | | `TrpcContext`, `TrpcAuthenticationContext`, `TrpcContextFactory`, `TrpcContextInput` | Types. |
@@ -15,6 +15,7 @@ The native tRPC request context: it keeps credentials private, resolves the acto
 | | `trpcContext` | Module for custom adapters that resolve the factory. |
 | | `trpcFailures` | An `onError` for tRPC's adapters that hands server errors to `unattendedFailures`. |
 | | `trpcAuthentication` | `actorAuthentication` over the application's `executionActorResolver`. |
+| | `trpcCookieAuthentication(cookie)` | The same, which also takes the token from this cookie. |
 
 The [Knot server handler](../trpc-knot-server-handler/README.md) and [`@openknot-ts/trpc-fastify`](../trpc-fastify/README.md) require the factory themselves.
 
@@ -51,7 +52,8 @@ const router = trpcRouter({
 - Missing or invalid credentials answer `UNAUTHORIZED` before Flow admission, with `ActorAuthenticationError` as cause. Infrastructure failures stay server errors.
 - Verification is shared within one HTTP request or WebSocket connection. A verification that could not finish, such as an unreachable key set, is retried by the next procedure.
 - Public procedures keep `actor: undefined` and verify nothing.
-- HTTP and SSE use the bearer header. Only tRPC's WebSocket adapter reads `connectionParams.token`; an explicit header wins. URL credentials never authenticate an HTTP or SSE request.
+- `trpcCookieAuthentication("session")` in place of `trpcAuthentication` lets a browser sign in with a cookie, such as one that a [REST route](../../knot/knot-rest/README.md#guards-and-authentication) set. A bearer header or a `connectionParams.token` wins over it. A page of another origin that sends a mutation, or opens a WebSocket, with the cookie gets `FORBIDDEN`, unless `HTTP_TRUSTED_ORIGINS` names it.
+- HTTP and SSE use the bearer header, or that cookie. Only tRPC's WebSocket adapter reads `connectionParams.token`; an explicit header wins. URL credentials never authenticate an HTTP or SSE request.
 - A WebSocket closes with code 1008 when its token ends, if the resolver tells it, as Auth0's does and `actorResolver()` can with `ctx.expiresAt(milliseconds)`. tRPC's client connects again and resumes its subscriptions, so give it `connectionParams` as a function that returns a fresh token. A query or mutation in flight at that moment fails as with any lost connection.
 - An SSE subscription keeps the token of its request: tRPC's own `sse.maxDurationMs` limits how long before the client connects again.
 - The middleware protects procedures and subscription admission, not the WebSocket handshake.
@@ -78,4 +80,4 @@ await server.register(fastifyTRPCPlugin, {
 
 ## Tests
 
-`pnpm --filter @openknot-ts/trpc-context test` covers context isolation, the WebSocket gate, verification retries, imports without a host and Fastify integration.
+`pnpm --filter @openknot-ts/trpc-context test` covers context isolation, cookies over HTTP and WebSocket, the WebSocket gate, verification retries, imports without a host and Fastify integration.

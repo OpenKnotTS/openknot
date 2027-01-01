@@ -2,7 +2,7 @@
   "name": "@openknot-ts/knot-cors",
   "version": "0.0.10-preview",
   "type": "module",
-  "description": "The CORS policy, configuration and response headers that the OpenKnot HTTP hosts share.",
+  "description": "What the OpenKnot HTTP hosts and protocols share about browsers: CORS, trusted origins and cookies.",
   "license": "MIT",
   "repository": {
     "type": "git",

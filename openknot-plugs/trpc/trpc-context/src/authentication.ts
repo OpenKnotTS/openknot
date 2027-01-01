@@ -1,4 +1,4 @@
-import type { TrpcAuthenticationContext } from "./index.ts";
+import type { TrpcAuthenticationContext, TrpcCredential } from "./index.ts";
 import type { ActorResolver } from "@openknot-ts/flow";
 import { ActorAuthenticationError } from "@openknot-ts/flow";
 import type { TRPCDefaultErrorShape, TRPCMiddlewareFunction } from "@trpc/server";
@@ -14,7 +14,10 @@ export type ActorAuthenticationMiddleware<Actor> = TRPCMiddlewareFunction<
 >;
 
 /** The same middleware instance shares verification within one request or WebSocket connection. */
-export function actorAuthentication<Actor>(resolve: ActorResolver<Actor>): ActorAuthenticationMiddleware<Actor> {
+export function actorAuthentication<Actor>(
+  resolve: ActorResolver<Actor>,
+  credential?: TrpcCredential,
+): ActorAuthenticationMiddleware<Actor> {
   // Keyed by the credentials' closure: a middleware that extends the context hands on a copy with the same one.
   const requests = new WeakMap<TrpcAuthenticationContext["authenticate"], Promise<NonNullable<Actor>>>();
 
@@ -26,7 +29,7 @@ export function actorAuthentication<Actor>(resolve: ActorResolver<Actor>): Actor
       let pending = requests.get(ctx.authenticate);
 
       if (pending === undefined) {
-        pending = ctx.authenticate(resolve).then((value) => {
+        pending = ctx.authenticate(resolve, credential).then((value) => {
           if (value === undefined || value === null) {
             throw ActorAuthenticationError();
           }

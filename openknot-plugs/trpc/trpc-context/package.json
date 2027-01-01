@@ -35,6 +35,9 @@
     "test": "node --test --test-isolation=none test/*.test.ts",
     "prepack": "pnpm build"
   },
+  "dependencies": {
+    "@openknot-ts/knot-cors": "workspace:^"
+  },
   "peerDependencies": {
     "@openknot-ts/behavior": "workspace:^",
     "@openknot-ts/error-reporting": "workspace:^",

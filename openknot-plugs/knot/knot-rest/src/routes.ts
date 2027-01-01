@@ -1,4 +1,6 @@
+import type { RestBody } from "./body.ts";
 import type { ReservedErrorType } from "./errors.ts";
+import type { ResponseHead, RouteResponse } from "./response.ts";
 import type { ErrorOf, SuccessOf, TypedError } from "@openknot-ts/behavior";
 import type {
   ActorResolver,
@@ -13,6 +15,7 @@ import type {
 } from "@openknot-ts/flow";
 import { isExposure, isExposureComposition } from "@openknot-ts/flow";
 import { executionActorResolver } from "@openknot-ts/flow/wire";
+import { isToken } from "@openknot-ts/knot-cors";
 import type { Tracing } from "@openknot-ts/tracing";
 import { trace } from "@openknot-ts/tracing/wire";
 import type { OptionalDependency, UnitBinding } from "@openknot-ts/wire";
@@ -23,11 +26,12 @@ export type RestMethod = "get" | "post" | "put" | "patch" | "delete";
 
 const methods: readonly RestMethod[] = ["get", "post", "put", "patch", "delete"];
 
-/** What a route's guard mapping reads from a request; credentials stay with the authentication. */
+/** What a route's `guards` and `respond` read from a request; credentials stay with the authentication. */
 export interface RouteRequest {
   readonly params: Readonly<Record<string, string>>;
   readonly query: Readonly<Record<string, string | readonly string[]>>;
   readonly headers: RestHeaders;
+  readonly cookies: Readonly<Record<string, string>>;
 }
 
 /** Native header lookup, case-insensitive in both hosts. */
@@ -35,7 +39,13 @@ export interface RestHeaders {
   get(name: string): string | null | undefined;
 }
 
-export interface ErrorResponse {
+/**
+ * `true` takes the credential from `Authorization: Bearer`; a cookie's name takes it from that cookie when there
+ * is no such header.
+ */
+export type RestAuthentication = boolean | { readonly cookie: string };
+
+export interface ErrorResponse extends ResponseHead {
   readonly status: number;
   readonly body?: unknown;
 }
@@ -65,7 +75,16 @@ type Literal<K extends string> = [K] extends [never]
     ? true
     : false;
 
-type RouteOption = "input" | "output" | "status" | "guards" | "errors" | "authenticate";
+type RouteOption =
+  | "input"
+  | "output"
+  | "status"
+  | "respond"
+  | "body"
+  | "maxBodySize"
+  | "guards"
+  | "errors"
+  | "authenticate";
 
 type MethodField = {
   readonly [M in RestMethod]: { readonly [K in M]: string } & { readonly [K in Exclude<RestMethod, M>]?: never };
@@ -95,8 +114,14 @@ export type Route<P, Mapped extends string = never> =
         GuardsField<G> &
         ErrorsField<RouteErrors<P>, Mapped> & {
           readonly status?: number;
-          readonly authenticate?: boolean;
+          readonly authenticate?: RestAuthentication;
           readonly output?: StandardSchemaV1;
+          /** Answers with headers, cookies, a redirect or a file instead of the value as JSON. */
+          readonly respond?: (answer: AnswerOf<P>, request: RouteRequest) => RouteResponse;
+          /** How the route takes its body, `json` by default. */
+          readonly body?: RestBody;
+          /** The route's own body limit in bytes, instead of the adapter's. */
+          readonly maxBodySize?: number;
         }
     : never;
 
@@ -148,7 +173,9 @@ type RouteCheck<P, R> = { readonly [K in Exclude<keyof R, RestMethod | RouteOpti
     ? [AnswerOf<P>] extends [ReadOnly<SchemaInput<S>>]
       ? unknown
       : { readonly output: StandardSchemaV1<AnswerOf<P>> }
-    : unknown);
+    : unknown) &
+  // The output schema encodes the value as JSON, which `respond` does itself.
+  (R extends { readonly output: unknown; readonly respond: unknown } ? { readonly respond: never } : unknown);
 
 type Members = Readonly<Record<string, ExposureDefinition>>;
 type Port = ExposureDefinition | ExposureComposition;
@@ -171,7 +198,7 @@ export interface RestRoutesOptions<
   S extends PortRoutes<T, Mapped> = PortRoutes<T, Mapped>,
 > {
   readonly port: T;
-  readonly authenticate?: boolean;
+  readonly authenticate?: RestAuthentication;
   /**
    * Statuses by error type, for every route: declared errors, and failures plugs throw, such as a capability's. The
    * types are literal keys, which is what lets a route see that a declared error still lacks its status, and none is
@@ -194,9 +221,14 @@ export interface CompiledRoute {
   readonly input: StandardSchemaV1 | undefined;
   readonly output: StandardSchemaV1 | undefined;
   readonly status: number;
+  readonly respond: ((answer: never, request: RouteRequest) => RouteResponse) | undefined;
+  readonly body: RestBody;
+  readonly maxBodySize: number | undefined;
   readonly guards: ((request: RouteRequest) => object) | undefined;
   readonly errors: ReadonlyMap<string, ErrorHandling<never>>;
   readonly resolve: ActorResolver<ExecutionActor> | undefined;
+  /** The cookie that may carry the credential. */
+  readonly cookie: string | undefined;
   readonly tracing: Tracing | undefined;
 }
 
@@ -215,8 +247,25 @@ export type RestRoutes<T extends Port> = UnitBinding<
 >;
 
 const reservedMembers = new Set(["restTracing", "restActorResolver"]);
-const routeKeys = new Set([...methods, "input", "output", "status", "guards", "errors", "authenticate"]);
+const routeKeys = new Set([
+  ...methods,
+  "input",
+  "output",
+  "status",
+  "respond",
+  "body",
+  "maxBodySize",
+  "guards",
+  "errors",
+  "authenticate",
+]);
+const bodies: readonly unknown[] = ["json", "form", "stream"];
+const bodyMethods: readonly RestMethod[] = ["post", "put", "patch"];
 const parameterName = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
   if ((typeof value !== "object" && typeof value !== "function") || value === null || !("~standard" in value)) {
@@ -262,7 +311,7 @@ function errorsOf(owner: string, value: unknown): ReadonlyMap<string, ErrorHandl
   if (value === undefined) {
     return new Map();
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new TypeError(`${owner} errors must be an object keyed by error type.`);
   }
   for (const [type, handling] of Object.entries(value)) {
@@ -274,31 +323,39 @@ function errorsOf(owner: string, value: unknown): ReadonlyMap<string, ErrorHandl
   return new Map(Object.entries(value) as [string, ErrorHandling<never>][]);
 }
 
-type RouteSpec = Omit<CompiledRoute, "invoke" | "resolve" | "tracing"> & { readonly authenticate: boolean };
+type RouteSpec = Omit<CompiledRoute, "invoke" | "resolve" | "cookie" | "tracing"> & {
+  readonly authenticate: RestAuthentication;
+};
+
+function authenticationOf(owner: string, value: unknown): RestAuthentication {
+  if (typeof value !== "boolean" && !(isRecord(value) && isToken(value.cookie))) {
+    throw new TypeError(`${owner} authenticate must be a boolean or name a cookie.`);
+  }
+  return value as RestAuthentication;
+}
 
 function specOf(
   name: string,
   route: unknown,
-  router: { readonly authenticate: boolean; readonly errors: ReadonlyMap<string, ErrorHandling<never>> },
+  router: { readonly authenticate: RestAuthentication; readonly errors: ReadonlyMap<string, ErrorHandling<never>> },
 ): RouteSpec {
-  if (typeof route !== "object" || route === null || Array.isArray(route)) {
+  if (!isRecord(route)) {
     throw new TypeError(`Route '${name}' must be an object.`);
   }
-  const fields = route as Readonly<Record<string, unknown>>;
-  for (const key of Object.keys(fields)) {
+  for (const key of Object.keys(route)) {
     if (!routeKeys.has(key)) {
       throw new TypeError(`Route '${name}' has an unknown option '${key}'.`);
     }
   }
-  const declared = methods.filter((method) => method in fields);
+  const declared = methods.filter((method) => method in route);
   if (declared.length !== 1) {
     throw new TypeError(`Route '${name}' needs exactly one of ${methods.join(", ")}.`);
   }
   const method = declared[0]!;
-  const path = fields[method] as string;
+  const path = route[method] as string;
   const segments = segmentsOf(name, path);
   const params = segments.flatMap((segment) => ("param" in segment ? [segment.param] : []));
-  const { input, output, status = 200, guards, authenticate = router.authenticate } = fields;
+  const { input, output, status = 200, respond, body = "json", maxBodySize, guards } = route;
 
   if (input !== undefined && !isStandardSchema(input)) {
     throw new TypeError(`Route '${name}' input must be a Standard Schema.`);
@@ -315,8 +372,17 @@ function specOf(
   if (guards !== undefined && typeof guards !== "function") {
     throw new TypeError(`Route '${name}' guards must be a function of the request.`);
   }
-  if (typeof authenticate !== "boolean") {
-    throw new TypeError(`Route '${name}' authenticate must be a boolean.`);
+  if (respond !== undefined && (typeof respond !== "function" || output !== undefined)) {
+    throw new TypeError(`Route '${name}' respond must be a function, and replaces the output schema.`);
+  }
+  if (!bodies.includes(body)) {
+    throw new TypeError(`Route '${name}' body must be json, form or stream.`);
+  }
+  if (("body" in route || maxBodySize !== undefined) && (!bodyMethods.includes(method) || input === undefined)) {
+    throw new TypeError(`Route '${name}' takes a body only with post, put or patch and an input schema.`);
+  }
+  if (maxBodySize !== undefined && (!Number.isSafeInteger(maxBodySize) || (maxBodySize as number) < 0)) {
+    throw new TypeError(`Route '${name}' maxBodySize must be a non-negative safe integer.`);
   }
 
   return {
@@ -328,9 +394,12 @@ function specOf(
     input,
     output,
     status,
+    respond: respond as CompiledRoute["respond"],
+    body: body as RestBody,
+    maxBodySize: maxBodySize as number | undefined,
     guards: guards as CompiledRoute["guards"],
-    errors: new Map([...router.errors, ...errorsOf(`Route '${name}'`, fields.errors)]),
-    authenticate,
+    errors: new Map([...router.errors, ...errorsOf(`Route '${name}'`, route.errors)]),
+    authenticate: authenticationOf(`Route '${name}'`, route.authenticate ?? router.authenticate),
   };
 }
 
@@ -350,7 +419,7 @@ export function restRoutes<
     throw new TypeError("restRoutes() port must be an exposure or an expose.compose() composition.");
   }
   const routes: unknown = single ? { route: options.routes } : options.routes;
-  if (typeof routes !== "object" || routes === null || Array.isArray(routes)) {
+  if (!isRecord(routes)) {
     throw new TypeError("restRoutes() routes must be an object keyed by the composition's members.");
   }
   const members: Members = single ? { route: port } : (port.members as Members);
@@ -368,12 +437,11 @@ export function restRoutes<
       throw new TypeError(`restRoutes() route '${name}' is not a member of the composition.`);
     }
   }
-  if (typeof authenticate !== "boolean") {
-    throw new TypeError("restRoutes() authenticate must be a boolean.");
-  }
-  const router = { authenticate, errors: errorsOf("restRoutes()", errors) };
-  const declared = routes as Readonly<Record<string, unknown>>;
-  const specs = names.map((name) => specOf(name, declared[name], router));
+  const router = {
+    authenticate: authenticationOf("restRoutes()", authenticate),
+    errors: errorsOf("restRoutes()", errors),
+  };
+  const specs = names.map((name) => specOf(name, routes[name], router));
 
   return unit({
     provides: declaredRestRoutes,
@@ -387,7 +455,8 @@ export function restRoutes<
       const resolve = resolved.restActorResolver as ActorResolver<ExecutionActor> | undefined;
       const tracing = resolved.restTracing as Tracing | undefined;
       return Object.freeze(
-        specs.map(({ authenticate: authenticated, ...spec }) => {
+        specs.map(({ authenticate: authentication, ...spec }) => {
+          const authenticated = authentication !== false;
           if (authenticated && resolve === undefined) {
             throw new TypeError(`Route '${spec.name}' authenticates, but no executionActorResolver is bound.`);
           }
@@ -395,6 +464,7 @@ export function restRoutes<
             ...spec,
             invoke: resolved[spec.name] as Invoke,
             resolve: authenticated ? resolve : undefined,
+            cookie: typeof authentication === "object" ? authentication.cookie : undefined,
             tracing,
           });
         }),

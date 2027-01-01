@@ -2,15 +2,17 @@ import { bunRestHandler, restBunHttp } from "../src/index.ts";
 import { error, failure, success } from "@openknot-ts/behavior";
 import type { ErrorReport } from "@openknot-ts/error-reporting";
 import { errorReporter } from "@openknot-ts/error-reporting/wire";
-import { command, expose, publisher, query } from "@openknot-ts/flow";
+import { command, expose, publisher, query, writer } from "@openknot-ts/flow";
 import { provideFlow } from "@openknot-ts/flow/wire";
 import { bunHttpServer, http, httpServer } from "@openknot-ts/knot-http-bun";
+import type { RestUpload } from "@openknot-ts/knot-rest";
 import { restRoutes } from "@openknot-ts/knot-rest";
 import type { LogRecord } from "@openknot-ts/logging";
 import { logging } from "@openknot-ts/logging/wire";
 import { config, defineApplication, plug, providePlugs, runApplication, unit } from "@openknot-ts/wire";
 import { test } from "bun:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { connect } from "node:net";
 import { setTimeout } from "node:timers/promises";
 import { z } from "zod";
@@ -232,6 +234,113 @@ test("a client that goes away while it uploads is answered as cancelled and repo
     assert.deepEqual(reports, []);
     assert.deepEqual(
       written.filter((message) => message.endsWith("failed")),
+      [],
+    );
+  } finally {
+    await app.stop();
+  }
+});
+
+test("the host's idle timeout ends an upload that stalls, and neither a slow execution nor a stream that pauses", async () => {
+  // Bun closes idle connections in steps of about four seconds.
+  const pause = 6_000;
+  const slow = expose({
+    handler: command<{ readonly name: string }, string>()({
+      run: async ({ name }) => {
+        await setTimeout(pause);
+        return success(name);
+      },
+    }),
+  });
+  const report = expose({ handler: query({ run: () => success("report") }) });
+  const routes = restRoutes({
+    port: expose.compose({ slow, report }),
+    routes: {
+      slow: { post: "/slow", input: z.object({ name: z.string() }) },
+      report: {
+        get: "/report",
+        respond: () => {
+          const parts = ["first ", "last"];
+          return {
+            content: new ReadableStream<Uint8Array>({
+              async pull(controller) {
+                const part = parts.shift();
+                if (part === undefined) {
+                  controller.close();
+                  return;
+                }
+                await setTimeout(part === "last" ? pause : 0);
+                controller.enqueue(new TextEncoder().encode(part));
+              },
+            }),
+          };
+        },
+      },
+    },
+  });
+  const app = await runApplication(
+    defineApplication({ modules: [http, restBunHttp, provideFlow([slow, report]), providePlugs([routes])] }),
+    { env: { PORT: "0", HTTP_IDLE_TIMEOUT_SECONDS: "1" }, stopOn: [] },
+  );
+  const { url } = app.resolve(httpServer);
+  const stalled = async () => {
+    const client = connect(Number(new URL(url).port), "127.0.0.1");
+    client.write(
+      'POST /slow HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: 99\r\n\r\n{"name"',
+    );
+    await once(client, "close");
+  };
+  try {
+    const [executed, streamed] = await Promise.all([
+      send(new URL("/slow", url), JSON.stringify({ name: "late" })),
+      fetch(new URL("/report", url)).then(async (response) => [
+        response.headers.get("connection"),
+        await response.text(),
+      ]),
+      stalled(),
+    ]);
+    assert.deepEqual([executed.status, await executed.json()], [200, "late"]);
+    assert.deepEqual(streamed, ["close", "first last"]);
+  } finally {
+    await app.stop();
+  }
+}, 20_000);
+
+test("a body above the host's own limit answers 413 and is no defect of the application", async () => {
+  const reports: ErrorReport[] = [];
+  const storeFile = writer<(content: ReadableStream<Uint8Array>) => Promise<string>>();
+  const upload = expose({
+    handler: command<{ readonly body: { readonly content: ReadableStream<Uint8Array> } }, string>()({
+      requirements: { storeFile },
+      run: async ({ body }, ctx) => success(await ctx.storeFile(body.content)),
+    }),
+  });
+  const routes = restRoutes({
+    port: upload,
+    routes: { post: "/", body: "stream", maxBodySize: 1_000_000, input: z.object({ body: z.custom<RestUpload>() }) },
+  });
+  const storage = plug({ port: storeFile, bind: () => (content) => new Response(content).text() });
+  const reporter = unit({
+    provides: errorReporter,
+    factory: () => (report: ErrorReport) => void reports.push(report),
+  });
+  const app = await runApplication(
+    defineApplication({
+      modules: [http, restBunHttp, provideFlow([upload]), providePlugs([routes, storage, reporter])],
+    }),
+    { env: { PORT: "0", HTTP_MAX_REQUEST_BODY_SIZE: "100000" }, stopOn: [] },
+  );
+  try {
+    const url = app.resolve(httpServer).url;
+    const chunked = async function* () {
+      for (let part = 0; part < 5; part += 1) {
+        yield new Uint8Array(50_000);
+      }
+    };
+    assert.equal((await fetch(url, { method: "POST", body: new Uint8Array(200_000) })).status, 413);
+    assert.equal((await fetch(url, { method: "POST", body: chunked() })).status, 413);
+    assert.deepEqual(
+      reports.filter(({ expected }) => expected !== true),
       [],
     );
   } finally {

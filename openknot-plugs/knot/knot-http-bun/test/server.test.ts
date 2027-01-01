@@ -3,7 +3,7 @@ import type { HttpHandler, HttpServer } from "../src/index.ts";
 import { bunHttpServer, http, httpConfig, httpHandler, httpServer } from "../src/index.ts";
 import { defineApplication, hook, override, providePlugs, resource, runApplication, unit } from "@openknot-ts/wire";
 import type { Server } from "bun";
-import { test } from "bun:test";
+import { spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { connect } from "node:net";
@@ -276,6 +276,54 @@ test("startup task failure and startup cancellation release an already listening
     await next.stop();
   }
 });
+
+test("a handler may work for the longest that Bun waits, unless the options or the environment say otherwise", async () => {
+  const handler = unit({ factory: (): HttpHandler => () => new Response("ok") });
+  const serve = spyOn(Bun, "serve");
+  try {
+    for (const [native, env, seconds] of [
+      [{}, {}, 255],
+      [{ idleTimeout: 20 }, {}, 20],
+      [{ idleTimeout: 20 }, { HTTP_IDLE_TIMEOUT_SECONDS: "30" }, 30],
+    ] as const) {
+      const host = bunHttpServer({ handler, options: native });
+      const app = await runApplication(defineApplication({ modules: [providePlugs([host])] }), {
+        ...options,
+        env: { ...options.env, ...env },
+      });
+      await app.stop();
+      const [served] = serve.mock.lastCall ?? assert.fail("The host did not serve.");
+      assert.equal((served as { readonly idleTimeout?: number }).idleTimeout, seconds);
+    }
+  } finally {
+    serve.mockRestore();
+  }
+});
+
+test("a handler that stops the idle timeout works for as long as it needs, and its connection still idles out", async () => {
+  const handler = unit({
+    factory: (): HttpHandler => async (request, server) => {
+      server.timeout(request, 0);
+      // Bun closes idle connections in steps of about four seconds.
+      await Bun.sleep(5_000);
+      return new Response("late");
+    },
+  });
+  const host = bunHttpServer({ handler, options: { idleTimeout: 1 } });
+  const app = await runApplication(defineApplication({ modules: [providePlugs([host])] }), options);
+  try {
+    const client = connect(Number(new URL(app.resolve(host).url).port), "127.0.0.1");
+    let answer = "";
+    client.on("data", (part) => {
+      answer += String(part);
+    });
+    client.write("GET / HTTP/1.1\r\nHost: test\r\n\r\n");
+    await once(client, "close");
+    assert.match(answer, /^HTTP\/1\.1 200 OK[^]*late$/);
+  } finally {
+    await app.stop();
+  }
+}, 15_000);
 
 test("native options, routes and error responses are preserved, with explicit env taking precedence", async () => {
   const failure = new Error("native failure");

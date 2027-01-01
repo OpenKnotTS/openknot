@@ -42,7 +42,7 @@ The handler and middleware contracts are also exported from `@openknot-ts/knot-h
 | --- | --- | --- |
 | `PORT` | `3000` | TCP port; `0` picks a free port. |
 | `HTTP_HOST` | `127.0.0.1` | Bind address. |
-| `HTTP_IDLE_TIMEOUT_SECONDS` | Bun default | `0`–`255`; `0` disables the inactivity timeout. |
+| `HTTP_IDLE_TIMEOUT_SECONDS` | `255` | `0`–`255`; `0` disables the inactivity timeout. |
 | `HTTP_MAX_REQUEST_BODY_SIZE` | Bun default | Maximum request body in bytes. |
 
 Precedence: environment, then an `options` object, then the defaults above. `development` defaults to `false`. Combining `unix` with an explicit `PORT` or `HTTP_HOST` is rejected.
@@ -122,7 +122,7 @@ modules: [transport, httpAccessLog, httpCors, http, restBunHttp];
 - `Bun.serve()` listens when constructed, inside the resource's `initialize`, so `native` is available from then on. Missing handlers and invalid configuration fail before acquisition; bind failures and cancelled startups unwind.
 - `url` is the bound URL with a trailing slash; build paths with `new URL("/path", server.url)`.
 - `app.stop()` awaits native `server.stop()`, which waits for active responses until the application's `stopTimeoutMs` passes and then closes them. Open WebSockets are closed with 1001 (going away). Other indefinite streams end in shutdown tasks.
-- Bun's idle timeout still applies to requests and streams; see [Bun's server documentation](https://bun.sh/docs/runtime/http/server).
+- Bun counts the time without a byte in either direction as idle, also while a handler works, where Node counts only the time between requests. So the host waits for the longest that Bun takes, not for its default of 10 seconds. A handler that works for longer calls `server.timeout(request, 0)`, as `restBunHttp` does; the host puts its timeout back once it answers. A stream that pauses for longer also answers with `Connection: close`, which leaves its connection untimed until it ends. See [Bun's server documentation](https://bun.sh/docs/runtime/http/server).
 
 ## Examples and tests
 

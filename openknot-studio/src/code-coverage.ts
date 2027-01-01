@@ -62,7 +62,7 @@ export type ChangedLine = { path: string; side: Side; line: number };
  * file whose type changes has two. A file that the patch changes with no line (a mode, a rename, a binary file) is bare.
  */
 export function patchRuns(patch: string, files: ChangedPath[]) {
-  const sections = patch.split(/^(?=diff --git )/m).filter(Boolean);
+  const sections = patch.split(/(?<=\n)(?=diff --git )/).filter(Boolean);
   const runs: Run[] = [];
   const bare: string[] = [];
   const pairs: Run["files"][] = [];

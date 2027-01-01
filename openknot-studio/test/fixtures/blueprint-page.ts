@@ -124,11 +124,16 @@ export async function openPage(
     noChat?: boolean;
     /** What the host tells of itself besides its theme. */
     context?: McpUiHostContext;
+    /** What runs in the frame of the page before the page does. */
+    init?: () => void;
   },
 ) {
   const page = await hostPage(started.browser, options.height);
   t.after(() => page.close());
   page.setDefaultTimeout(8000);
+  if (options.init) {
+    await page.addInitScript(options.init);
+  }
   const chat = hostChat(
     options.plan,
     options.openingId ? { selection: { applicationId: options.openingId } } : undefined,

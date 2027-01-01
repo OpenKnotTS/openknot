@@ -35,3 +35,29 @@ test("the folders of a project are the checkouts of its repository that are stil
   assert.deepEqual(await projectsOf([inside, shop]), [[shop, roles, inside]]);
   assert.deepEqual(await projectsOf([shop, inside]), [[shop, roles, inside]]);
 });
+
+test("the main folder of a submodule is its checkout, and not its Git directory in the repository that has it", async (t) => {
+  const top = await realpath(await temporaryWorkspace(t, "studio-projects-"));
+  const [vendor, shop, linked, bare] = ["vendor", "shop", "linked", "bare"].map((name) => join(top, name)) as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  for (const folder of [vendor, shop]) {
+    await mkdir(folder);
+    git(folder, "init", "-q");
+    git(folder, "commit", "-q", "--allow-empty", "-m", "start");
+  }
+  git(shop, "-c", "protocol.file.allow=always", "submodule", "add", "-q", vendor, "vendor");
+  const submodule = join(shop, "vendor");
+  assert.deepEqual(await projectsOf([submodule]), [[submodule]]);
+  git(submodule, "worktree", "add", "-q", "--detach", linked);
+  assert.deepEqual(await projectsOf([linked]), [[submodule, linked]]);
+
+  // A bare repository has no main folder.
+  git(vendor, "clone", "-q", "--bare", vendor, bare);
+  await rm(vendor, { recursive: true });
+  git(bare, "worktree", "add", "-q", "--detach", vendor);
+  assert.deepEqual(await projectsOf([vendor]), [[vendor]]);
+});

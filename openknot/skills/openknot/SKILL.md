@@ -219,7 +219,7 @@ Give every tool of the graph `directory`, the absolute path of the folder that y
 1. **Read** with `blueprint_read`: the whole graph once, then with `around` for what you touch. Do A and B in the chat. It tells the plans of the folder that are not done: when the request goes on with one, open `graph` with its `planId`.
 2. **One layer after the other**: Behavior and Flow, then Plugs, then Composition. `blueprint_plan_submit` takes what is decided and answers with each layer and what it lacks. A new knot says its contract, the types that it takes and gives, and a knot that exists says only what changes. `{"status":"keep","identities":["#12"]}` takes the change of a node, or of an internal declaration, back out of the plan. To begin again on the code as it is now, also while the plan is being implemented, read with `fresh` and submit with `fresh`: what the plan had is dropped.
 3. **Stop at the layer with an open decision.** Give the question to `questions`, with its layer and your recommendation, and say in the chat what is missing and that the later layers are not planned yet. A layer that lacks something is not finished, and what the user would have to decide is not decided by you.
-4. **Show** with `blueprint_show` when you explain how something runs or what changes in a flow: a step for each knot in the order that it runs, with what happens there and why, in one or two sentences. One knot, or a list, needs no flow.
+4. **Show** with `blueprint_show` when you explain how something runs or what changes in a flow: a step for each knot in the order that it runs, with what happens there and why, in one or two sentences, and the `graph` that `blueprint_read` gave, as for the decisions. One knot, or a list, needs no flow.
 5. The graph already has *Add*, *Change* and *Remove*: the chat says the cut, the guards, what comes together or later, and what is pending.
 
 ### Implement and verify
@@ -236,7 +236,7 @@ The user's word to go on is the approval. The order is **wire -> code -> test ->
 - The contracts are locked at *wire*. A body that needs another one is a change of the plan: stop, say why, and submit it.
 - Correct what is missing, unexpected or in conflict. Tell the user of the guards that changed, of the code that changed outside the knots, and of what could not be read of the changed source (`problems`).
 - *Only the Flow*, or any part of the layers: `blueprint_plan_start` with `through`. The rest stays pending: say so, and do not call the plan finished.
-- When several chats write at the same time, each works in a Git worktree of its own. A plan that was made in another folder keeps that `directory`, and `blueprint_plan_start` takes the path of the worktree as `worktree`.
+- When several chats write at the same time, each works in a Git worktree of its own. A plan that was made in another folder keeps that `directory`, and `blueprint_plan_start` takes the path of the worktree as `worktree`, and again the path of the folder that has the code once the worktree is gone.
 - Without Studio the steps are the same, and you compare the diff with the proposal: every definition in one is in the other. `describeApplication(application)` lists definitions and `problems` without starting anything.
 
 Each definition has 1 to 3 lines of JSDoc in the words of the sheet. Test rules and actions without infrastructure as in [references/testing.md](references/testing.md). Before the graph review, read the diff once more against [the right primitive](#the-right-primitive): nothing in it is of the left column.

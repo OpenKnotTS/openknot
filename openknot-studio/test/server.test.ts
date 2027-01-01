@@ -27,6 +27,10 @@ const containersOf = async (client: Awaited<ReturnType<typeof connectStudio>>["c
   return (result.structuredContent as { containers: ContainerEntry[] }).containers;
 };
 
+/** What the answer of `blueprint_read` calls the graph, which the chat gives back with what it says of it. */
+const graphIn = ({ content: [block] }: CallToolResult) =>
+  /^graph: (.+)$/m.exec(block?.type === "text" ? block.text : "")![1]!;
+
 const packagePath = fileURLToPath(new URL("..", import.meta.url));
 const repositoryPath = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -228,7 +232,15 @@ test("the answer that opens a page is what the page asks with, and is of its cha
   assert.notEqual(planId, other.structuredContent?.planId);
 
   const steps = [{ knot: "handler", text: "It answers." }];
-  const flow = { name: "blueprint_show", arguments: { directory, planId, title: "Answer", steps } };
+  const read = (await one!.callTool({
+    name: "blueprint_read",
+    arguments: { directory, planId, ...selection },
+  })) as CallToolResult;
+  const graph = graphIn(read);
+  const flow = {
+    name: "blueprint_show",
+    arguments: { directory, planId, ...selection, graph, title: "Answer", steps },
+  };
   assert.equal(((await one!.callTool(flow)).structuredContent as { planId: string }).planId, planId);
   const shown = async (of: Record<string, unknown>) =>
     ((await two!.callTool({ name: "studio_presentation", arguments: of })).structuredContent as Partial<Presented>).plan
@@ -511,14 +523,15 @@ test("a chat plans with the tools, and the page of its host shows what it does",
     (await page.callTool({ name: "studio_presentation", arguments: { seen } }))
       .structuredContent as unknown as Partial<Presentation> & { state: string };
 
-  const read = textOf(await call("blueprint_read", selection));
+  const answer = await call("blueprint_read", selection);
+  const [read, graph] = [textOf(answer), graphIn(answer)];
   const policy = read
     .split("\n")
     .find((line) => line.includes(" guard policy "))!
     .split(" ")[0]!;
   const submitted = await call("blueprint_plan_submit", {
     ...selection,
-    graph: /^graph: (.+)$/m.exec(read)![1],
+    graph,
     title: "Refuse all",
     decisions: [{ status: "modify", identities: [policy], does: "Refuses everything." }],
   });
@@ -530,7 +543,8 @@ test("a chat plans with the tools, and the page of its host shows what it does",
   // The page is told nothing again of what it has.
   assert.deepEqual(await shown(state), { state });
 
-  await call("blueprint_show", { planId, title: "The way in", steps: [{ knot: policy, text: "It is asked first." }] });
+  const steps = [{ knot: policy, text: "It is asked first." }];
+  await call("blueprint_show", { planId, graph, title: "The way in", steps });
   assert.deepEqual((await shown(state)).plan?.flow?.title, "The way in");
   assert.equal((await call("blueprint_plan_start", { planId })).isError, undefined);
   const compared = await call("blueprint_plan_compare", { planId, step: "end" });

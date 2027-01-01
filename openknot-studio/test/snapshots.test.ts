@@ -1,15 +1,18 @@
-import { changesSince, snapshot, withChanges } from "../src/snapshots.ts";
+import { patchRuns } from "../src/code-coverage.ts";
+import { changesSince, snapshot, withChanges, withScratch } from "../src/snapshots.ts";
 import type { Changes } from "../src/snapshots.ts";
 import { texts } from "../src/texts/index.ts";
 import { checkout, source } from "./fixtures/app.ts";
 import { git } from "./fixtures/conformance.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { access, chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { suite, test } from "node:test";
 import type { TestContext } from "node:test";
+import { promisify } from "node:util";
 
 /** What the checkout keeps that a snapshot must not touch: its index, and the names of its objects. */
 const kept = async (root: string) => ({
@@ -169,20 +172,69 @@ suite("A workspace beside what it was", () => {
 
   test("the settings of the user do not change how a change is told", async (t) => {
     const { root } = await checkout(t);
-    for (const [name, value] of [
-      ["diff.noprefix", "true"],
-      ["diff.mnemonicPrefix", "true"],
-      ["color.ui", "always"],
-      ["core.abbrev", "4"],
-      ["diff.renames", "false"],
-    ] as const) {
-      git(root, "config", name, value);
+    const lines = Array.from({ length: 40 }, (_, at) => (at === 38 ? "" : `// ${at}`));
+    for (const name of ["a.txt", "b.txt"]) {
+      await writeFile(join(root, name), [name, ...lines].join("\n"));
     }
-    const { files, patch } = await changed(t, root, async () => {
-      git(root, "mv", "app.ts", "main.ts");
+    const vendor = await temporaryWorkspace(t, "studio-sub-");
+    git(vendor, "init", "--quiet");
+    git(vendor, "commit", "--quiet", "--allow-empty", "-m", "One");
+    git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", vendor, "vendor");
+    git(root, "add", ".");
+    git(root, "commit", "--quiet", "-m", "Files");
+    // The settings of the user are those of the home folder: what a checkout says of itself is not of the folders that are compared.
+    const home = await temporaryWorkspace(t, "studio-home-");
+    const { HOME, XDG_CONFIG_HOME } = process.env;
+    t.after(() => {
+      for (const [name, value] of Object.entries({ HOME, XDG_CONFIG_HOME })) {
+        if (value === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = value;
+        }
+      }
     });
-    assert.deepEqual(files, [{ status: "R", from: "app.ts", path: "main.ts" }]);
-    assert.match(patch, /^diff --git a\/app\.ts b\/main\.ts\n/);
+    const move = async () => {
+      for (const name of ["a.txt", "b.txt"]) {
+        await rm(join(root, name));
+        await writeFile(join(root, `moved-${name}`), [name, "new", ...lines, "new"].join("\n"));
+      }
+      git(join(root, "vendor"), "commit", "--quiet", "--allow-empty", "-m", "Two");
+    };
+    const settings = `[diff]
+      noprefix = true
+      mnemonicPrefix = true
+      renames = false
+      renameLimit = 1
+      submodule = log
+      suppressBlankEmpty = true
+      orderFile = missing
+      context = 0
+    [color]
+      ui = always
+    [core]
+      abbrev = 4
+    `;
+    process.env.HOME = home;
+    delete process.env.XDG_CONFIG_HOME;
+    await writeFile(join(home, ".gitconfig"), settings);
+    const { files, patch } = await changed(t, root, move);
+    assert.deepEqual(files, [
+      { status: "R", from: "a.txt", path: "moved-a.txt" },
+      { status: "R", from: "b.txt", path: "moved-b.txt" },
+      { status: "M", path: "vendor" },
+    ]);
+    const { runs } = patchRuns(patch, files);
+    assert.deepEqual(
+      runs.map(({ base, preview }) => [base?.start, preview?.path, preview?.start]),
+      [
+        [undefined, "moved-a.txt", 2],
+        [41, "moved-a.txt", 42],
+        [undefined, "moved-b.txt", 2],
+        [41, "moved-b.txt", 42],
+        [1, "vendor", 1],
+      ],
+    );
     assert.ok(!patch.includes("\u001b"));
   });
 
@@ -210,7 +262,7 @@ suite("A workspace beside what it was", () => {
     await assert.rejects(access(ran), /ENOENT/);
   });
 
-  test("a submodule is not touched", async (t) => {
+  test("a submodule is not touched, and is where the analysis reads it", async (t) => {
     const sub = await temporaryWorkspace(t, "studio-sub-");
     await writeFile(join(sub, "s.ts"), "export const s = 1;\n");
     git(sub, "init", "--quiet");
@@ -221,9 +273,52 @@ suite("A workspace beside what it was", () => {
     git(root, "commit", "--quiet", "-m", "A submodule");
     const index = () => readFile(join(root, ".git/modules/vendor/index"), "base64");
     const before = await index();
-    const { files } = await changed(t, root, () => edit(root));
+    const { files } = await changed(
+      t,
+      root,
+      () => edit(root),
+      async ({ base, preview }) => {
+        assert.equal(await readFile(join(base, "vendor/s.ts"), "utf8"), "export const s = 1;\n");
+        assert.equal(await readFile(join(preview, "vendor/s.ts"), "utf8"), "export const s = 1;\n");
+      },
+    );
     assert.deepEqual(files, [{ status: "M", path: "app.ts" }]);
     assert.equal(await index(), before);
+    assert.equal(await readFile(join(root, "vendor/s.ts"), "utf8"), "export const s = 1;\n");
+  });
+
+  test("a line that says what a section of a patch starts with is a line", async (t) => {
+    const { root } = await checkout(t);
+    const { files, patch } = await changed(t, root, () =>
+      writeFile(join(root, "notes.md"), "one\rdiff --git a/x b/x\ntwo\n"),
+    );
+    const { runs } = patchRuns(patch, files);
+    assert.deepEqual(
+      runs.map(({ preview }) => preview),
+      [{ path: "notes.md", start: 1, lines: ["one\rdiff --git a/x b/x", "two"] }],
+    );
+  });
+
+  test("the folders of a change are removed when it is told, when it fails, and when the process ends before that", async (t) => {
+    const prefix = join(await temporaryWorkspace(t, "studio-scratch-"), "scratch-");
+    const left = async () => (await readdir(join(prefix, ".."))).filter((name) => name.startsWith("scratch-"));
+    assert.equal(await withScratch(prefix, async () => (await left()).length), 1);
+    await assert.rejects(
+      withScratch(prefix, () => Promise.reject(new Error("No."))),
+      { message: "No." },
+    );
+    assert.deepEqual(await left(), []);
+    const ended = `
+      const { withScratch } = await import(${JSON.stringify(import.meta.resolve("../src/snapshots.ts"))});
+      const { mkdirSync } = await import("node:fs");
+      await withScratch(process.argv[1], async (folder) => {
+        mkdirSync(folder + "/base");
+        process.stdout.write(folder, () => process.exit());
+        await new Promise(() => {});
+      });`;
+    const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", ended, prefix]);
+    assert.match(stdout, /scratch-/);
+    assert.deepEqual(await left(), []);
   });
 
   test("a folder that is no root of a checkout with a commit, and one with conflicts, say why", async (t) => {

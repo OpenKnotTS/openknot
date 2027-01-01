@@ -50,6 +50,32 @@ describe("The knots below an open knot follow the size of the view", { skip }, (
     assert.equal(await studio.locator("#review-visibility").inputValue(), "hide");
   });
 
+  test("the graph is drawn again for a screen of another resolution, also when no size changes", async (t) => {
+    const { page, studio } = await openPage(started, t, {
+      definitions: [definition(1, "command", "Checkout")],
+      // A browser that emulates a resolution does not tell the queries of it, as one does whose window goes to another screen.
+      init: () => {
+        const query = window.matchMedia.bind(window);
+        window.matchMedia = (text) => {
+          const list = query(text);
+          if (text.includes("resolution")) {
+            window.addEventListener("other-screen", () => list.dispatchEvent(new Event("change")), { once: true });
+          }
+          return list;
+        };
+      },
+    });
+    const session = await page.context().newCDPSession(page);
+    const { width, height } = page.viewportSize()!;
+    const stage = await studio.locator("#stage").evaluate(({ clientWidth }) => clientWidth);
+    for (const deviceScaleFactor of [1.5, 1]) {
+      await session.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor, mobile: false });
+      await studio.locator("#canvas").evaluate(() => window.dispatchEvent(new Event("other-screen")));
+      // What moves is drawn at no more than one dot for each pixel, until it is at rest.
+      await studio.locator(`#canvas[width="${Math.round(stage * deviceScaleFactor)}"]`).waitFor({ state: "attached" });
+    }
+  });
+
   type Opened = Awaited<ReturnType<typeof openPage>>;
   const knot = ({ studio }: Opened, name: string) =>
     studio.locator(".node:not(.inactive)").filter({ hasText: name }).first();

@@ -233,9 +233,8 @@ export function focusKnot(ids) {
   if (o) {
     if (revealPlanKnot(o.id) && S.current.key === o.key) {
       applyFilter();
-    } else {
-      select(o.key);
     }
+    select(o.key);
   }
   return !!o;
 }
@@ -243,7 +242,9 @@ export function focusKnot(ids) {
 /** The occurrence in the scene that a key names, which a knot or a result of the search has: its own key, or its knot's. */
 const occurrenceOf = (key) => hierarchy.get(key) ?? occurrenceIn("architecture", key);
 
+/** Open an occurrence. It is what the user looks at then: a file that is open over the graph is closed, as wherever else they go in it. */
 export function select(key, bindingKey = null) {
+  closeFileView();
   const o = occurrenceOf(key);
   if (!o) {
     return;
@@ -300,6 +301,7 @@ export function select(key, bindingKey = null) {
 }
 
 export function resetOverview() {
+  closeFileView();
   if (!S.current.id) {
     fitView();
     return;
@@ -310,8 +312,12 @@ export function resetOverview() {
   applyNavigation();
 }
 
-/** Back first takes the camera off a frame that is focused, to the framing that it had, and then goes back a knot. */
+/**
+ * Back first takes the camera off a frame that is focused, to the framing that it had, and then goes back a knot. A file that is still
+ * being read is not wanted any more either, whether there is a knot to go back from or not.
+ */
 export function goBack() {
+  closeFileView();
   if (unfocusFrame() || !S.current.id) {
     return;
   }
@@ -328,6 +334,7 @@ export function goHistory(i) {
   if (!target) {
     return;
   }
+  closeFileView();
   const history = S.history.slice(0, S.history.indexOf(target));
   enterStep(target, () => {
     clearFrameFocus();

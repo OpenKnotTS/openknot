@@ -26,22 +26,36 @@ const missing = "missing";
 /** A path, and how it was when it was looked at. */
 export type Stamp = [path: string, stamp: string];
 
-/** How a path is as far as an analysis is concerned: which file it is, how big and when it was written, or that there is none. */
+/** What the stamp of a folder begins with: a folder is what it holds, which changes when something appears in it or is gone. */
+const folder = "folder:";
+
+/**
+ * How a path is as far as an analysis is concerned: which file it is, how big and when it was written, which folder it is and when
+ * something appeared in it or was gone, or that there is none.
+ */
 export function stampOf(path: string): string {
   try {
     const entry = statSync(path, { throwIfNoEntry: false });
-    return entry ? `${entry.ino}:${entry.size}:${entry.mtimeMs}` : missing;
+    if (!entry) {
+      return missing;
+    }
+    return entry.isDirectory()
+      ? `${folder}${entry.ino}:${entry.mtimeMs}`
+      : `${entry.ino}:${entry.size}:${entry.mtimeMs}`;
   } catch (error) {
     // What cannot be looked at (a folder that may not be searched) is a value of its own, and it is another one when it can be.
     return (error as NodeJS.ErrnoException).code ?? "unreadable";
   }
 }
 
-/** The paths that are not what they were when they were stamped, as they are looked at. */
-function* changes(stamps: Iterable<Readonly<Stamp>>): Generator<string> {
-  for (const [path, stamp] of stamps) {
-    if (stampOf(path) !== stamp) {
-      yield path;
+/** Whether a stamp is of a folder. */
+export const isFolderStamp = (stamp: string) => stamp.startsWith(folder);
+
+/** The paths that are not what they were when they were stamped, each with the stamp that it had, as they are looked at. */
+export function* changes(stamps: Iterable<Readonly<Stamp>>): Generator<Readonly<Stamp>> {
+  for (const stamped of stamps) {
+    if (stampOf(stamped[0]) !== stamped[1]) {
+      yield stamped;
     }
   }
 }
@@ -90,7 +104,19 @@ export class Inputs {
    * manifest or a configuration is another. What is written in a script that stays where it is leads no import elsewhere.
    */
   redirected(): boolean {
-    return [...changes(this.#stamps)].some((path) => !isScriptSource(path) || stampOf(path) === missing);
+    return [...changes(this.#stamps)].some(([path]) => !isScriptSource(path) || stampOf(path) === missing);
+  }
+
+  /**
+   * Take what another analysis read of the paths that this one did not look at, each as it was then: what is put together from
+   * both is of both. A path that this one looked at is as this one saw it.
+   */
+  adopt(stamps: Iterable<Readonly<Stamp>>): void {
+    for (const [path, stamp] of stamps) {
+      if (!this.#stamps.has(path)) {
+        this.#stamps.set(path, stamp);
+      }
+    }
   }
 
   /** What was read so far, to tell later, and in another process, whether it is what it was. */

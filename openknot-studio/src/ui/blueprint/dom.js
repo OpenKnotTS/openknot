@@ -11,7 +11,8 @@ export const stage = document.getElementById("stage"),
 export const depthCanvas = document.createElement("canvas"),
   depthCtx = depthCanvas.getContext("2d");
 
-export const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** Whether the user wants less motion, which `matches` says as it is now. */
+export const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 /** Where an event of a pointer is on the stage. */
 export function onStage({ clientX, clientY }) {

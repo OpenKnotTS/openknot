@@ -103,6 +103,20 @@ suite("The layers of a plan", () => {
     );
   });
 
+  test("a composition that is written in a plug, as the ports that it has, is of the Plugs with it", () => {
+    const at = (offset: number, endOffset: number) => ({ file: `${root}/app.ts`, line: 1, uri: "", offset, endOffset });
+    const plug = node(6, "plug", "readers", { location: at(10, 90) });
+    const inside = node(7, "composition", "port", { composition: "reader", location: at(20, 40) });
+    const beside = node(8, "composition", "readers", { composition: "reader", location: at(100, 140) });
+    const context = planContext({ ...wired, definitions: [...wired.definitions, plug, inside, beside] });
+    assert.deepEqual(
+      [inside, beside].map((one) =>
+        layerOf(context, knot("composition", "", { status: "modify", identity: context.identityOf(one) })),
+      ),
+      ["plugs", "behavior"],
+    );
+  });
+
   test("a layer is open for the contract that a new knot does not say, and a later one waits for it", () => {
     const [operation, ...rest] = served;
     const { contract: _, ...bare } = operation!;

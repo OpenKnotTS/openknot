@@ -835,6 +835,94 @@ describe("The page shows what its chat has on the graph", { skip }, () => {
     assert.equal(await opened.studio.locator(".node:not(.inactive)").count(), 0);
   });
 
+  test("a knot and a flow of a plan whose target is gone are told to be gone, and no graph is read for them", async (t) => {
+    const gone = { applicationId: "static:flow:gone.ts" };
+    const flow = shownFlow("The call", [{ knot: of(endpoint, "modify").identity!, text: "It is called." }]);
+    const opened = await open(t, { plan: changing({ selection: gone, flow }) });
+    const { studio, state } = opened;
+    const told = studio.locator("#notice.error").filter({ hasText: texts.attachments.gone });
+    await studio.locator(".node:not(.inactive)").filter({ hasText: "endpoint" }).waitFor();
+    const calls = state.graphCalls.length;
+    await changes(opened).click();
+    await rows(opened).filter({ hasText: "access" }).click();
+    await told.waitFor();
+    assert.equal(await studio.locator(".node.reviewed").count(), 0, "the plan is not drawn on another graph");
+    assert.equal(await studio.locator(".node.selected").count(), 0);
+    await studio.getByRole("button", { name: texts.planPanel.shows.flow }).click();
+    await told.waitFor();
+    assert.equal(await studio.locator("#narration").isHidden(), true);
+    assert.equal(state.graphCalls.length, calls);
+  });
+
+  test("Refresh after a folder could not be read reads the graph that its plan is of, and not another", async (t) => {
+    const applications = ["first", "second"].map((name) => ({
+      id: `static:flow:${name}.ts`,
+      name,
+      kind: "flow" as const,
+      file: `${name}.ts`,
+      line: 1,
+    }));
+    const { studio, state } = await open(t, { applications });
+    const second = { applicationId: applications[1]!.id };
+    state.graphFailure = "The workspace is broken.";
+    state.chat.turn({ directory: "/work/other", selection: second, plan: changing({ selection: second }) });
+    await studio.locator("#notice.error").filter({ hasText: state.graphFailure }).waitFor();
+    state.graphFailure = undefined;
+    await studio.locator("#refresh").click();
+    await studio.locator(".node.reviewed").first().waitFor();
+    assert.deepEqual(state.graphCalls.at(-1)?.arguments, { directory: "/work/other", ...second });
+    assert.equal(await studio.locator("#application").inputValue(), second.applicationId);
+  });
+
+  test("a flow is told when its graph is here, also when the user has the workspace read again meanwhile", async (t) => {
+    const { studio, state } = await open(t);
+    const held = Promise.withResolvers<void>();
+    t.after(() => held.resolve());
+    state.gate = held.promise;
+    const flow = shownFlow("The call", [{ knot: of(endpoint, "modify").identity!, text: "It is called." }]);
+    await studio.locator("#refresh").click();
+    await studio.locator('#stage[aria-busy="true"]').waitFor();
+    state.chat.show(planOf([], { flow }));
+    await studio.locator("#plan-dock:not([hidden])").waitFor();
+    await studio.locator("#refresh").click();
+    await until(() => state.graphCalls.at(-1)?.arguments?.restart === true);
+    held.resolve();
+    await studio.locator('#stage[aria-busy="false"]').waitFor();
+    await studio.locator("#narration-title").getByText(flow.title).waitFor();
+  });
+
+  test("a knot of the plan is opened on the older graph when the workspace cannot be read any more", async (t) => {
+    const opened = await open(t, { plan: changing() });
+    const { studio, state } = opened;
+    state.graphFailure = "The workspace is broken.";
+    await studio.locator("#refresh").click();
+    await studio.locator("#notice.error").waitFor();
+    await changes(opened).click();
+    await rows(opened).filter({ hasText: "access" }).click();
+    await studio
+      .locator(".node.selected .node-name")
+      .filter({ hasText: /^access$/ })
+      .waitFor();
+    assert.match(await studio.locator("#notice.error").innerText(), /The workspace is broken/);
+  });
+
+  test("the line says that the graph is an older one until it is read, whatever else it says meanwhile", async (t) => {
+    const { studio, state } = await open(t);
+    const failure = "The workspace is broken.";
+    const notice = studio.locator("#notice.error");
+    const older = notice.filter({ hasText: `${failure}${texts.studio.previousGraph}` });
+    state.graphFailure = failure;
+    await studio.locator("#refresh").click();
+    await older.waitFor();
+    state.chatFailure = "the store is broken";
+    await notice.filter({ hasText: state.chatFailure }).waitFor();
+    state.chatFailure = undefined;
+    await older.waitFor();
+    state.graphFailure = undefined;
+    await studio.locator("#refresh").click();
+    await notice.waitFor({ state: "detached" });
+  });
+
   test("what the chat shows cannot be read: the page says why while the graph stays, and says nothing when it can again", async (t) => {
     const opened = await open(t);
     const { studio, state } = opened;
@@ -990,6 +1078,39 @@ describe("The page shows what its chat has on the graph", { skip }, () => {
     const node = opened.studio.locator(".node.review-rename:not(.inactive)");
     await node.waitFor();
     assert.deepEqual(await node.locator(".node-name").allTextContents(), ["before", "→\u00a0handler"]);
+  });
+
+  test("what a knot shows whole under the pointer is over the knots below it, also of one that a plan leaves as it is", async (t) => {
+    const output = `Stream[${"ActivityOfTheOrganization".repeat(16)}]`;
+    const endpoints = Array.from({ length: 4 }, (_, i) => ({
+      ...definition(i + 1, "expose", `endpoint${i}`),
+      sections: [{ name: "output", entries: [{ name: "output", value: output }] }],
+    }));
+    const opened = await open(t, { definitions: endpoints, plan: planOf([of(endpoints[0]!, "modify")]) });
+    await normal(opened);
+    await opened.studio.locator("#graph-view").selectOption("flow");
+    await sceneAtRest(opened.studio);
+    const named = (name: string) => opened.studio.locator(".node:not(.inactive)").filter({ hasText: name });
+    const knot = named("endpoint1");
+    const below = (await named("endpoint3").locator(".node-output").boundingBox())!;
+    await knot.locator(".node-name").hover();
+    assert.equal(await knot.evaluate((element) => element.classList.contains("reviewed")), false);
+    const whole = (await knot.locator(".node-output").boundingBox())!;
+    assert.ok(whole.y + whole.height > below.y + below.height, "it reaches over the knot below it");
+    await opened.page.mouse.move(below.x + below.width / 2, below.y + below.height / 2);
+    assert.equal(await knot.evaluate((element) => element.matches(":hover")), true);
+  });
+
+  test("the scene is at once where it goes when the user asks for less motion while the page is open", async (t) => {
+    const { page, studio } = await open(t);
+    await sceneAtRest(studio);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const moving = await studio.locator("#graph-view").evaluate((view: HTMLSelectElement) => {
+      view.value = "flow";
+      view.dispatchEvent(new Event("change"));
+      return document.getElementById("nodes")!.classList.contains("moving");
+    });
+    assert.equal(moving, false);
   });
 
   test("a removed knot keeps its mark, and its filter hides it", async (t) => {

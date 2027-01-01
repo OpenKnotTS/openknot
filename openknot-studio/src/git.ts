@@ -3,8 +3,9 @@ import { execFile } from "node:child_process";
 /**
  * Settings of the user or of the project that change what Git writes or reads of a patch, a tree or a message. Every
  * command overrides them, so that what Studio gets of Git does not depend on them: no color, no fixing of whitespace,
- * no abbreviated names, one way to prefix and to quote paths. The settings that convert line ends are not here: they are
- * the user's own, where files are read and written (see `configured`).
+ * no abbreviated names, one way to prefix and to quote paths, one form and one order of a patch, and one search for what
+ * was renamed. The settings that convert line ends are not here: they are the user's own, where files are read and
+ * written (see `configured`).
  */
 const neutral = [
   "core.quotePath=true",
@@ -19,6 +20,10 @@ const neutral = [
   "diff.interHunkContext=0",
   "diff.relative=false",
   "diff.ignoreSubmodules=none",
+  "diff.submodule=short",
+  "diff.suppressBlankEmpty=false",
+  "diff.renameLimit=1000",
+  "diff.orderFile=/dev/null",
   "init.templateDir=",
   "submodule.recurse=false",
 ].flatMap((setting) => ["-c", setting]);
@@ -101,17 +106,28 @@ export async function inCheckout(root: string): Promise<boolean> {
   }
 }
 
-/** The folders of the checkouts of a repository, the main one first: a bare repository has none of its own. */
+/**
+ * The folders of the checkouts of a repository, the main one first. Git lists the main one by where the Git directory is, and that of a
+ * submodule is not in its checkout, so Git is asked there for the checkout that it is of: a bare repository has none.
+ */
 export async function worktrees(root: string): Promise<string[]> {
   const listed = await gitText(root, ["worktree", "list", "--porcelain"]);
-  return listed.split("\n\n").flatMap((entry) => {
-    const [first, ...rest] = entry.split("\n");
-    return first?.startsWith("worktree ") && !rest.includes("bare") ? [first.slice("worktree ".length)] : [];
-  });
+  const [main, ...linked] = listed.split("\n\n").map((entry) => entry.split("\n", 1)[0]!.slice("worktree ".length));
+  try {
+    return [await gitText(main!, ["rev-parse", "--show-toplevel"]), ...linked];
+  } catch (error) {
+    if (error instanceof GitFailure && error.code === 128) {
+      return linked;
+    }
+    throw error;
+  }
 }
 
-/** The files of a Git checkout that Git sees: those it tracks, and those that it does not ignore. */
+/**
+ * The files of a Git checkout that Git sees: those it tracks, and those that it does not ignore. Git lists a file that a merge
+ * left in conflict for each side of it.
+ */
 export async function checkoutFiles(root: string): Promise<string[]> {
   const listed = await git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
-  return listed.toString("utf8").split("\0").filter(Boolean);
+  return [...new Set(listed.toString("utf8").split("\0").filter(Boolean))];
 }

@@ -47,6 +47,9 @@ const partsOf: Record<string, readonly ContractPart[]> = {
 /** What Flow infers from the handler, or a guard takes from any exposure: it may be said, and is not asked for. */
 const inferred = new Set(["expose", "guard", "flow-hook"]);
 
+/** Whether only the body of what a node of a kind runs says a part, as the output of an exposure. */
+export const partInBody = (kind: string, part: ContractPart): boolean => kind === "expose" && part === "output";
+
 export const contractParts = (kind: string): readonly ContractPart[] => partsOf[kind] ?? [];
 
 /** The parts that a new knot has to say before anything is written against it. A writer of a model takes what the model says. */

@@ -43,7 +43,10 @@ const lineOf =
     line.hidden = !message;
     line.classList.toggle("error", error);
   };
-const report = lineOf(element("#notice"));
+const tellGraph = lineOf(element("#notice"));
+/** Tell something of the graph. When there is nothing more to tell, the line says again what the graph failed with, until it is read. */
+const report = (message: string, error = false) =>
+  message || !page.failure ? tellGraph(message, error) : tellGraph(page.failure, true);
 const reportSettings = lineOf(element("#settings-notice"));
 const app = new App({ name: "openknot-studio", version: packageJson.version });
 /** Whether the host calls the tools of the server for the page. */
@@ -103,6 +106,7 @@ const page: {
   read: Read | undefined;
   /** The cancellation of the request of the containers that goes on, which only the next request of them ends: none when it ended. */
   listing: AbortController | undefined;
+  /** Why there is no graph of the selection, or it is an older one, as the line says it. */
   failure: string | undefined;
 } = {
   directory: undefined,
@@ -262,6 +266,28 @@ const blueprint = mountBlueprint({
   },
 });
 
+/** Whether the picker lists the target that a selection is of. */
+const lists = ({ applicationId }: Selection) => page.catalogue.some(({ id }) => id === applicationId);
+/** Wait until no graph is read: a read that another one replaced has ended, and its graph is still to come. */
+async function settledRead() {
+  while (page.read) {
+    await page.read.done;
+  }
+}
+/**
+ * Go to the graph that the plan is of, or its flow, and tell whether it is there to find a knot in. A target that the folder has not is
+ * told, and the graph that is shown stays; a read that failed has told why, and leaves the graph that was read before it.
+ */
+async function reach(selection: Selection): Promise<boolean> {
+  if (page.catalogue.length && !lists(selection)) {
+    report(texts.attachments.gone, true);
+    return false;
+  }
+  await choose(selection);
+  await settledRead();
+  return page.shown?.entry.id === selection.applicationId;
+}
+
 /** Whether a graph is the one that is drawn. */
 const isShown = (selection: Selection) =>
   !!page.shown && selectionKey(selection) === selectionKey(page.shown.selection);
@@ -314,10 +340,9 @@ function drawnFor(called: string) {
 
 /** Open a knot of the plan on the graph that the plan is of. */
 async function focusPlanned(knot: PlanKnot) {
-  if (!plan) {
+  if (!plan || !(await reach(plan.selection))) {
     return;
   }
-  await choose(plan.selection);
   const ids = drawnFor(calledIn(knot));
   if (ids.length) {
     blueprint.select(ids);
@@ -334,21 +359,20 @@ async function openPlace({ knot, path, line = 1 }: Place) {
   if (!plan) {
     return;
   }
-  await choose(plan.selection);
-  if (blueprint.select(knot === undefined ? [] : drawnFor(knot), true)) {
+  const reached = await reach(plan.selection);
+  if (reached && blueprint.select(knot === undefined ? [] : drawnFor(knot), true)) {
     return;
   }
   if (path !== undefined) {
     blueprint.openFile(path, line);
-  } else {
+  } else if (reached) {
     report(texts.attachments.gone, true);
   }
 }
 
 /** Go to the graph that the flow of the chat is of, and tell the flow there. */
 async function showFlow() {
-  if (plan?.flow) {
-    await choose(plan.flow.selection ?? plan.selection);
+  if (plan?.flow && (await reach(plan.flow.selection ?? plan.selection))) {
     tellFlow();
   }
 }
@@ -397,7 +421,7 @@ async function present(shownNow: Presented) {
     blueprint.openPlan(true);
   }
   // A graph that the page does not know may have been written since it read the folder.
-  if (directory !== page.directory || (selection && !page.catalogue.some(({ id }) => id === selection.applicationId))) {
+  if (directory !== page.directory || (selection && !lists(selection))) {
     await openProject(directory, selection);
   } else if (selection && !(before && compared)) {
     await choose(selection);
@@ -417,6 +441,11 @@ async function present(shownNow: Presented) {
   }
   drawPlan();
   if (flows) {
+    // The user may have had the graph read again meanwhile, which would end the flow.
+    await settledRead();
+    if (presenting !== shownNow) {
+      return;
+    }
     toldFlows.add(next.flow!.shown);
     tellFlow();
   }
@@ -425,9 +454,11 @@ async function present(shownNow: Presented) {
 // The host takes the page away: what it reads is cancelled.
 app.onteardown = async () => {
   planFollower?.stop();
-  page.read?.controller.abort();
-  page.read = undefined;
   page.listing?.abort();
+  if (page.read) {
+    page.read.controller.abort();
+    finish(page.read);
+  }
   return {};
 };
 let planFollower: ReturnType<typeof followPlan> | undefined;
@@ -640,10 +671,10 @@ async function findContainers(applicationId: string) {
 }
 
 /** The graph could not be read, or there is none to read: the page says why, in the line and where Plan is. */
-function failGraph(why: string, { after = "" } = {}) {
+function failGraph(why: string) {
   page.failure = why;
   syncGraphState();
-  report(`${why}${after}`, true);
+  report("");
 }
 
 /** What a read says while it draws a selection: the container that it opens, which the list may not have yet, or the drawing. */
@@ -754,13 +785,14 @@ async function drawKept(read: Read, wanted: { [Name in keyof Selection]?: string
 }
 
 /** Read the workspace and draw the selection; `restart` has the read that goes on stopped, and the workspace read from the start. */
-async function update(openingId?: string, restart = false) {
+async function update(restart = false) {
   if (!tools()) {
     page.read = undefined;
     failGraph(texts.problems.noServerTools);
     return;
   }
-  const entry = page.catalogue.find((item) => item.id === select.value);
+  const applicationId = page.selection?.applicationId;
+  const entry = page.catalogue.find((item) => item.id === applicationId);
   const read = begin(entry ? texts.studio.analysingTarget(entry.name) : texts.studio.readingWorkspace, true);
   if (restart) {
     // The containers that were being found are of the read that is stopped: the graph that comes finds them again.
@@ -771,7 +803,6 @@ async function update(openingId?: string, restart = false) {
   blueprint.closeMenu();
   // The graph is being read: for the page that has been waiting for it since it started, it is as long as it has waited.
   syncGraphState();
-  const applicationId = entry?.id ?? openingId;
   try {
     if (!page.shown) {
       const current = await drawKept(read, { applicationId, container: page.selection?.container });
@@ -837,7 +868,7 @@ async function update(openingId?: string, restart = false) {
     }
   } catch (error) {
     if (read === page.read) {
-      failGraph(reasonOf(error), { after: page.shown ? texts.studio.previousGraph : "" });
+      failGraph(`${reasonOf(error)}${page.shown ? texts.studio.previousGraph : ""}`);
     }
   } finally {
     finish(read);
@@ -913,9 +944,7 @@ project.onchange = async () => {
     report(reasonOf(error), true);
   }
 };
-refresh.onclick = () => {
-  void update(undefined, reading());
-};
+refresh.onclick = () => void update(reading());
 /** The page reads a folder from the start: nothing that it had is of it, and the graph that is asked for may be gone from it. */
 async function openProject(directory: string, selection: Selection | undefined) {
   page.directory = directory;
@@ -924,13 +953,12 @@ async function openProject(directory: string, selection: Selection | undefined) 
   clearTarget();
   clearDrawing();
   page.selection = selection;
-  await update(selection?.applicationId);
+  await update();
   if (page.directory !== directory) {
     return;
   }
   // The graph that a plan was made on is gone, which leaves the plan: it is shown on what there is. One that was asked for is told.
-  if (plan && !page.shown && selection && page.catalogue.length) {
-    page.selection = undefined;
+  if (plan && selection && !page.selection && page.catalogue.length) {
     await update();
   }
 }

@@ -1,7 +1,7 @@
 import { texts } from "../../texts/index.ts";
 import { closedByEscape, hasOwnKeys, isShortcut } from "../keys.ts";
 import { hud, lists, onStage, overflows, stage } from "./dom.js";
-import { closeFileView, mountFileView } from "./file-view.js";
+import { mountFileView } from "./file-view.js";
 import { chooseView } from "./focus-view.js";
 import { framePagedAt, turnFrame } from "./frame-pager.js";
 import { clamp } from "./math.js";
@@ -184,6 +184,18 @@ function fitStage() {
   resize();
 }
 
+/** Draw for the screen that the page is on, which may be of another resolution at the same size: a query is of one resolution alone. */
+function followResolution() {
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener(
+    "change",
+    () => {
+      fitStage();
+      followResolution();
+    },
+    { once: true },
+  );
+}
+
 export function mountControls() {
   stage.addEventListener("pointerdown", press);
   stage.addEventListener("pointermove", drag);
@@ -223,14 +235,7 @@ export function mountControls() {
   stage.addEventListener("pointerleave", () => {
     pointer = null;
   });
-  // A file that is still being read is not wanted any more either, whether there is a knot to go back from or not.
-  closedByEscape("back", {
-    isOpen: () => !hasOwnKeys(document.activeElement),
-    close: () => {
-      closeFileView();
-      goBack();
-    },
-  });
+  closedByEscape("back", { isOpen: () => !hasOwnKeys(document.activeElement), close: goBack });
   document.addEventListener("keydown", (e) => {
     if (isShortcut(e) || document.querySelector(":popover-open") || hasOwnKeys(e.target)) {
       return;
@@ -259,6 +264,7 @@ export function mountControls() {
   const observer = new ResizeObserver(fitStage);
   observer.observe(stage);
   observer.observe(hud);
+  followResolution();
   readColors();
   fitStage();
   mountViewSwitch();

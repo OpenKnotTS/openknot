@@ -3,6 +3,7 @@ import { configured, git, gitText, GitFailure, inCheckout } from "./git.ts";
 import { inside } from "./inside.ts";
 import { nothingIfMissing } from "./read-file.ts";
 import { texts } from "./texts/index.ts";
+import { rmSync } from "node:fs";
 import type { Stats } from "node:fs";
 import {
   appendFile,
@@ -43,6 +44,23 @@ async function checkoutHead(root: string): Promise<{ head: string; objects: stri
   }
   const common = await gitText(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   return { head, objects: join(common, "objects") };
+}
+
+/** What the mode of a submodule is in an index: the entry names a commit of another repository, and no blob. */
+const submodule = "160000";
+
+/** The entries of the index of a checkout. */
+async function indexEntries(root: string): Promise<{ mode: string; blob: string; stage: string; path: string }[]> {
+  const listed = await git(root, ["ls-files", "--stage", "-z"]);
+  return listed
+    .toString("utf8")
+    .split("\0")
+    .filter(Boolean)
+    .map((entry) => {
+      const tab = entry.indexOf("\t");
+      const [mode, blob, stage] = entry.slice(0, tab).split(" ") as [string, string, string];
+      return { mode, blob, stage, path: entry.slice(tab + 1) };
+    });
 }
 
 /** Copy what a checkout keeps in its Git directory under a name, if it keeps one, to a file. */
@@ -110,16 +128,13 @@ async function workingView(dir: string, project: string, objects: string) {
     /** Git in the working tree of the checkout, with the view's index and objects. */
     git: run,
     async tree(): Promise<string> {
-      const entries = (await git(project, ["ls-files", "--stage", "-z"])).toString("utf8").split("\0").filter(Boolean);
       const seeded: string[] = [];
-      for (const entry of entries) {
-        const [mode, blob, stage] = entry.slice(0, entry.indexOf("\t")).split(" ");
-        const path = entry.slice(entry.indexOf("\t") + 1);
+      for (const { mode, blob, stage, path } of await indexEntries(project)) {
         if (stage !== "0") {
           throw new Error(texts.snapshots.unresolved(path));
         }
         // A submodule is not read again by Git, which would refresh its index: it is read as a new one is, from where it is.
-        if (mode !== "160000") {
+        if (mode !== submodule) {
           seeded.push(`${mode} ${blob}\t${path}`);
         }
       }
@@ -149,11 +164,13 @@ async function ignoredPaths(project: string): Promise<string[]> {
 
 /**
  * Give a snapshot what an analysis resolves through and Git does not hold: the installed packages of each folder of the
- * workspace, and every file or folder that the workspace has and Git ignores (what its packages have built, what is
- * generated). A package of the workspace that is installed from a folder of it is the folder of the snapshot, so that
- * the snapshot reads itself. A snapshot is only read, so what it is given are links.
+ * workspace, every file or folder that the workspace has and Git ignores (what its packages have built, what is
+ * generated), and its submodules, of which Git holds the commit alone. A package of the workspace that is installed
+ * from a folder of it is the folder of the snapshot, so that the snapshot reads itself. A snapshot is only read, so
+ * what it is given are links.
  */
-async function link(workspace: string, snapshot: string, folders: Set<string>): Promise<void> {
+async function link(workspace: string, snapshot: string): Promise<void> {
+  const entries = await indexEntries(snapshot);
   const exists = async (path: string) => (await statOf(path)) !== undefined;
   const point = async (target: string, at: string) => {
     await mkdir(dirname(at), { recursive: true });
@@ -179,11 +196,18 @@ async function link(workspace: string, snapshot: string, folders: Set<string>): 
       await point(isInstalled ? target : join(snapshot, own), join(at, name));
     }
   };
-  for (const folder of folders) {
+  for (const folder of foldersOf(entries.map(({ path }) => path))) {
     const from = join(workspace, folder);
     const to = join(snapshot, folder);
     if (!(await exists(join(to, "node_modules")))) {
       await installed(join(from, "node_modules"), join(to, "node_modules"));
+    }
+  }
+  for (const { path } of entries.filter(({ mode }) => mode === submodule)) {
+    // Git makes the folder of a submodule and leaves it empty.
+    if (await exists(join(workspace, path))) {
+      await rm(join(snapshot, path), { recursive: true, force: true });
+      await point(join(workspace, path), join(snapshot, path));
     }
   }
   // What is installed is linked by folder above; the rest that is ignored is linked as it is, by the first path of it.
@@ -198,11 +222,10 @@ async function link(workspace: string, snapshot: string, folders: Set<string>): 
   }
 }
 
-/** The folders of a checkout that hold files, and the root. */
-async function folders(root: string): Promise<Set<string>> {
-  const listed = (await gitText(root, ["ls-files", "-z"])).split("\0").filter(Boolean);
+/** The folders that hold these files of a checkout, and its root. */
+function foldersOf(files: string[]): Set<string> {
   const found = new Set([""]);
-  for (const file of listed) {
+  for (const file of files) {
     for (let folder = dirname(file); folder !== "."; folder = dirname(folder)) {
       found.add(folder);
     }
@@ -220,7 +243,7 @@ async function checkoutOf(
 ): Promise<void> {
   await rawGitDir(dir, project, stores);
   await git(dir, ["read-tree", "--reset", "-u", tree]);
-  await link(project, dir, await folders(dir));
+  await link(project, dir);
 }
 
 /** The files that a patch changes, as Git names them. */
@@ -332,6 +355,23 @@ export async function changesSince(root: string, dir: string, file: string): Pro
   return hunks;
 }
 
+/**
+ * Run `work` with a folder of its own, whose path begins with `prefix`, and which is removed when `work` ends, or when this process does
+ * before that: a host stops its server whatever it is at.
+ */
+export async function withScratch<T>(prefix: string, work: (folder: string) => Promise<T>): Promise<T> {
+  const folder = await realpath(await mkdtemp(prefix));
+  // A Git that is still at work may write there meanwhile, for a moment.
+  const remove = () => rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+  process.once("exit", remove);
+  try {
+    return await work(folder);
+  } finally {
+    process.off("exit", remove);
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
 /** What a workspace is now beside what it was: a folder of the files of each, what changed between them, and the patch of it. */
 export type Changes = { base: string; preview: string; files: ChangedPath[]; patch: string };
 
@@ -345,8 +385,7 @@ export async function withChanges<T>(
   work: (changes: Changes) => Promise<T>,
 ): Promise<T> {
   const project = await realpath(root);
-  const scratch = await realpath(await mkdtemp(join(tmpdir(), "openknot-studio-")));
-  try {
+  return withScratch(join(tmpdir(), "openknot-studio-"), async (scratch) => {
     const now = await snapshot(project, join(scratch, "now"));
     const base = join(scratch, "base");
     const preview = join(scratch, "preview");
@@ -364,8 +403,6 @@ export async function withChanges<T>(
       before.tree,
       "--",
     );
-    return await work({ base, preview, files, patch: patch.toString("utf8") });
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
+    return work({ base, preview, files, patch: patch.toString("utf8") });
+  });
 }

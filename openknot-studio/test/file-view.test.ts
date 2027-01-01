@@ -264,6 +264,21 @@ describe("A snippet of code that is clicked opens the whole file", { skip }, () 
     assert.equal(await studio.locator("#graph-view").inputValue(), "flow");
   });
 
+  for (const [where, control] of [
+    ["the whole graph", "#overview"],
+    ["the knot before it", "#back"],
+  ] as const) {
+    test(`the file closes when the user goes to ${where}`, async (t) => {
+      const opened = await withSnippet(t);
+      const { studio } = opened;
+      await snippet(opened).click();
+      await studio.locator("#file-view").waitFor();
+      await studio.locator(control).click();
+      await studio.locator("#file-view").waitFor({ state: "hidden" });
+      await studio.locator(".node.selected").waitFor({ state: "detached" });
+    });
+  }
+
   /**
    * The snippet is clicked, and the host does not answer the file until `act` has been done in the page; the page has taken the
    * answer when this returns.
@@ -301,6 +316,14 @@ describe("A snippet of code that is clicked opens the whole file", { skip }, () 
     const { studio } = await answeredLate(t, async ({ page, studio }) => {
       assert.equal(await studio.locator("#file-view").isHidden(), true);
       await page.keyboard.press("Escape");
+    });
+    assert.equal(await studio.locator("#file-view").isHidden(), true);
+  });
+
+  test("the answer of a file that arrives after another knot was opened does not open it", async (t) => {
+    const { studio } = await answeredLate(t, async (opened) => {
+      await knot(opened, "handler").click();
+      await opened.studio.locator("#headline").filter({ hasText: "handler" }).waitFor();
     });
     assert.equal(await studio.locator("#file-view").isHidden(), true);
   });

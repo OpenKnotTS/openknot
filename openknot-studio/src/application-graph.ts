@@ -136,6 +136,14 @@ function applicationTarget(
   };
 }
 
+/** The targets of the picker in its order, which is by their kind. */
+const selectableOf = (targets: Target[]) =>
+  topLevel(targets).sort((a, b) => targetKinds.indexOf(a.application.kind) - targetKinds.indexOf(b.application.kind));
+
+/** The applications that a snapshot lists: its Flow and Behavior targets, as the picker shows them. */
+export const applicationsOf = (targets: Target[]) =>
+  selectableOf(targets).map(({ application: { id, kind, name, file, line } }) => ({ id, kind, name, file, line }));
+
 /**
  * The result of the `studio_graph` tool for the requested application, or the first one found. The applications are always listed.
  */
@@ -145,16 +153,8 @@ export function graphResult(
   targets: Target[],
   describe: (target: Target) => Graph,
 ) {
-  const selectable = topLevel(targets).sort(
-    (a, b) => targetKinds.indexOf(a.application.kind) - targetKinds.indexOf(b.application.kind),
-  );
-  const applications = selectable.map(({ application: { id, kind, name, file, line } }) => ({
-    id,
-    kind,
-    name,
-    file,
-    line,
-  }));
+  const selectable = selectableOf(targets);
+  const applications = applicationsOf(targets);
   const requested = applicationId === undefined ? applications[0] : applications.find(({ id }) => id === applicationId);
   if (applicationId !== undefined && !requested) {
     return {

@@ -15,42 +15,30 @@ type Dot = { fill: string; filter: string };
  * The page, with a record of every dot that is made for a knot behind the knots in front: the sprites are made on canvases that are
  * not in the page, from the canvas that the dot is filled on, and are told by the first colour that they are filled with.
  */
-const recording = (started: Started): Started => ({
-  ...started,
-  browser: new Proxy(started.browser, {
-    get: (browser, key) =>
-      key === "newPage"
-        ? async (...args: Parameters<typeof browser.newPage>) => {
-            const page = await browser.newPage(...args);
-            await page.addInitScript(() => {
-              const dots: Dot[] = ((window as unknown as { dots: Dot[] }).dots = []);
-              const filled = new WeakMap<HTMLCanvasElement, string>();
-              const made = new WeakSet<HTMLCanvasElement>();
-              const proto = CanvasRenderingContext2D.prototype;
-              const fill = proto.fill as (this: CanvasRenderingContext2D, ...args: unknown[]) => void;
-              proto.fill = function (this: CanvasRenderingContext2D, ...args: unknown[]) {
-                if (!filled.has(this.canvas)) {
-                  filled.set(this.canvas, String(this.fillStyle));
-                }
-                return fill.apply(this, args);
-              } as typeof proto.fill;
-              const drawImage = proto.drawImage as (this: CanvasRenderingContext2D, ...args: unknown[]) => void;
-              proto.drawImage = function (this: CanvasRenderingContext2D, ...args: unknown[]) {
-                const [source] = args;
-                if (source instanceof HTMLCanvasElement && filled.has(source) && !this.canvas.isConnected) {
-                  if (!made.has(this.canvas)) {
-                    made.add(this.canvas);
-                    dots.push({ fill: filled.get(source)!, filter: this.filter });
-                  }
-                }
-                return drawImage.apply(this, args);
-              } as typeof proto.drawImage;
-            });
-            return page;
-          }
-        : Reflect.get(browser, key).bind(browser),
-  }),
-});
+const recording = () => {
+  const dots: Dot[] = ((window as unknown as { dots: Dot[] }).dots = []);
+  const filled = new WeakMap<HTMLCanvasElement, string>();
+  const made = new WeakSet<HTMLCanvasElement>();
+  const proto = CanvasRenderingContext2D.prototype;
+  const fill = proto.fill as (this: CanvasRenderingContext2D, ...args: unknown[]) => void;
+  proto.fill = function (this: CanvasRenderingContext2D, ...args: unknown[]) {
+    if (!filled.has(this.canvas)) {
+      filled.set(this.canvas, String(this.fillStyle));
+    }
+    return fill.apply(this, args);
+  } as typeof proto.fill;
+  const drawImage = proto.drawImage as (this: CanvasRenderingContext2D, ...args: unknown[]) => void;
+  proto.drawImage = function (this: CanvasRenderingContext2D, ...args: unknown[]) {
+    const [source] = args;
+    if (source instanceof HTMLCanvasElement && filled.has(source) && !this.canvas.isConnected) {
+      if (!made.has(this.canvas)) {
+        made.add(this.canvas);
+        dots.push({ fill: filled.get(source)!, filter: this.filter });
+      }
+    }
+    return drawImage.apply(this, args);
+  } as typeof proto.drawImage;
+};
 
 describe(
   "The knots that are behind the knots in focus recede as blurred dots, in the colours of the theme",
@@ -58,7 +46,7 @@ describe(
   () => {
     let started: Started;
     before(async () => {
-      started = recording(await startBrowser());
+      started = await startBrowser();
     });
     after(() => started?.browser.close());
 
@@ -76,7 +64,7 @@ describe(
 
     /** The dots that are made for the knots behind, and the colours of the theme that they may have. */
     async function dotsOf(t: Parameters<typeof openPage>[1], theme: "light" | "dark") {
-      const { studio, page } = await openPage(started, t, { definitions: operations, theme });
+      const { studio, page } = await openPage(started, t, { definitions: operations, theme, init: recording });
       await studio.locator("#graph-view").selectOption("behavior");
       await choosePick(studio, "");
       await studio
@@ -107,6 +95,7 @@ describe(
           definition(3, "expose", "endpoint", [2]),
         ],
         theme: "dark",
+        init: recording,
       });
       await studio.locator(".node:not(.inactive)").filter({ hasText: "endpoint" }).first().click();
       await studio
@@ -143,6 +132,7 @@ describe(
           definition(3, "expose", "endpoint", [2]),
         ],
         theme: "dark",
+        init: recording,
       });
       const node = (name: string) => studio.locator(".node:not(.inactive)").filter({ hasText: name }).first();
       await node("endpoint").click();

@@ -13,12 +13,12 @@ import type { Analysis } from "./plan-analysis.ts";
 import type { PlanKnot } from "./plan-knot.ts";
 import { codedOf, decide, graphLines, planContext, standingPlan, validatePlan } from "./plan.ts";
 import type { Decision, PlanContext, Planned } from "./plan.ts";
-import { PlanStore, projectRoot, readScreen, readScreens, writeScreen } from "./plans.ts";
+import { isFolder, PlanStore, projectRoot, readScreen, readScreens, writeScreen } from "./plans.ts";
 import type { Comparison, Flow, Place, PlanRecord, Screen } from "./plans.ts";
 import { projectsOf } from "./projects.ts";
 import type { Project } from "./projects.ts";
 import { relationRules } from "./relations.ts";
-import { changesSince, snapshot, withChanges } from "./snapshots.ts";
+import { changesSince, snapshot, withChanges, withScratch } from "./snapshots.ts";
 import type { Hunk } from "./snapshots.ts";
 import { sourceFile } from "./source-file.ts";
 import type { SourceFile } from "./source-file.ts";
@@ -26,6 +26,7 @@ import { texts } from "./texts/index.ts";
 import { planLayers } from "./ui/categories.ts";
 import type { Layer } from "./ui/categories.ts";
 import { randomUUID } from "node:crypto";
+import { rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 /** What a tool is of: the folder that the chat works in, its plan once it has one, and the graph when it is not that of the plan. */
@@ -144,7 +145,7 @@ export class Studio {
 
   /** The graph as the chat reads it, with the plan in it. */
   async read(subject: Subject & Fresh & { around?: string[] | undefined }, signal: AbortSignal): Promise<string> {
-    const { root, plans, id, record, selection, context, planned } = await this.#standing(subject, signal);
+    const { root, plans, id, found, record, selection, context, planned } = await this.#standing(subject, signal);
     await writeScreen({ directory: root, planId: subject.planId, selection });
     const others = async () => {
       const { plans: open, unread } = await plans.open();
@@ -156,6 +157,7 @@ export class Studio {
       selection,
       digest: context.digest,
       started: !!record?.work,
+      done: !!found?.done,
       problems: context.raw.problems.map(({ message, source }) =>
         source ? texts.located(message, inside(root, source.file) ?? source.file, source.line) : message,
       ),
@@ -219,10 +221,13 @@ export class Studio {
 
   /** Show a flow on the graph, a step for each knot. It changes nothing of the plan. */
   async show(
-    { title, steps, ...subject }: Subject & Flow,
+    { graph, title, steps, ...subject }: Subject & Flow & { graph: string },
     signal: AbortSignal,
   ): Promise<{ planId?: string; findings?: string[] }> {
     const { root, plans, id, found, selection, context, planned } = await this.#standing(subject, signal);
+    if (context.digest !== graph) {
+      return { findings: [texts.plan.graphChanged] };
+    }
     const names = new Map<string, string[]>();
     const call = (name: string, knot: string) => names.set(name, [...new Set([...(names.get(name) ?? []), knot])]);
     for (const [reference, identity] of context.references) {
@@ -257,44 +262,62 @@ export class Studio {
 
   /**
    * The user said to go on: the plan is what the code is compared with from now on, through the layer that is given, and the
-   * workspace as it is now is what the change is told from. A plan that is being implemented already goes on to a further layer.
+   * workspace as it is now is what the change is told from. A plan that is being implemented already goes on to a further layer, or in
+   * another folder: the one that has its code now.
    */
   async start(
-    { through, worktree, ...subject }: OfPlan & { through?: Layer | undefined; worktree?: string | undefined },
+    {
+      through: to = last,
+      worktree,
+      ...subject
+    }: OfPlan & { through?: Layer | undefined; worktree?: string | undefined },
     signal: AbortSignal,
   ): Promise<{ planId: string; through: Layer; worktree: string; layers: LayerStatus[] }> {
     const { root, plans, record } = await this.#planned(subject);
     if (record.done) {
       throw new Error(texts.plans.done);
     }
-    const to = through ?? last;
-    const written = record.work?.directory ?? (await projectRoot(resolve(root, worktree ?? ".")));
+    const { work } = record;
+    const written =
+      work && worktree === undefined ? await folderOf(work) : await projectRoot(resolve(root, worktree ?? "."));
     // What was shown was of the plan, and what is shown next is of the code.
     const { comparison: _comparison, flow: _flow, ...kept } = record;
-    let { work, knots, decided, coded, layers } = record;
+    const goOn = async (now: PlanRecord, beside?: () => Promise<void>) => {
+      const lacking = lackingThrough(now.layers, to);
+      if (lacking.length) {
+        throw new Error(texts.plans.open(lacking));
+      }
+      await plans.write(record, now, beside);
+      await writeScreen({ directory: root, planId: record.id, selection: record.selection });
+      return { planId: record.id, through: to, worktree: written, layers: now.layers };
+    };
     if (work) {
-      work = { ...work, through: to };
-    } else {
-      const { head, tree } = await snapshot(written, startOf(plans, record.id));
+      return goOn({ ...kept, work: { ...work, directory: written, through: to } });
+    }
+    // The start is made aside, and takes its place with the plan: what fails, or comes second, leaves nothing and spoils nothing.
+    return withScratch(join(plans.folder(record.id), "start-"), async (aside) => {
+      const { head, tree } = await snapshot(written, join(aside, "git"));
       const analysis = await analyseInChild(written, record.selection, signal);
       const context = contextOf(analysis);
-      ({ knots, decided } = standingPlan(context, record));
-      coded = codedOf(context, knots);
+      const { knots, decided } = standingPlan(context, record);
       const checked = validatePlan(context, knots);
       if ("findings" in checked) {
         throw new Error(texts.plans.stale(checked.findings));
       }
-      layers = layersOf(context, knots, record.questions);
-      await plans.keep(record.id, baseline, analysis);
-      work = { directory: written, head, tree, through: to };
-    }
-    const lacking = lackingThrough(layers, to);
-    if (lacking.length) {
-      throw new Error(texts.plans.open(lacking));
-    }
-    await plans.write(record, { ...kept, knots, decided, coded, layers, work });
-    await writeScreen({ directory: root, planId: record.id, selection: record.selection });
-    return { planId: record.id, through: to, worktree: written, layers };
+      const started = {
+        ...kept,
+        knots,
+        decided,
+        coded: codedOf(context, knots),
+        layers: layersOf(context, knots, record.questions),
+        work: { directory: written, head, tree, through: to },
+      };
+      return goOn(started, async () => {
+        await rm(startOf(plans, record.id), { recursive: true, force: true });
+        await rename(join(aside, "git"), startOf(plans, record.id));
+        await plans.keep(record.id, baseline, analysis);
+      });
+    });
   }
 
   /**
@@ -330,6 +353,7 @@ export class Studio {
     if (!work) {
       throw new Error(texts.plans.notStarted);
     }
+    const written = await folderOf(work);
     const context = await this.#startedOn(plans, record.id);
     const planned = validatePlan(context, record.knots);
     if ("findings" in planned) {
@@ -344,73 +368,69 @@ export class Studio {
       new Set([...later.keys()].map(({ identity, name }) => identity ?? name)),
     );
     const store = join(startOf(plans, record.id), ".git", "objects");
-    const comparison = await withChanges(
-      work.directory,
-      { ...work, store },
-      async ({ base, preview, files, patch }) => {
-        const { judged, conflicts, guards, problems } = await diffInChild(
-          {
-            base,
-            preview,
-            project: work.directory,
-            selection: record.selection,
-            files,
-            architecture,
-            patch,
-            wiring: step === "wire",
-          },
-          signal,
-        );
-        if (!judged) {
-          throw new Error(texts.plans.stale([]));
-        }
-        const unexpected = judged.unexpected.map(({ text }) => text);
-        const outside = judged.outside.map((entry) => texts.architecture.outside(entry));
-        const changed = guards.map(({ label, description, before, after }) =>
-          texts.diff.guard(label, description, (after ?? before)?.path),
-        );
-        /** Where an entry is: the knot that it is of, and the file with its line, as far as each is known. */
-        const placeAt = (knot?: string, path?: string, line?: number): Place => ({
-          ...(knot === undefined ? {} : { knot }),
-          ...(path === undefined ? {} : { path: resolve(work.directory, path) }),
-          ...(line === undefined ? {} : { line }),
-        });
-        const unsettled = problems.map(({ message, path, line }) =>
-          path === undefined || line === undefined ? message : texts.located(message, path, line),
-        );
-        /** Where a node of either side is, by the side that the code has now when it has it. */
-        const placeOf = ({ before, after }: (typeof guards)[number] | (typeof conflicts)[number]) => {
-          const node = after ?? before;
-          return placeAt(node?.identity, node?.path, node?.line);
-        };
-        return {
-          step,
-          agreed: !judged.missing.length && !unexpected.length && !conflicts.length,
-          missing: judged.missing,
-          unexpected,
-          conflicts: conflicts.map(({ label }) => label),
-          outside,
-          guards: changed,
-          tests: judged.tests,
-          problems: unsettled,
-          places: Object.fromEntries<Place>(
-            [
-              ...judged.knots.flatMap((knot) =>
-                lacks(knot).map((text) => [text, placeAt(knot.identity ?? knot.name)] as const),
-              ),
-              ...judged.unexpected.map(
-                ({ identity, path, line }, at) => [unexpected[at]!, placeAt(identity, path, line)] as const,
-              ),
-              ...conflicts.map((entry) => [entry.label, placeOf(entry)] as const),
-              ...problems.map(({ path, line }, at) => [unsettled[at]!, placeAt(undefined, path, line)] as const),
-              ...guards.map((entry, at) => [changed[at]!, placeOf(entry)] as const),
-              ...judged.outside.map(({ path, line }, at) => [outside[at]!, placeAt(undefined, path, line)] as const),
-              ...judged.tests.map((path) => [path, placeAt(undefined, path)] as const),
-            ].filter(([, place]) => place.knot !== undefined || place.path !== undefined),
-          ),
-        };
-      },
-    );
+    const comparison = await withChanges(written, { ...work, store }, async ({ base, preview, files, patch }) => {
+      const { judged, conflicts, guards, problems } = await diffInChild(
+        {
+          base,
+          preview,
+          project: written,
+          selection: record.selection,
+          files,
+          architecture,
+          patch,
+          wiring: step === "wire",
+        },
+        signal,
+      );
+      if (!judged) {
+        throw new Error(texts.plans.stale([]));
+      }
+      const unexpected = judged.unexpected.map(({ text }) => text);
+      const outside = judged.outside.map((entry) => texts.architecture.outside(entry));
+      const changed = guards.map(({ label, description, before, after }) =>
+        texts.diff.guard(label, description, (after ?? before)?.path),
+      );
+      /** Where an entry is: the knot that it is of, and the file with its line, as far as each is known. */
+      const placeAt = (knot?: string, path?: string, line?: number): Place => ({
+        ...(knot === undefined ? {} : { knot }),
+        ...(path === undefined ? {} : { path: resolve(written, path) }),
+        ...(line === undefined ? {} : { line }),
+      });
+      const unsettled = problems.map(({ message, path, line }) =>
+        path === undefined || line === undefined ? message : texts.located(message, path, line),
+      );
+      /** Where a node of either side is, by the side that the code has now when it has it. */
+      const placeOf = ({ before, after }: (typeof guards)[number] | (typeof conflicts)[number]) => {
+        const node = after ?? before;
+        return placeAt(node?.identity, node?.path, node?.line);
+      };
+      return {
+        step,
+        agreed: !judged.missing.length && !unexpected.length && !conflicts.length,
+        missing: judged.missing,
+        unexpected,
+        conflicts: conflicts.map(({ label }) => label),
+        outside,
+        guards: changed,
+        tests: judged.tests,
+        problems: unsettled,
+        places: Object.fromEntries<Place>(
+          [
+            ...judged.knots.flatMap((knot) =>
+              lacks(knot).map((text) => [text, placeAt(knot.identity ?? knot.name)] as const),
+            ),
+            ...judged.unexpected.map(
+              ({ identity, path, line }, at) => [unexpected[at]!, placeAt(identity, path, line)] as const,
+            ),
+            ...conflicts.map((entry) => [entry.label, placeOf(entry)] as const),
+            ...problems.map(({ path, line }, at) => [unsettled[at]!, placeAt(undefined, path, line)] as const),
+            ...guards.map((entry, at) => [changed[at]!, placeOf(entry)] as const),
+            ...judged.outside.map(({ path, line }, at) => [outside[at]!, placeAt(undefined, path, line)] as const),
+            ...judged.tests.map((path) => [path, placeAt(undefined, path)] as const),
+          ].filter(([, place]) => place.knot !== undefined || place.path !== undefined),
+        ),
+      };
+    });
     const done = comparison.agreed && !pending.length && (step === "end" || record.done);
     await plans.write(record, { ...record, comparison, done });
     // The chat is told the entries: where each is, is for the page.
@@ -485,6 +505,14 @@ export class Studio {
     const later = laterKnots(context, knots, work.through);
     return made && { step, knots: made.map((making, at) => (later.has(knots[at]!) ? null : making)) };
   }
+}
+
+/** The folder that a plan is written in, which may have been removed since: a worktree goes when it is merged. */
+async function folderOf({ directory }: NonNullable<PlanRecord["work"]>): Promise<string> {
+  if (!(await isFolder(directory))) {
+    throw new Error(texts.plans.gone(directory));
+  }
+  return directory;
 }
 
 /** The layers that lack something, of those that an implementation goes to: nothing is started, and no plan is done, while there is one. */

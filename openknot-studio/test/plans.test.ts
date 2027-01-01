@@ -5,10 +5,12 @@ import { texts } from "../src/texts/index.ts";
 import "./fixtures/studio.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readdir, realpath, stat, symlink, writeFile } from "node:fs/promises";
+import { readdir, realpath, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { suite, test } from "node:test";
+import { promisify } from "node:util";
 
 const record = (id: string, title = "Roles"): Omit<PlanRecord, "revision" | "updated"> => ({
   id,
@@ -54,6 +56,41 @@ suite("The plans of a workspace", () => {
       ["fulfilled", ...titles.slice(1).map(() => "rejected")],
     );
     assert.deepEqual([(await store.read(id))?.title, (await store.read(id))?.revision], ["Title 0", 3]);
+  });
+
+  test("what several servers write at the same time is all kept, or is refused", async (t) => {
+    const root = await temporaryWorkspace(t, "studio-plans-");
+    const id = randomUUID();
+    const store = new PlanStore(root);
+    await store.write(undefined, record(id));
+    const server = `
+      const { PlanStore } = await import(${JSON.stringify(import.meta.resolve("../src/plans.ts"))});
+      const store = new PlanStore(process.argv[1]);
+      let kept = 0;
+      for (let at = 0; at < 60; at++) {
+        const from = await store.read(process.argv[2]);
+        await store.write(from, from).then(() => kept++, () => {});
+      }
+      console.log(kept);`;
+    const run = promisify(execFile);
+    const written = await Promise.all(
+      Array.from({ length: 3 }, () => run(process.execPath, ["--input-type=module", "-e", server, root, id])),
+    );
+    const kept = written.reduce((sum, { stdout }) => sum + Number(stdout), 0);
+    assert.ok(kept >= 60);
+    assert.equal((await store.read(id))?.revision, 1 + kept);
+    assert.deepEqual(await readdir(store.folder(id)), ["plan.json"]);
+  });
+
+  test("a file that a server held when it was ended is written again, once nobody can hold it any more", async (t) => {
+    const store = new PlanStore(await temporaryWorkspace(t, "studio-plans-"));
+    const id = randomUUID();
+    const first = await store.write(undefined, record(id));
+    const lock = join(store.folder(id), "plan.json.lock");
+    await writeFile(lock, "");
+    await utimes(lock, new Date(), new Date(Date.now() - 60_000));
+    assert.equal((await store.write(first, record(id, "Closing roles"))).revision, 2);
+    assert.deepEqual(await readdir(store.folder(id)), ["plan.json"]);
   });
 
   test("the plans that are not done are told, the last one first, of this workspace alone", async (t) => {

@@ -427,6 +427,18 @@ describe("A flow that the chat shows is narrated on the graph", { skip }, () => 
     await panel(studio).waitFor({ state: "hidden" });
   });
 
+  test("a flow is told over a file that is open", async (t) => {
+    const { studio, state } = await open(t, { plan: flow() });
+    await start(studio, 3);
+    await studio.locator("#source-toggle").click();
+    await studio.locator("#source-code .source-line").first().click();
+    await studio.locator("#file-view").waitFor();
+    state.chat.show(flow("Another call"));
+    await studio.locator("#narration-title").getByText("Another call").waitFor();
+    await start(studio, 3);
+    assert.equal(await studio.locator("#file-view").isHidden(), true);
+  });
+
   test("a graph that is read again during a flow has the knot open that was open before it", async (t) => {
     const { studio, state } = await open(t);
     await chooseKnot(studio, "nested");

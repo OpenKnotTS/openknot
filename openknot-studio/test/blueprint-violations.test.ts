@@ -61,6 +61,21 @@ describe("Violations in the graph", { skip }, () => {
     await opens(opened, "dropping");
   });
 
+  test("a row opens its knot over a file that is open, also the knot that the file was opened from", async (t) => {
+    const opened = await openPage(started, t, { definitions: [locked, closing, quiet] });
+    const { studio } = opened;
+    const row = studio.locator("#violations .violation");
+    const file = studio.locator("#file-view");
+    await row.click();
+    await opens(opened, "closing");
+    await studio.locator("#source-toggle").click();
+    await studio.locator("#source-code .source-line").first().click();
+    await file.waitFor();
+    await row.click();
+    await file.waitFor({ state: "hidden" });
+    await opens(opened, "closing");
+  });
+
   test("a row opens the node that throws", async (t) => {
     const opened = await openPage(started, t, { definitions: [locked, closing, quiet] });
     await opened.studio.locator("#violations .violation").click();

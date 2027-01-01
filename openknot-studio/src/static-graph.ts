@@ -1,4 +1,5 @@
 import { Inputs, isScriptSource } from "./analysis-inputs.ts";
+import type { Stamp } from "./analysis-inputs.ts";
 import {
   aliasTarget,
   bindingIsUnchanged,
@@ -68,9 +69,10 @@ import {
   valueKinds,
 } from "./graph.ts";
 import type { Binding, ErrorRelation, Field, Graph, GraphNode, Instance, Launch, MemberUse } from "./graph.ts";
-import { nodeIdentity } from "./identity.ts";
+import { nodeIdentity, placesOf } from "./identity.ts";
 import { dependencyFields, dependencyOn, inOpenKnotScope, readManifest, workspaceDependencies } from "./manifest.ts";
 import { isMissing } from "./missing.ts";
+import { packageReach } from "./package-reach.ts";
 import { shortPath } from "./short-path.ts";
 import { mappedSourceFile } from "./source-map.ts";
 import {
@@ -619,9 +621,47 @@ export type SourceInspection = {
   declares(literal: Node, name: string): boolean;
 };
 
+/** A target that a read of a part of the workspace does not hold: it is described by a read that holds the packages that it is of. */
+export class Uncovered extends Error {
+  /** The IDs of the targets that are asked for. */
+  readonly targets: string[];
+  constructor(targets: string[]) {
+    super(`Not read: ${targets.join(", ")}`);
+    this.targets = targets;
+  }
+}
+
+/**
+ * Whether what was read from targets still holds, when these paths are not what they were then: the targets are there, and no
+ * package that one of them is described from has a path among them.
+ */
+export type Holds = (from: readonly string[], changed: readonly Readonly<Stamp>[] | undefined) => boolean;
+
+/** What a workspace was read as last, for a read of what changed since: the rest of it is taken as it was read then. */
+export type ReadBefore = {
+  /** The targets that it had. */
+  targets: Target[];
+  /** The paths that are not what they were when they were read, each as it was then. */
+  changed: readonly Readonly<Stamp>[];
+  /** The IDs of the targets that this read is to describe, whatever changed. */
+  wanted(holds: Holds): Iterable<string>;
+};
+
+/** What a read says of the part of the workspace that it holds. */
+export type Scope = {
+  /** Whether the read holds every package of the workspace. */
+  whole: boolean;
+  /** Whether the read holds everything that a target is described from. */
+  covers(target: Target): boolean;
+  /** The launches that can be containers of a Flow: those that can hold a node of its own. One that the read does not hold is `Uncovered`. */
+  candidates(target: Target): Target[];
+  holds: Holds;
+};
+
 /**
  * Discover targets, then describe whichever ones the caller needs while the snapshot is open. Only declarations are analyzed: no
- * workspace module is imported or evaluated.
+ * workspace module is imported or evaluated. With what the workspace was read as `before`, only the packages that a change can be
+ * seen in are read, and those that the targets it wants are described from: the targets of the others are as they were.
  */
 export async function withStaticTargets<T>(
   root: string,
@@ -635,7 +675,9 @@ export async function withStaticTargets<T>(
     inputs: Inputs,
     /** Whether the compiler that all of these ask still runs. */
     running: () => boolean,
+    scope: Scope,
   ) => T | Promise<T>,
+  before?: ReadBefore,
 ): Promise<T> {
   const inputs = new Inputs(root);
   const sources =
@@ -649,8 +691,9 @@ export async function withStaticTargets<T>(
         };
   files = [...sources.targets].sort();
   const workspacePaths = [...sources.files].sort();
+  const workspaceFiles = new Set(files);
   const index = targetIndex(files, inputs);
-  const { openFiles, possibleRoots, importers, generatedModule } = index;
+  const { importers, generatedModule } = index;
   const { packages } = index.runtime;
   let analysis: ReturnType<typeof analysisSnapshot> | undefined;
   const snapshotFor = () =>
@@ -662,7 +705,6 @@ export async function withStaticTargets<T>(
   const projectForFile = (file: string) => snapshotFor().projectForFile(file);
   /** A compiler that nothing has needed yet is started when it is. */
   const running = () => analysis?.running() ?? true;
-  const workspaceFiles = new Set(files);
   const workspaceSourcesSet = new Set(workspacePaths);
   const workspaceRoot = resolve(root);
   const inWorkspace = (path: string) => path === workspaceRoot || path.startsWith(workspaceRoot + sep);
@@ -685,6 +727,73 @@ export async function withStaticTargets<T>(
   /** The files of the workspace that are of these packages. */
   const filesOf = (packages: ReadonlySet<string>) =>
     [...workspaceFiles].filter((file) => packages.has(packageOf(file)));
+  const dependencies =
+    sources.dependencies ??
+    workspaceDependencies(new Map(files.map(packageOf).map((dir) => [dir, readManifest(join(dir, "package.json"))])));
+  const workspacePackages = new Set([...dependencies.keys(), ...files.map(packageOf)]);
+  const closures = new Map<string, Set<string>>();
+  /** A package and the packages of the workspace that its manifest depends on, to any depth. */
+  const closure = (directory: string) => {
+    if (!closures.has(directory)) {
+      const found = new Set([directory]);
+      for (const next of found) {
+        for (const dependency of dependencies.get(next) ?? []) {
+          found.add(dependency);
+        }
+      }
+      closures.set(directory, found);
+    }
+    return closures.get(directory)!;
+  };
+  /** The package that declares a target: of the file that it is in, or the package that it is. */
+  const declaringPackage = ({ application }: Target) => packageOf(resolve(root, application.file));
+  const reach = packageReach({
+    root: workspaceRoot,
+    packageOf,
+    leads: index.leads,
+    configured: index.configured,
+    dependencies,
+    closure,
+    packages: workspacePackages,
+  });
+  /** Whether what was read from targets of a catalogue holds after a change (see `Holds`). */
+  const holdsIn =
+    (catalogue: readonly Target[]): Holds =>
+    (from, changed) => {
+      const touched = changed && reach.touched(changed);
+      return (
+        !!touched &&
+        from.length > 0 &&
+        from.every((id) => {
+          const target = catalogue.find(({ application }) => application.id === id);
+          return !!target && [...reach.of(declaringPackage(target))].every((directory) => !touched.has(directory));
+        })
+      );
+    };
+  /**
+   * The packages that are read, or nothing when all of them are: those that what changed can be seen in and that can have a
+   * target, with what they can be changed by, and those that the targets which are wanted are described from. A change that
+   * cannot be placed, and a workspace that was not read before, is a read of all of it.
+   */
+  const region = ((): ReadonlySet<string> | undefined => {
+    const touched = before && sources.dependencies && reach.touched(before.changed);
+    if (!before || !touched) {
+      return undefined;
+    }
+    const declaring = new Map(before.targets.map((target) => [target.application.id, declaringPackage(target)]));
+    const bearing = new Set([...index.possibleRoots.map(packageOf), ...declaring.values()]);
+    const found = reach.held([...reach.holders(touched)].filter((directory) => bearing.has(directory)));
+    for (const id of before.wanted(holdsIn(before.targets))) {
+      for (const directory of reach.of(declaring.get(id) ?? "")) {
+        found.add(directory);
+      }
+    }
+    found.delete("");
+    return found;
+  })();
+  const inRegion = (file: string) => !region || region.has(packageOf(file));
+  const openFiles = index.openFiles.filter(inRegion);
+  const possibleRoots = index.possibleRoots.filter(inRegion);
   let readers: string[] | undefined;
   const readerPaths = () =>
     (readers ??= sources.scripts
@@ -692,6 +801,7 @@ export async function withStaticTargets<T>(
         (file) =>
           isScriptSource(file) &&
           targetSource(relative(root, file)) &&
+          inRegion(file) &&
           (isSourceName(file) || !generatedModule(file)?.hasMap),
       )
       .sort());
@@ -939,7 +1049,7 @@ export async function withStaticTargets<T>(
       );
     },
   };
-  if (!possibleRoots.length) {
+  if (!possibleRoots.length && !region) {
     try {
       return await use(
         [],
@@ -951,22 +1061,34 @@ export async function withStaticTargets<T>(
         () => [],
         inputs,
         running,
+        { whole: true, covers: () => true, candidates: () => [], holds: holdsIn([]) },
       );
     } finally {
       analysis?.close();
     }
   }
-  const { close } = snapshotFor();
-  let indexedErrors: ReturnType<typeof errorDefinitions> | undefined;
-  /** The `error()` definitions of the workspace files, by type, indexed once when the first operation needs them. */
-  const errorIndex = () =>
-    (indexedErrors ??= errorDefinitions(
-      [...workspaceFiles].flatMap((file) => {
-        const project = projectForFile(file);
-        const source = project?.program.getSourceFile(file);
-        return project && source ? [{ source, project }] : [];
-      }),
-    ));
+  /** The target that is being described: what is found for it is found in its packages. */
+  let describing: Target | undefined;
+  const indexedErrors = new Map<Target, ReturnType<typeof errorDefinitions>>();
+  /**
+   * The `error()` definitions of the packages of the target that is described, by type, indexed once when its first operation needs
+   * them: an error of a package that the target has nothing of is none of its own, however alike its type is.
+   */
+  const errorIndex = () => {
+    const target = describing!;
+    let found = indexedErrors.get(target);
+    if (!found) {
+      found = errorDefinitions(
+        filesOf(packagesOf(target).all).flatMap((file) => {
+          const project = projectForFile(file);
+          const source = project?.program.getSourceFile(file);
+          return project && source ? [{ source, project }] : [];
+        }),
+      );
+      indexedErrors.set(target, found);
+    }
+    return found;
+  };
   const mappedDeclarations = new Map<Node, Node | undefined>();
   /** A generated file, with the declarations of the workspace module that its map names. */
   const readGenerated = (generated: string, code?: string) => {
@@ -1221,10 +1343,23 @@ export async function withStaticTargets<T>(
   const launchIssues = new Map<Target, Set<string>>();
   /** The graph of each target that was described: the one object that every reader of the snapshot shares. */
   const described = new Map<Target, Graph>();
+  /** Whether everything that a target is described from is read: its analysis is of this read, with all the packages that it is of. */
+  const covers = (target: Target) =>
+    !region ||
+    (analyses.has(target) && [...reach.of(declaringPackage(target))].every((directory) => region.has(directory)));
   const describe = (target: Target): Graph => {
     let graph = described.get(target);
     if (!graph) {
-      graph = analyses.get(target)!().describe(target);
+      if (!covers(target)) {
+        throw new Uncovered([target.application.id]);
+      }
+      const outer = describing;
+      describing = target;
+      try {
+        graph = analyses.get(target)!().describe(target);
+      } finally {
+        describing = outer;
+      }
       const { file, line } = target.application;
       for (const message of launchIssues.get(target) ?? []) {
         graph.problems.push({ message, source: { file: resolve(root, file), line } });
@@ -1311,26 +1446,6 @@ export async function withStaticTargets<T>(
     }
     return binding;
   };
-  const dependencies =
-    sources.dependencies ??
-    workspaceDependencies(new Map(files.map(packageOf).map((dir) => [dir, readManifest(join(dir, "package.json"))])));
-  const workspacePackages = new Set([...dependencies.keys(), ...files.map(packageOf)]);
-  const closures = new Map<string, Set<string>>();
-  /** A package and the packages of the workspace that its manifest depends on, to any depth. */
-  const closure = (directory: string) => {
-    if (!closures.has(directory)) {
-      const found = new Set([directory]);
-      for (const next of found) {
-        for (const dependency of dependencies.get(next) ?? []) {
-          found.add(dependency);
-        }
-      }
-      closures.set(directory, found);
-    }
-    return closures.get(directory)!;
-  };
-  /** The package that declares a target: of the file that it is in, or the package that it is. */
-  const declaringPackage = ({ application }: Target) => packageOf(resolve(root, application.file));
   const packagesOf = (target: Target) => {
     const directory = declaringPackage(target);
     const held = closure(directory);
@@ -6144,7 +6259,8 @@ export async function withStaticTargets<T>(
         if (known) {
           return known;
         }
-        const found = [...workspaceFiles].flatMap((file) => {
+        // A file of a package that is not read is of no project that is.
+        const found = [...workspaceFiles].filter(inRegion).flatMap((file) => {
           const module = projectForFile(file) === owner ? owner.program.getSourceFile(file) : undefined;
           return module ? declaredIn(module) : [];
         });
@@ -6606,8 +6722,51 @@ export async function withStaticTargets<T>(
       analyses.set(target, () => members[0]!.analyzeGroup(members));
       targets.push(target);
     }
+    // The targets of the packages that are not read are what they were read as last.
+    for (const target of region && before ? before.targets : []) {
+      if (!region!.has(declaringPackage(target))) {
+        targets.push(target);
+      }
+    }
     const sorted = targets.sort(targetOrder);
     const launches = sorted.filter((target) => target.application.kind === "app");
+    const flowCandidates = new Map<Target, Target[]>();
+    /**
+     * The nodes of a Flow that are its own, which a container of it wires: its roots and what its package declares. What it only
+     * depends on, such as an error of the framework, is every Flow's.
+     */
+    const ownNodes = (target: Target) => {
+      const flow = describe(target);
+      const flowUnused = new Set(flow.unused);
+      const roots = new Set(flow.composition?.find(({ name }) => name === "providers")?.entries.map(({ id }) => id));
+      const directory = declaringPackage(target);
+      return flow.definitions.filter(
+        ({ id, location }) =>
+          !flowUnused.has(id) && (roots.has(id) || (location !== undefined && packageOf(location.file) === directory)),
+      );
+    };
+    /**
+     * The launches that can hold a node of a Flow's own: a node is declared in a file, and a launch has the nodes of the files of the
+     * packages that it is described from. A node that is declared outside the workspace, in a package that is installed, may be
+     * any launch's.
+     */
+    const containerCandidates = (target: Target): Target[] => {
+      let found = flowCandidates.get(target);
+      if (!found) {
+        const files = ownNodes(target).flatMap((node) => placesOf(node).map(({ file }) => file));
+        const anywhere = files.some((file) => !inWorkspace(file) || file.split(sep).includes("node_modules"));
+        const own = new Set(files.map(packageOf));
+        found = launches.filter(
+          (launch) => anywhere || [...reach.of(declaringPackage(launch))].some((directory) => own.has(directory)),
+        );
+        flowCandidates.set(target, found);
+      }
+      const missing = found.filter((launch) => !covers(launch));
+      if (missing.length) {
+        throw new Uncovered(missing.map(({ application }) => application.id));
+      }
+      return found;
+    };
     /**
      * The containers of a Flow: the launches that wire a node of its own, and those that an unresolved selection may have taken it from.
      * Its own are its roots and what its package declares. What it only depends on, such as an error of the framework, is every Flow's.
@@ -6616,16 +6775,8 @@ export async function withStaticTargets<T>(
       if (target.application.kind !== "flow") {
         return [];
       }
-      const flow = describe(target);
-      const flowUnused = new Set(flow.unused);
-      const roots = new Set(flow.composition?.find(({ name }) => name === "providers")?.entries.map(({ id }) => id));
-      const directory = declaringPackage(target);
-      const own = flow.definitions.filter(
-        ({ id, location }) =>
-          !flowUnused.has(id) && (roots.has(id) || (location !== undefined && packageOf(location.file) === directory)),
-      );
-      const flowNodes = new Set(own.flatMap((node) => nodeIdentity(node, undefined) ?? []));
-      return launches.flatMap((launch) => {
+      const flowNodes = new Set(ownNodes(target).flatMap((node) => nodeIdentity(node, undefined) ?? []));
+      return containerCandidates(target).flatMap((launch) => {
         const graph = describe(launch);
         const unused = new Set(graph.unused);
         const unresolved = new Set(graph.unresolved);
@@ -6636,8 +6787,13 @@ export async function withStaticTargets<T>(
           : [];
       });
     };
-    return await use(sorted, describe, importersOf, inspect, containersOf, inputs, running);
+    return await use(sorted, describe, importersOf, inspect, containersOf, inputs, running, {
+      whole: !region,
+      covers,
+      candidates: containerCandidates,
+      holds: holdsIn(sorted),
+    });
   } finally {
-    close();
+    analysis?.close();
   }
 }

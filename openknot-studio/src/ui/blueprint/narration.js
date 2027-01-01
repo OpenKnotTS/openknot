@@ -2,6 +2,7 @@ import { texts } from "../../texts/index.ts";
 import { closedByEscape, hasOwnArrows, isShortcut } from "../keys.ts";
 import { markdown, markdownLinks } from "../markdown.ts";
 import { hud, stage } from "./dom.js";
+import { closeFileView } from "./file-view.js";
 import { syncFocus } from "./focus-view.js";
 import { focusMode } from "./focus.js";
 import { clamp } from "./math.js";
@@ -124,6 +125,8 @@ function goTo(at) {
 
 /** Narrate a flow: its title, and its steps, each with its knot, the knot of an earlier step that leads to it, and what is said there. */
 export function narrate(title, steps) {
+  // The flow is seen on the graph, which a file that is open lies over.
+  closeFileView();
   // A flow that is narrated from another one is left for where the first was begun.
   const { back = here(), history = S.history, opener = document.activeElement } = S.narration ?? {};
   S.narration = { title, steps, knots: steps.map(({ id }) => id), at: -1, back, history, opener };

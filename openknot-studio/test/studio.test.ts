@@ -10,7 +10,7 @@ import { connectStudio } from "./fixtures/studio.ts";
 import { temporaryWorkspace } from "./fixtures/workspace.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { suite, test } from "node:test";
 
@@ -148,6 +148,7 @@ suite("Studio, as the chat of a host uses it", () => {
     // What the chat decides next is a new plan, on the code as it is now.
     const next = await reading(plan);
     assert.match(next.text, /command close /);
+    assert.ok(next.text.includes(texts.plans.done));
     await studio.submit(
       {
         ...plan,
@@ -364,6 +365,88 @@ const receiver`,
     assert.equal((await studio.source(plan, path!)).changes?.length, 1);
   });
 
+  test("a plan goes on in the folder that has its code now, and says so when the one that it was written in is gone", async (t) => {
+    const { root, selection } = await checkout(t);
+    const chat = { directory: root, ...selection };
+    const { graph, reference } = await reading(chat);
+    const decisions: Decision[] = [
+      { status: "modify", identities: [reference("command", "handler")], does: "Answers with another number." },
+    ];
+    const { planId } = await studio.submit({ ...chat, graph, decisions }, signal);
+    const plan = { directory: root, planId: planId! };
+    const worktree = join(await temporaryWorkspace(t, "studio-worktree-"), "roles");
+    git(root, "worktree", "add", "--quiet", worktree);
+    await symlink(join(root, "node_modules"), join(worktree, "node_modules"));
+    await studio.start({ ...plan, worktree }, signal);
+    const written = await realpath(worktree);
+
+    // The work is merged, and the worktree goes.
+    git(root, "worktree", "remove", "--force", worktree);
+    await writeFile(join(root, "app.ts"), source.replace("return 1;", "return 2;"));
+    const gone = { message: texts.plans.gone(written) };
+    await assert.rejects(studio.compare({ ...plan, step: "end" }, signal), gone);
+    await assert.rejects(studio.start(plan, signal), gone);
+    assert.equal((await studio.start({ ...plan, worktree: root }, signal)).worktree, await realpath(root));
+    const end = await studio.compare({ ...plan, step: "end" }, signal);
+    assert.deepEqual([end.agreed, end.done, end.missing], [true, true, []]);
+  });
+
+  test("an implementation that does not start leaves nothing, and of two that start at once one does, whole", async (t) => {
+    const { root, selection } = await checkout(t);
+    const chat = { directory: root, ...selection };
+    const { graph, reference } = await reading(chat);
+    const decisions: Decision[] = [
+      { status: "modify", identities: [reference("command", "handler")], does: "Answers with another number." },
+    ];
+    const questions = [{ layer: "flow", question: "Two or three?" }] as const;
+    const { planId } = await studio.submit({ ...chat, graph, decisions, questions: [...questions] }, signal);
+    const plan = { directory: root, planId: planId! };
+    const kept = async () => (await readdir(new PlanStore(await realpath(root)).folder(plan.planId))).sort();
+    await assert.rejects(studio.start(plan, signal), /Two or three\?/);
+    assert.deepEqual(await kept(), ["plan.json"]);
+
+    await studio.submit({ ...plan, graph, decisions: [], questions: [] }, signal);
+    const both = await Promise.allSettled([studio.start(plan, signal), new Studio().start(plan, signal)]);
+    assert.equal(both.filter(({ status }) => status === "fulfilled").length, 1);
+    assert.deepEqual(await kept(), ["baseline.json", "git", "plan.json"]);
+    await writeFile(join(root, "app.ts"), source.replace("return 1;", "return 2;"));
+    assert.equal((await studio.compare({ ...plan, step: "end" }, signal)).done, true);
+  });
+
+  test("a publisher that carries another event by the union that it names is changed, whatever its own declaration says", async (t) => {
+    const { root, selection } = await checkout(t);
+    const events = 'type RoleEvent = { type: "RoleRenamed"; id: string };\n';
+    // The command names the union too, so the union is no part of the publisher alone.
+    const carrying = source
+      .replace("const outgoing = publisher<string>()", `${events}const outgoing = publisher<RoleEvent>()`)
+      .replace("const handler = command()", "const handler = command<RoleEvent, number>()");
+    await writeFile(join(root, "app.ts"), carrying);
+    const chat = { directory: root, ...selection };
+    const { graph, reference } = await reading(chat);
+    const decisions: Decision[] = [
+      { status: "new", kind: "event", names: ["RoleClosed"], does: "A role was closed.", links: [] },
+      {
+        status: "modify",
+        identities: [reference("publisher", "outgoing")],
+        does: "Carries the closing too.",
+        add: [{ rel: "publishes", to: ["RoleClosed"] }],
+      },
+    ];
+    const { planId, findings } = await studio.submit({ ...chat, graph, decisions }, signal);
+    assert.deepEqual(findings, undefined);
+    const plan = { directory: root, planId: planId! };
+    await studio.start(plan, signal);
+    const lacking = await studio.compare({ ...plan, step: "end" }, signal);
+    assert.equal(lacking.agreed, false);
+
+    await writeFile(
+      join(root, "app.ts"),
+      carrying.replace("id: string };", 'id: string } | { type: "RoleClosed"; id: string };'),
+    );
+    const end = await studio.compare({ ...plan, step: "end" }, signal);
+    assert.deepEqual([end.missing, end.unexpected, end.done], [[], [], true]);
+  });
+
   test("what is missing of two nodes of one kind and name is told of each, with its file", async (t) => {
     const other =
       'import { guard } from "@openknot-ts/flow";\nexport const policy = guard()({ run() { return true; } });\n';
@@ -516,7 +599,7 @@ const receiver`,
       { knot: reference("expose", "endpoint"), text: "The request comes in." },
       { knot: "handler", text: "The handler answers it." },
     ];
-    const { planId } = await studio.show({ ...chat, title: "Answer", steps }, signal);
+    const { planId } = await studio.show({ ...chat, graph, title: "Answer", steps }, signal);
     const plan = { directory: root, planId: planId! };
     await assert.rejects(studio.start(plan, signal), { message: texts.plans.none });
     const shown = await planned();
@@ -524,15 +607,28 @@ const receiver`,
     assert.deepEqual([shown?.knots, shown?.flow?.steps.map(({ text }) => text)], [[], steps.map(({ text }) => text)]);
     // The plan that follows keeps the selection, and a flow over it names the knots that it adds.
     await studio.submit({ ...plan, graph, decisions: closing(reference("app", JSON.stringify(app))) }, signal);
-    await studio.show({ ...plan, title: "Close", steps: [{ knot: "close", text: "Closes it." }] }, signal);
+    await studio.show({ ...plan, graph, title: "Close", steps: [{ knot: "close", text: "Closes it." }] }, signal);
     const both = await planned();
     assert.deepEqual([both?.knots.length, both?.flow?.steps[0]?.knot], [4, "close"]);
     assert.deepEqual(
-      await studio.show({ ...plan, title: "Lost", steps: [{ knot: "ghost", text: "Nowhere." }] }, signal),
+      await studio.show({ ...plan, graph, title: "Lost", steps: [{ knot: "ghost", text: "Nowhere." }] }, signal),
       {
         findings: [texts.plan.unknownIdentity("ghost")],
       },
     );
+  });
+
+  test("a flow is of the graph that the chat read: once that is another, a reference is not taken for the knot that has it now", async (t) => {
+    const { root, selection } = await checkout(t);
+    const chat = { directory: root, ...selection };
+    const before = await reading(chat);
+    const steps = [{ knot: before.reference("command", "handler"), text: "It answers." }];
+    await writeFile(join(root, "app.ts"), source.replace("guards: { access: policy }, ", ""));
+    const flow = { ...chat, title: "Answer", steps };
+    assert.deepEqual(await studio.show({ ...flow, graph: before.graph }, signal), {
+      findings: [texts.plan.graphChanged],
+    });
+    assert.equal(await planned(), undefined);
   });
 
   test("a flow leaves the plan as it is: one that is done, and one that is of another graph than the flow", async (t) => {
@@ -547,7 +643,8 @@ const receiver`,
     const flow = { title: "Answer", steps: [{ knot: "handler", text: "Answers." }] };
     const before = (await planned())!;
 
-    await studio.show({ ...plan, ...made.workers, ...flow }, signal);
+    const other = await reading({ directory: root, ...made.workers });
+    await studio.show({ ...plan, ...made.workers, graph: other.graph, ...flow }, signal);
     const shown = (await studio.presentation())!;
     assert.deepEqual(shown.selection, made.workers);
     assert.deepEqual(
@@ -560,10 +657,30 @@ const receiver`,
     const compared = await studio.compare({ ...plan, step: "end" }, signal);
     assert.equal(compared.done, true, JSON.stringify(compared));
     const done = (await planned())!;
-    await studio.show({ ...plan, ...flow }, signal);
+    await studio.show({ ...plan, graph: (await reading(plan)).graph, ...flow }, signal);
     const after = (await planned())!;
     assert.deepEqual([after.done, after.knots, after.comparison], [true, done.knots, done.comparison]);
     assert.deepEqual([after.flow?.title, after.flow?.selection], ["Answer", undefined]);
+  });
+
+  test("what an exposure gives is asked for once the body that says it is written", async (t) => {
+    const { root, selection } = await checkout(t);
+    const chat = { directory: root, ...selection };
+    const { graph, reference } = await reading(chat);
+    const decisions = closing(reference("app", JSON.stringify(app))).map((decision) =>
+      decision.status === "new" && decision.kind === "expose"
+        ? { ...decision, contract: { output: "string" } }
+        : decision,
+    );
+    const { planId, findings } = await studio.submit({ ...chat, graph, decisions }, signal);
+    assert.equal(findings, undefined);
+    const plan = { directory: root, planId: planId! };
+    await studio.start(plan, signal);
+    await writeFile(join(root, "app.ts"), closed('throw new Error("Not implemented: close");'));
+    assert.deepEqual((await studio.compare({ ...plan, step: "wire" }, signal)).missing, []);
+    assert.equal((await studio.compare({ ...plan, step: "end" }, signal)).missing.length, 1);
+    await writeFile(join(root, "app.ts"), closed("return input.id;"));
+    assert.equal((await studio.compare({ ...plan, step: "end" }, signal)).done, true);
   });
 
   test("a plan that is done stays so when its wiring alone is compared, until the wiring is another", async (t) => {
@@ -600,10 +717,10 @@ const receiver`,
         .replace("access: policy }, handler }", "access: policy }, handler: outer }"),
     );
     const chat = { directory: root, ...selection };
-    const { text, reference } = await reading(chat);
+    const { text, graph, reference } = await reading(chat);
     assert.match(text, /command handler @app\.ts:5 /);
     const { planId, findings } = await studio.show(
-      { ...chat, title: "Answer", steps: [{ knot: "handler", text: "It answers." }] },
+      { ...chat, graph, title: "Answer", steps: [{ knot: "handler", text: "It answers." }] },
       signal,
     );
     assert.deepEqual(findings, undefined);
@@ -611,7 +728,13 @@ const receiver`,
     const steps = async () => (await planned())?.flow?.steps.map(({ knot }) => knot);
     const byName = await steps();
     await studio.show(
-      { ...chat, planId, title: "Answer", steps: [{ knot: reference("command", "handler"), text: "It answers." }] },
+      {
+        ...chat,
+        graph,
+        planId,
+        title: "Answer",
+        steps: [{ knot: reference("command", "handler"), text: "It answers." }],
+      },
       signal,
     );
     assert.deepEqual(byName, await steps());

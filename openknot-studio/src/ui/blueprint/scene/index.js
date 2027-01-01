@@ -1,6 +1,6 @@
 import { knotBox, knotScale, viewFocal } from "../../knot-size.ts";
 import { drawDetailsLink, layoutFocusDetails } from "../details.js";
-import { canvas, ctx, labelLayer, nodeLayer, reduced, stage } from "../dom.js";
+import { canvas, ctx, labelLayer, nodeLayer, reducedMotion, stage } from "../dom.js";
 import { toldAt } from "../flow.js";
 import { drawFramePagers } from "../frame-pager.js";
 import { openLayoutOf } from "../groups.js";
@@ -10,7 +10,7 @@ import { V, add, clamp, mul } from "../math.js";
 import { hierarchy } from "../model.js";
 import { keepNarration, placeNarration } from "../narration.js";
 import { regroup } from "../regroup.js";
-import { marking, reviewLine, reviewStatus } from "../review-status.js";
+import { reviewLine, reviewStatus } from "../review-status.js";
 import { reviewState } from "../review.js";
 import { refreshSearch } from "../search.js";
 import { settleSource, syncSourcePreview } from "../source.js";
@@ -152,7 +152,7 @@ function retargetBlocks() {
 function start(goal = transition?.goal ?? camera) {
   setTransition({ time: performance.now(), from: camera, goal });
   snapshots?.motion(knots, labels);
-  if (reduced) {
+  if (reducedMotion.matches) {
     renderFrame(transition.time);
   } else {
     requestDraw();
@@ -192,7 +192,6 @@ export function applyFilter() {
 export function applyScene({ preserveCamera = false, turn, view = describeView() } = {}) {
   settleSource();
   peek = null;
-  document.body.classList.toggle("review-has-plan", marking());
   layout = layoutScene(view);
   S.openSignature = openLayoutOf();
   if (!focusedBlock()) {
@@ -418,7 +417,7 @@ function renderFrame(time) {
     return;
   }
   const journey = transition;
-  const t = journey ? progress(time - journey.time, reduced) : 1;
+  const t = journey ? progress(time - journey.time, reducedMotion.matches) : 1;
   if (journey) {
     camera = cameraAt(journey.from, journey.goal, t);
     for (const records of [knots, labels]) {

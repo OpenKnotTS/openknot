@@ -292,7 +292,7 @@ server.registerTool(
   "blueprint_show",
   {
     ...texts.server.show,
-    inputSchema: { ...subject, ...flowSchema.shape },
+    inputSchema: { ...subject, graph: z.string(), ...flowSchema.shape },
     outputSchema: { planId: z.string().optional(), findings: z.array(z.string()).optional() },
     _meta: chat,
   },

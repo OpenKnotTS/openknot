@@ -1,5 +1,5 @@
-import type { Inputs } from "./analysis-inputs.ts";
-import { graphResult, listedContainer, targetGraph } from "./application-graph.ts";
+import type { Inputs, Stamp } from "./analysis-inputs.ts";
+import { applicationsOf, graphResult, listedContainer, targetGraph } from "./application-graph.ts";
 import type { Selection } from "./application-graph.ts";
 import { conformance, newNames, resolveKnots } from "./architecture.ts";
 import type { Architecture, Conformance } from "./architecture.ts";
@@ -10,10 +10,11 @@ import type { ReferenceSnapshot } from "./code-coverage.ts";
 import { graphNodes, selectionKey } from "./graph.ts";
 import type { ContainerEntry, Graph } from "./graph.ts";
 import { keep, keptRead } from "./kept-reads.ts";
+import type { Kept } from "./kept-reads.ts";
 import { ANALYSIS_MEMORY_MB, analysisIdleMs } from "./limits.ts";
 import { reasonOf } from "./reason.ts";
-import { withStaticTargets } from "./static-graph.ts";
-import type { ContainerMatch, SourceInspection, Target } from "./static-graph.ts";
+import { Uncovered, withStaticTargets } from "./static-graph.ts";
+import type { ContainerMatch, ReadBefore, Scope, SourceInspection, Target } from "./static-graph.ts";
 import { texts } from "./texts/index.ts";
 import { nodeIdentities } from "./ui/blueprint-data/identity.ts";
 import { fork } from "node:child_process";
@@ -86,8 +87,11 @@ export type DiffResult = Awaited<ReturnType<typeof blueprintDiff<Conformance | u
 
 /** The containers that a Flow lists, with the graph of each by its ID. */
 type Listing = { entries: ContainerEntry[]; graphs: Record<string, Graph> };
-/** What is kept of a workspace, by what it is called: the graph of a target, the containers of a Flow, and what a Plan reads. */
-type KeptAnswers = { graph: GraphResult; listing: Listing; references: Analysis };
+/**
+ * What is kept of a workspace, by what it is called: the graph of a target, the containers of a Flow, what a Plan reads, and the
+ * targets of the workspace, which a read of what changed since takes as they were where nothing did.
+ */
+type KeptAnswers = { graph: GraphResult; listing: Listing; references: Analysis; targets: Target[] };
 /** The target that a graph is of, or nothing when the workspace has none of the ID that was asked for. */
 const targetOf = ({ structuredContent }: GraphResult) =>
   "selectedApplicationId" in structuredContent ? structuredContent.selectedApplicationId : undefined;
@@ -124,6 +128,8 @@ type Generation = {
   containersOf(target: Target): ContainerMatch[];
   inspect: SourceInspection;
   inputs: Inputs;
+  /** What the read holds of the workspace: all of it, or the packages that it was opened for. */
+  scope: Scope;
   /** Whether the compiler that holds the workspace still runs. */
   running(): boolean;
   /** The launches: the targets that start an application, whether or not a Flow lists one. */
@@ -137,20 +143,24 @@ type Generation = {
   close(): Promise<void>;
 };
 
-/** Hold the compiler snapshot until the generation is replaced or the process ends. */
-function openGeneration(root: string): Promise<Generation> {
+/**
+ * Hold the compiler snapshot until the generation is replaced or the process ends. With what the workspace was read as `before`, the
+ * snapshot is of the packages that changed since and of those that the targets it wants are described from.
+ */
+function openGeneration(root: string, before?: ReadBefore): Promise<Generation> {
   const ready = Promise.withResolvers<Generation>();
   const released = Promise.withResolvers<void>();
   const finished: Promise<void> = withStaticTargets(
     root,
     undefined,
-    (targets, describe, _importers, inspect, containersOf, inputs, running) => {
+    (targets, describe, _importers, inspect, containersOf, inputs, running, scope) => {
       ready.resolve({
         targets,
         describe,
         containersOf,
         inspect,
         inputs,
+        scope,
         running,
         launches: targets.filter(({ application }) => application.kind === "app"),
         described: new Set(),
@@ -163,14 +173,16 @@ function openGeneration(root: string): Promise<Generation> {
       });
       return released.promise;
     },
+    before,
   );
   void finished.catch(ready.reject);
   return ready.promise;
 }
 
 /**
- * One step towards the containers of a Flow: the launches are described one by one, as the Flow is, and each is a request of its own, so
- * that what is asked meanwhile does not wait for all of them. When all are described, `containersOf` reads what they were described as.
+ * One step towards the containers of a Flow: the launches that can be its containers are described one by one, as the Flow is, and each
+ * is a request of its own, so that what is asked meanwhile does not wait for all of them. When all are described, `containersOf` reads
+ * what they were described as.
  */
 function listingOf(root: string, read: Generation, applicationId: string): Listing | Pending {
   const known = read.listings.get(applicationId);
@@ -181,7 +193,10 @@ function listingOf(root: string, read: Generation, applicationId: string): Listi
   if (target?.application.kind !== "flow") {
     return { entries: [], graphs: {} };
   }
-  const next = [target, ...read.launches].find((one) => !read.described.has(one));
+  // Which launches can be its containers is told by the graph of the Flow.
+  const next = read.described.has(target)
+    ? read.scope.candidates(target).find((one) => !read.described.has(one))
+    : target;
   if (next) {
     read.described.add(next);
     read.describe(next);
@@ -249,65 +264,179 @@ function holds({ knots }: Architecture, { graph, inspect }: Observed["base"]): b
   return "knots" in resolved && isDeepStrictEqual(resolved.knots, knots);
 }
 
+/** An answer that was kept: the targets that it was read from, and the paths that are not what they were then. */
+type Asked = { from: readonly string[]; changed: readonly Readonly<Stamp>[] };
+
+/** The paths that an answer was read from and that are what they were then, each as it was. */
+const unchanged = ({ inputs }: Kept<unknown>, changed: readonly Readonly<Stamp>[]) => {
+  const other = new Set(changed.map(([path]) => path));
+  return inputs.filter(([path]) => !other.has(path));
+};
+
 /** The handlers of the process of a folder: the workspace as it was read is held between requests, until it is not what the folder is. */
 function handlersOf(root: string): Handlers {
   let generation: Generation | undefined;
   /** Whether a read has begun and has not ended well, so that what it looked at is not known. */
   let unfinished = false;
+  /** The targets that the reads of this process describe: what was asked for once is described by every read that follows. */
+  const wanted = new Set<string>();
+  /** Whether a read of a part did not hold what it was opened for, so that the reads of this process are of all the workspace. */
+  let whole = false;
+  const end = async () => {
+    const stale = generation;
+    generation = undefined;
+    if (stale?.running()) {
+      await stale.close();
+    }
+  };
   /**
-   * The workspace as it is: what was read is kept while its inputs are what they were and its compiler runs, and is read from the start
-   * when not, by another process when an import may lead elsewhere. A compiler that has ended has nothing left to close.
+   * Read the workspace: the packages that changed since its targets were kept, and those that the targets asked for are described from,
+   * or all of it when no targets were kept or what changed cannot be placed. `asked` is an answer that was kept, which is read again
+   * with the rest when it does not hold. The targets are kept as they are now, for the next read.
    */
-  const current = async () => {
+  const open = async (asked: Asked | undefined) => {
+    const name = keptName("targets", undefined);
+    const kept = whole ? undefined : await keptRead<Target[]>(root, name);
+    const changed = kept?.changed();
+    const read = await openGeneration(
+      root,
+      kept && changed
+        ? {
+            targets: kept.answer,
+            changed,
+            wanted(holds) {
+              for (const id of asked && !holds(asked.from, asked.changed) ? asked.from : []) {
+                wanted.add(id);
+              }
+              return wanted;
+            },
+          }
+        : undefined,
+    );
+    if (kept && changed && !read.scope.whole) {
+      read.inputs.adopt(unchanged(kept, changed));
+    }
+    await keep(root, name, read.inputs, read.targets);
+    return read;
+  };
+  /**
+   * The workspace as it is: what was read is kept while its inputs are what they were and its compiler runs, and is read again when
+   * not, by another process when an import may lead elsewhere. A compiler that has ended has nothing left to close.
+   */
+  const current = async (asked?: Asked) => {
     const changed = generation?.inputs.changed();
     if (unfinished || (changed && generation?.inputs.redirected())) {
       throw new Outdated();
     }
     if (generation && (changed || !generation.running())) {
-      const stale = generation;
-      generation = undefined;
-      if (stale.running()) {
-        await stale.close();
-      }
+      await end();
     }
     if (!generation) {
       unfinished = true;
-      generation = await openGeneration(root);
+      generation = await open(asked);
       unfinished = false;
     }
     return generation;
   };
-  /** An answer as it was kept, when the workspace is still what it was read from, or as the workspace gives it now, which is kept. */
+  /**
+   * An answer as it was kept, when the workspace is still what it was read from or what changed is in no package of its targets, or
+   * as the workspace gives it now, which is kept with the targets that it was read `from`. `renewed` is what a kept answer is when a
+   * change elsewhere leaves its targets as they were, or nothing when it is of more than them and that is no longer what it was.
+   */
   const answered = async <K extends keyof KeptAnswers>(
     kind: K,
     of: string | undefined,
     make: (read: Generation) => KeptAnswers[K] | Pending,
+    from: (read: Generation, answer: KeptAnswers[K]) => string[],
+    renewed: (read: Generation, kept: Kept<KeptAnswers[K]>) => KeptAnswers[K] | undefined = (_read, { answer }) =>
+      answer,
   ): Promise<KeptAnswers[K] | Pending> => {
     const name = keptName(kind, of);
     const kept = await keptRead<KeptAnswers[K]>(root, name);
     if (kept?.current()) {
       return kept.answer;
     }
-    const read = await current();
-    const answer = make(read);
-    if (!("pending" in answer)) {
-      await keep(root, name, read.inputs, answer);
+    const changed = kept?.changed();
+    for (;;) {
+      const read = await current(kept && changed && { from: kept.from, changed });
+      const held = kept && changed && read.scope.holds(kept.from, changed) ? renewed(read, kept) : undefined;
+      if (kept && changed && held) {
+        // What it was read from besides the workspace's own files, which this read may not have looked at, is still what it depends on.
+        read.inputs.adopt(unchanged(kept, changed));
+        await keep(root, name, read.inputs, held, kept.from);
+        return held;
+      }
+      try {
+        const answer = make(read);
+        if (!("pending" in answer)) {
+          await keep(root, name, read.inputs, answer, from(read, answer));
+        }
+        return answer;
+      } catch (error) {
+        if (!(error instanceof Uncovered)) {
+          throw error;
+        }
+        // A read that was opened for these targets and does not hold them cannot tell what they are described from.
+        whole ||= error.targets.every((id) => wanted.has(id));
+        for (const id of error.targets) {
+          wanted.add(id);
+        }
+        await end();
+      }
     }
-    return answer;
   };
+  /** The targets that the containers of a Flow were read from: the Flow and every launch, as any of them can become its container. */
+  const withLaunches = (read: Generation, applicationId: string) => {
+    const target = read.targets.find(({ application }) => application.id === applicationId);
+    if (!target) {
+      return [];
+    }
+    return target.application.kind === "flow"
+      ? [applicationId, ...read.launches.map(({ application }) => application.id)]
+      : [applicationId];
+  };
+  /** Whether no launch has appeared since the containers of a target were read: one that has is in none of the targets they were read from. */
+  const sameLaunches = (read: Generation, applicationId: string, { from }: Kept<unknown>) =>
+    withLaunches(read, applicationId).every((id) => from.includes(id));
   const graph = async (applicationId: string | undefined): Promise<GraphResult | Pending> => {
-    const result = await answered("graph", applicationId, (read) =>
-      graphResult(root, applicationId, read.targets, read.describe),
+    const result = await answered(
+      "graph",
+      applicationId,
+      (read) => graphResult(root, applicationId, read.targets, read.describe),
+      (_read, answer) => [targetOf(answer)].flatMap((id) => id ?? []),
+      // The applications are of the workspace: they are listed as they are now, and the first of them may be another.
+      (read, { answer }) => {
+        const applications = applicationsOf(read.targets);
+        return applicationId === undefined && applications[0]?.id !== targetOf(answer)
+          ? undefined
+          : ({ ...answer, structuredContent: { ...answer.structuredContent, applications } } as GraphResult);
+      },
     );
     const first = applicationId === undefined && !("pending" in result) ? targetOf(result) : undefined;
     // The first target is asked for by its ID once the page has it.
     return first === undefined ? result : graph(first);
   };
   const listing = (applicationId: string) =>
-    answered("listing", applicationId, (read) => listingOf(root, read, applicationId));
+    answered(
+      "listing",
+      applicationId,
+      (read) => listingOf(root, read, applicationId),
+      (read) => withLaunches(read, applicationId),
+      (read, kept) => (sameLaunches(read, applicationId, kept) ? kept.answer : undefined),
+    );
   return {
     references: (selection) =>
-      answered("references", selectionKey(selection), (read) => analysisOf(root, read, selection)),
+      answered(
+        "references",
+        selectionKey(selection),
+        (read) => analysisOf(root, read, selection),
+        (read) =>
+          selection.container === undefined ? [selection.applicationId] : withLaunches(read, selection.applicationId),
+        (read, kept) =>
+          selection.container === undefined || sameLaunches(read, selection.applicationId, kept)
+            ? kept.answer
+            : undefined,
+      ),
     diff: ({ base, preview, project, selection, files, architecture, patch, wiring }) =>
       blueprintDiff(
         base,

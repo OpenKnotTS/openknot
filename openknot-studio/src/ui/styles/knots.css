@@ -46,15 +46,14 @@
 #nodes.moving .node {
   will-change: transform, opacity;
 }
-.node:hover:where(body:not(.review-has-plan) .node, .reviewed) .node-name,
+.node:hover .node-name,
 .node:focus-visible .node-name {
   color: var(--accent);
 }
 /* What the user looks at is over the knots around it: the knot that the pointer is on, and one that shows what it cuts otherwise. */
-.node:hover:where(body:not(.review-has-plan) .node, .reviewed),
-.node:not([inert]):focus-visible:has(.node-output),
-.node:not([inert]):is(:hover, :focus-visible):has(> .node-description),
-.node.style-metadata:has(.detail-fields):is(:hover, :focus-within),
+.node:hover,
+.node:not([inert]):focus-visible:has(.node-output, > .node-description),
+.node.style-metadata:has(.detail-fields):focus-within,
 .node.peek {
   z-index: var(--raised-z-index);
 }

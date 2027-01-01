@@ -120,6 +120,7 @@ export const en = {
       selection,
       digest,
       started,
+      done,
       problems,
       lines,
       rules,
@@ -133,6 +134,8 @@ export const en = {
       selection: { applicationId: string; container?: string | undefined };
       digest: string;
       started: boolean;
+      /** Whether the plan is done, so that it is not in the graph: the code is as it says. */
+      done: boolean;
       problems: readonly string[];
       lines: readonly string[];
       rules: readonly { relation: string; from: readonly string[]; to: readonly string[] }[];
@@ -142,6 +145,7 @@ export const en = {
         `graph: ${digest}`,
         ...(planId === undefined ? [] : [`planId: ${planId}`]),
         ...(layers ? [toldLayers(layers)] : []),
+        ...(done ? [en.plans.done] : []),
         ...(open.length
           ? [
               `\nPlans that are not done. To go on with one, call graph with its planId, and pass that from now on:\n${open.map(({ id, title, updated }) => `- ${id} (${title}, ${updated})`).join("\n")}`,
@@ -159,9 +163,9 @@ export const en = {
       ].join("\n"),
     /** A finding is told by the knot that it is of, and its reason. */
     finding: (knot: string, reason: string) => `${knot} · ${reason}`,
-    refused: "Nothing was changed. Correct the findings and submit the same decisions again.",
+    refused: "Nothing was changed. Correct the findings and submit all the decisions again.",
     graphChanged:
-      "The graph is not the one that these decisions are of: the code or the selection changed. Read it again with blueprint_read.",
+      "The graph is not the one that you read: the code or the selection changed, and a reference may be of another knot now. Read it again with blueprint_read, and name the knots by the references that it gives.",
     unknownTarget: (relation: string, to: string) =>
       `The link ${relation} → ${to} goes to no knot: no node of the graph has this reference, and the plan has no new knot with this name.`,
     unknownIdentity: (id: string) => `No knot is called ${id}.`,
@@ -176,6 +180,11 @@ export const en = {
       `The internal declaration is gone. To remove its stale knot, give {"status":"remove","identities":[${JSON.stringify(identity)}],"does":"What changes and why."}.`,
     renameOfNode:
       'Only a node of the graph is renamed. To rename a knot that the plan adds, remove it and give it again as a "new" knot by its new name.',
+    keepOfNode:
+      "Only the change of a node of the graph is taken back. To drop a knot that is of no node, remove it by its name.",
+    /** A new knot is told by its name, so another one of the name would take its place in silence. */
+    nameTaken: (kind: string) =>
+      `The plan adds a ${kind} of this name already, and tells its new knots apart by their names. Name one of them otherwise, or remove that one first.`,
     emptyDescription: "Give a precise, non-empty description of this change.",
     /** What Studio adds to the description of a knot that loses a link, since the plan removes what it went to. */
     lostLink: (relation: string, to: string, why: string) => `- ${relation} → ${to}:\n${why}`,
@@ -613,7 +622,7 @@ export const en = {
       `The page is open for the plan of this chat, ${planId}. Pass it as planId to every tool from now on: the page follows that plan alone.`,
     unknown: "No such plan in this workspace. Leave planId out to begin one.",
     noFolder: (directory: string) =>
-      `${directory} is not a folder. Pass directory as the absolute path of the folder that this chat works in.`,
+      `${directory} is not a folder. Pass the absolute path of the folder that this chat works in.`,
     whichFolder: "Pass directory too: the absolute path of the folder that this chat works in.",
     changedSince:
       "This plan was changed by another call meanwhile, so nothing of this one was kept. Make the call again.",
@@ -625,6 +634,9 @@ export const en = {
         : "The workspace has no OpenKnot application.",
     done: "This plan is done. What you decide next is a new plan: submit it.",
     notStarted: "This plan has not started: call blueprint_plan_start once the user says to go on.",
+    /** The folder that a plan was written in is no more: a worktree that was merged, for one. */
+    gone: (directory: string) =>
+      `The plan is written in ${directory}, which is not there any more. Call blueprint_plan_start with \`worktree\` as the folder that has its code now, or begin again with \`fresh\`.`,
     stale: (findings: readonly string[]) =>
       [
         "The plan no longer fits the code. Read the graph and submit what changes.",
@@ -736,12 +748,12 @@ export const en = {
     show: {
       title: "Show a flow on the graph",
       description:
-        "Shows a flow on the open graph, a step for each knot with what happens there, which the user goes through. Call it when the user asks to have a flow narrated. The steps of a flow from a knot are what each knot runs, in the order that it runs it and in depth, guards first, and then who listens to the events that it publishes; each step says what happens there and why the flow goes there. Knots are named by reference or by name. It changes nothing.",
+        "Shows a flow on the open graph, a step for each knot with what happens there, which the user goes through. Call it when the user asks to have a flow narrated. The steps of a flow from a knot are what each knot runs, in the order that it runs it and in depth, guards first, and then who listens to the events that it publishes; each step says what happens there and why the flow goes there. Knots are named by reference or by name. `graph` is the value that blueprint_read gave. It changes nothing.",
     },
     start: {
       title: "Start the implementation of the plan",
       description:
-        "Call it when the user says to go on, before any file changes: the contracts are locked, and the code is compared with the plan from here. `through` stops at a layer and leaves the later ones pending; call it again with a later layer to go on. `worktree` is the Git worktree that the change is written in, when it is not `directory`. " +
+        "Call it when the user says to go on, before any file changes: the contracts are locked, and the code is compared with the plan from here. `through` stops at a layer and leaves the later ones pending; call it again with a later layer to go on. `worktree` is the Git worktree that the change is written in, when it is not `directory`; give it again when the code is in another folder since. " +
         `Until a body is written it throws \`new Error("${placeholder}<name of its knot>")\`, which is how the graph tells the knots that are left.`,
     },
     compare: {

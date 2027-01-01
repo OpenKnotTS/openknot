@@ -15,6 +15,9 @@ import { dirname, resolve } from "node:path";
 
 const defaultModuleSuffixes = [""];
 type ResolutionConfig = {
+  /** The file of the configuration, and the files that it lists: they are of one program, whatever they import. */
+  path: string;
+  listed: ReadonlySet<string>;
   base: string;
   paths: [string, string[]][];
   baseUrl?: string;
@@ -50,6 +53,8 @@ function resolutionConfigs(files: readonly string[], configInputs: Set<string>, 
         const base =
           baseUrl ?? (typeof options.pathsBasePath === "string" ? options.pathsBasePath : dirname(config.path));
         current = {
+          path: config.path,
+          listed: config.files,
           base,
           paths: Object.entries((options.paths ?? {}) as Record<string, string[]>),
           ...(baseUrl ? { baseUrl } : {}),
@@ -119,6 +124,14 @@ export function targetIndex(
   /** Runtime consumers of these paths, or every possible root when their impact cannot be determined. */
   importers: (changed: string[], outsideIndex?: (file: string) => boolean) => Set<string>;
   generatedModule: ReturnType<typeof generatedModules>;
+  /**
+   * Where the specifiers of each file lead, as they are written: the path that one names, the paths that the configuration gives
+   * it, or the folder of the package that it names, whether or not a file is there. A file that is written there later is where
+   * the file leads then, so what a file can be changed by is told without knowing what is there.
+   */
+  leads: ReadonlyMap<string, ReadonlySet<string>>;
+  /** The configuration of each file that has one: its file, and the files that it lists. */
+  configured: ReadonlyMap<string, Pick<ResolutionConfig, "path" | "listed">>;
 } & RuntimeIndex {
   const configInputs = new Set<string>();
   const configs = resolutionConfigs(files, configInputs, inputs);
@@ -164,6 +177,25 @@ export function targetIndex(
         throw error;
       }
     }
+  }
+  const leads = new Map<string, Set<string>>();
+  for (const [file, { imports }] of entries) {
+    const dir = dirname(file);
+    const found = new Set<string>();
+    for (const { specifier } of imports) {
+      if (isPath(specifier)) {
+        found.add(resolve(dir, specifier));
+        continue;
+      }
+      for (const path of pathAliases(specifier, configs.get(file))) {
+        found.add(path);
+      }
+      const named = isBuiltin(specifier) ? undefined : packages.named(dir, specifier);
+      if (named) {
+        found.add(named.directory);
+      }
+    }
+    leads.set(file, found);
   }
   const dependencies = new Map<string, Set<string>>();
   const consumers = new Map<string, Set<string>>();
@@ -431,5 +463,7 @@ export function targetIndex(
     imports,
     runtime,
     generatedModule,
+    leads,
+    configured: configs,
   };
 }

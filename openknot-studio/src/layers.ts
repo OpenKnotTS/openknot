@@ -1,5 +1,6 @@
 import { openParts } from "./contracts.ts";
 import { inputPortKinds, inputKinds, outputPortKinds } from "./graph.ts";
+import type { GraphNode } from "./graph.ts";
 import type { PlanKnot } from "./plan-knot.ts";
 import type { PlanContext } from "./plan.ts";
 import { texts } from "./texts/index.ts";
@@ -24,8 +25,24 @@ export const layerStatusSchema = z.strictObject({
 export type LayerStatus = z.infer<typeof layerStatusSchema>;
 
 /**
+ * What is written where a node is: the plug that a composition is a part of, since it is how that has its ports, or else the node itself.
+ */
+function writtenWith({ graph }: PlanContext, node: GraphNode): GraphNode {
+  const at = node.location;
+  const plug = graph.definitions.find(
+    ({ kind, location }) =>
+      node.kind === "composition" &&
+      kind === "plug" &&
+      location?.file === at?.file &&
+      (location?.offset ?? Infinity) <= (at?.offset ?? -1) &&
+      (at?.endOffset ?? Infinity) <= (location?.endOffset ?? -1),
+  );
+  return plug ?? node;
+}
+
+/**
  * The layer that a knot of the plan is of, wherever it is asked for: that of its node, or of its kind when the plan adds it. A composition
- * that the plan adds is of the layer of what it groups, which `plan` may add too, and an internal declaration of the first layer that has
+ * that is written in a plug is of the Plugs, one that the plan adds of the layer of what it groups, which `plan` may add too, and an internal declaration of the first layer that has
  * a node that reads it. One that no node reads is of none, so no layer waits for it.
  */
 export function layerOf(
@@ -41,7 +58,7 @@ export function layerOf(
   const node = identity === undefined ? undefined : context.byIdentity.get(identity);
   const member = node ? undefined : links.find(({ rel }) => rel === "members")?.to;
   if (member === undefined) {
-    return planLayerOf(node ?? knot);
+    return planLayerOf(node ? writtenWith(context, node) : knot);
   }
   const others = plan.filter((other) => other !== knot);
   const grouped = others.find(({ identity, name }) => (identity ?? name) === member);

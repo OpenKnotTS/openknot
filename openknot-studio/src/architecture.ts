@@ -7,7 +7,7 @@ import {
   uncoveredLines,
 } from "./code-coverage.ts";
 import type { indexReferences, InternalDeclaration, Side } from "./code-coverage.ts";
-import { contractDifferences, signalDifferences, signalRelations } from "./contracts.ts";
+import { contractDifferences, partInBody, signalDifferences, signalRelations } from "./contracts.ts";
 import type { Contract, Signals } from "./contracts.ts";
 import { graphNodes, nodeName } from "./graph.ts";
 import type { Graph, GraphNode } from "./graph.ts";
@@ -15,6 +15,7 @@ import { knownAs, parseIdentity } from "./identity.ts";
 import { knotKinds, relationRule, relationRules, saidInBody } from "./relations.ts";
 import { isTestFile } from "./test-files.ts";
 import { texts } from "./texts/index.ts";
+import { isDeepStrictEqual } from "node:util";
 
 /** A change of a node: what is asked for, and what it is once it is resolved in the graph. */
 type KnotBase = {
@@ -269,9 +270,9 @@ function saidOtherwise(knot: ArchitectureKnot, group: readonly ObservedNode[], w
     const { before, after } = said;
     const agreed = { ...(knot.action === "modify" ? before?.contract : undefined), ...knot.contract };
     return [
-      ...contractDifferences(knot.kind, agreed, after.contract).map((difference) =>
-        texts.architecture.contractDiffers(difference.part, difference.agreed, difference.found),
-      ),
+      ...contractDifferences(knot.kind, agreed, after.contract)
+        .filter(({ part }) => !(wiring && partInBody(knot.kind, part)))
+        .map((difference) => texts.architecture.contractDiffers(difference.part, difference.agreed, difference.found)),
       ...(knot.signals ? signalDifferences(knot.signals, after.signals, relations) : []).map(
         ({ relation, name, missing }) =>
           missing ? texts.architecture.missingLink(relation, name) : texts.architecture.unplannedLink(relation, name),
@@ -293,7 +294,7 @@ const isKnownAs = ({ name, after }: ObservedNode, wanted: string) => knownAs(nam
  * the added nodes of its kind and name that are of one identity (those of several identities are ambiguous, and none is
  * covered), or every node that the declaration it targets had. A node holds only its own relations, so a use that the patch
  * adds or removes says nothing of whether the declaration changed: a modify knot is realised when a node that the declaration
- * had is modified, or is unchanged and has a changed line in its declaration, and is not when all of them were removed, or
+ * had is modified, or is unchanged and has a changed line in its declaration or says another contract or event, and is not when all of them were removed, or
  * every one is unchanged and untouched. A remove knot is realised when every node that the declaration had is removed, or is no
  * longer wired by what the target holds and its declaration is unchanged (covering no line of the kept declaration). A use that the patch adds is covered by neither: it is unexpected, unless the links of
  * knots account for it. Each link is a relation of the graph that the patch makes, from a node that realises the knot to a node
@@ -538,7 +539,12 @@ export function conformance(
       } else if (
         !wiring &&
         knot.action === "modify" &&
-        !group.some(({ status, key }) => status === "modified" || (status === "unchanged" && touched.has(key)))
+        !group.some(
+          ({ status, key, said }) =>
+            status === "modified" ||
+            // What it takes or carries may be another by a type that is declared elsewhere, as an event that joins a union.
+            (status === "unchanged" && (touched.has(key) || !isDeepStrictEqual(said?.before, said?.after))),
+        )
       ) {
         missing.push(texts.architecture.missingChange);
       } else if (knot.renamed !== undefined && !group.some((node) => isKnownAs(node, knot.renamed!))) {

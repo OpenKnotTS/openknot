@@ -1,5 +1,5 @@
-import { changed, stampOf } from "./analysis-inputs.ts";
-import type { Inputs, Stamp } from "./analysis-inputs.ts";
+import { changed, changes, stampOf } from "./analysis-inputs.ts";
+import type { Stamp } from "./analysis-inputs.ts";
 import { keptReadsMs } from "./limits.ts";
 import { isMissing } from "./missing.ts";
 import { reasonOf } from "./reason.ts";
@@ -16,13 +16,23 @@ import { constants, gunzip, gzip } from "node:zlib";
 /**
  * What was read of a workspace, kept in the cache of the user: a read takes as long as the workspace is large, and the server of each
  * chat, and each start of one, would do it again. An answer is kept with the paths that it was read from, each as it was then, so
- * whether it still holds is known without the compiler. Nothing here is the only copy of anything.
+ * whether it still holds is known without the compiler, and with the targets that it is of, so that a change elsewhere in the
+ * workspace leaves it as it is. Nothing here is the only copy of anything.
  */
-type File<T> = { format: number; maker: string; inputs: Stamp[]; answer: T };
+type File<T> = { format: number; maker: string; inputs: Stamp[]; from: string[]; answer: T };
 /** The form of what is kept, which goes up when an answer changes its form: one of another form cannot be drawn. */
-const format = 2;
+const format = 3;
 /** An answer as it was kept, and whether it holds: the workspace is still what it was read from, and this Studio is what read it. */
-export type Kept<T> = { answer: T; current(): boolean };
+export type Kept<T> = {
+  answer: T;
+  /** The IDs of the targets that the answer was read from: none when it is of the workspace as a whole. */
+  from: string[];
+  /** The paths that it was read from, each as it was then. */
+  inputs: Stamp[];
+  current(): boolean;
+  /** The paths that are not what they were when it was read, each as it was then, or nothing when another Studio read it. */
+  changed(): Readonly<Stamp>[] | undefined;
+};
 
 /** The directory of what can be made again, in the home of the user: `$XDG_CACHE_HOME`, or where the platform keeps it. */
 function cacheDirectory(): string {
@@ -64,9 +74,17 @@ export async function keptRead<T>(root: string, name: string): Promise<Kept<T> |
   try {
     // The file is what `keep` wrote for the name: of the same format, it has this type.
     const kept = JSON.parse((await expand(await readFile(path))).toString()) as File<T>;
-    return kept.format === format
-      ? { answer: kept.answer, current: () => kept.maker === studioNow() && !changed(kept.inputs) }
-      : undefined;
+    if (kept.format !== format) {
+      return undefined;
+    }
+    const made = () => kept.maker === studioNow();
+    return {
+      answer: kept.answer,
+      from: kept.from,
+      inputs: kept.inputs,
+      current: () => made() && !changed(kept.inputs),
+      changed: () => (made() ? [...changes(kept.inputs)] : undefined),
+    };
   } catch (error) {
     if (!isMissing(error)) {
       console.error(`${path}: ${reasonOf(error)}`);
@@ -75,11 +93,20 @@ export async function keptRead<T>(root: string, name: string): Promise<Kept<T> |
   }
 }
 
-/** Keep an answer in place of the one that its name had. A cache that cannot be written leaves the answer as good as it is. */
-export async function keep(root: string, name: string, inputs: Inputs, answer: unknown): Promise<void> {
+/**
+ * Keep an answer in place of the one that its name had, with the targets that it was read from. A cache that cannot be written
+ * leaves the answer as good as it is.
+ */
+export async function keep(
+  root: string,
+  name: string,
+  inputs: { stamps(): Stamp[] },
+  answer: unknown,
+  from: string[] = [],
+): Promise<void> {
   const path = pathOf(root, name);
   try {
-    const file: File<unknown> = { format, maker, inputs: inputs.stamps(), answer };
+    const file: File<unknown> = { format, maker, inputs: inputs.stamps(), from, answer };
     await replaceFile(path, await compress(Buffer.from(JSON.stringify(file)), { level: constants.Z_BEST_SPEED }));
     await prune();
   } catch (error) {

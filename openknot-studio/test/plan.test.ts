@@ -1607,6 +1607,51 @@ test("the decisions of one answer are applied in order, each on what the ones be
   assert.deepEqual(plan.knots[0]!.links, []);
 });
 
+test("a new knot does not take the place of another of its name in silence: a second one, or one of another kind", () => {
+  const taken = (kind: string) => ({ findings: [texts.plan.finding("closeRole", texts.plan.nameTaken(kind))] });
+  const both = [created("operation", "closeRole"), created("command", "closeRole")];
+  assert.deepEqual(check(both), taken("operation"));
+  assert.deepEqual(check([both[0]!, both[0]!]), taken("operation"));
+  const head = [knot("operation", "closeRole")];
+  assert.deepEqual(check([both[1]!], { head }), taken("operation"));
+  // It is decided anew by its own kind, and another kind has the name once it is dropped.
+  const kindsOf = (decisions: object[]) => planOf(check(decisions, { head })).knots.map(({ kind }) => kind);
+  assert.deepEqual(kindsOf([both[0]!]), ["operation"]);
+  assert.deepEqual(kindsOf([removed("closeRole", unneeded), both[1]!]), ["command"]);
+});
+
+test("a knot that the plan adds is no change to take back, and the chat is told how it is dropped", () => {
+  const keep = { status: "keep", identities: ["closeRole"] };
+  assert.deepEqual(check([keep], { head: [knot("operation", "closeRole")] }), {
+    findings: [texts.plan.finding("closeRole", texts.plan.keepOfNode)],
+  });
+});
+
+test("around a knot are those that the plan links it to, and a name that nothing has is told", () => {
+  const context = planContext(graph);
+  const plan = [
+    knot("command", "closeRole", { links: [{ rel: "requirements", to: "closeRoleOperation" }] }),
+    knot("operation", "closeRoleOperation", { links: [] }),
+    knot("operation", "openRoleOperation", { links: [] }),
+    knot("expose", nodeName(exposure), {
+      status: "modify",
+      identity: identity(exposure),
+      links: [{ rel: "handler", to: "closeRole" }],
+    }),
+  ];
+  const around = (...texts: string[]) => graphLines(context, plan, texts).map((line) => nodeOf(line).name);
+  assert.deepEqual(around("closeRole"), ["closeRole", "roleExposure", "closeRoleOperation"]);
+  assert.deepEqual(around("openRoleOperation"), ["openRoleOperation"]);
+  assert.deepEqual(around(ref(exposure)), [
+    "roleExposure",
+    "authenticated",
+    "legacy",
+    "renameRoleCommand",
+    "closeRole",
+  ]);
+  assert.deepEqual(graphLines(context, plan, ["ghost"]), [texts.plan.unknownIdentity("ghost")]);
+});
+
 test("a knot that the plan adds and drops again is unlinked from the knots that keep another link by the same relation", () => {
   const { exposures, shared, general, at, reply, named } = guarded();
   const [exposure] = exposures;

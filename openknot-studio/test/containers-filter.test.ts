@@ -327,6 +327,22 @@ describe("Containers filter", { skip }, () => {
     await studio.locator(".node:not(.inactive)").filter({ hasText: "access" }).waitFor();
   });
 
+  test("a list of containers that fails while the page opens for a container is told, and Refresh opens the container", async (t) => {
+    const { studio, state } = await openPage(started, t, {
+      definitions: [definition(1, "guard", "access")],
+      containers: guarded("one"),
+      containersGate: () => Promise.reject(new Error("The containers are broken.")),
+      plan: planIn("one"),
+    });
+    await studio.locator("#notice.error").filter({ hasText: "The containers are broken." }).waitFor();
+    assert.equal(state.graphCalls.length, 1);
+    state.containersGate = undefined;
+    await studio.locator("#refresh").click();
+    await studio.locator('#stage[aria-busy="false"]').waitFor();
+    assert.equal(await studio.locator("#containers").inputValue(), "one");
+    assert.equal(state.containerCalls.length, 1);
+  });
+
   test("a page that opens for a plan whose target is gone from the workspace shows what there is", async (t) => {
     const { studio } = await openPage(started, t, {
       definitions: [definition(1, "guard", "access")],
@@ -506,6 +522,7 @@ describe("Containers filter", { skip }, () => {
       }
       await page.evaluate(() => teardownStudio());
       await state.cancellation(tool);
+      await studio.locator('#stage[aria-busy="false"]').waitFor();
     });
   }
 });

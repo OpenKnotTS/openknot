@@ -202,15 +202,21 @@ export class PlanStore {
 
   /**
    * Write a plan in place of what was read of it (`from`, nothing for one that had no record). It is refused when the plan was written
-   * since, by this server or another: what is written now was made without knowing of that, and would drop it.
+   * since, by this server or another: what is written now was made without knowing of that, and would drop it. `beside` puts in place what
+   * the plan is kept with, once it is sure that the plan is written.
    */
-  write(from: PlanRecord | undefined, record: Omit<PlanRecord, "revision" | "updated">): Promise<PlanRecord> {
+  write(
+    from: PlanRecord | undefined,
+    record: Omit<PlanRecord, "revision" | "updated">,
+    beside?: () => Promise<void>,
+  ): Promise<PlanRecord> {
     const file = this.#file(record.id);
     return inTurn(file, async () => {
       const before = await this.read(record.id);
       if (before?.revision !== from?.revision) {
         throw new Error(texts.plans.changedSince);
       }
+      await beside?.();
       const written = { ...record, revision: (before?.revision ?? 0) + 1, updated: new Date().toISOString() };
       await replaceJson(file, written);
       return written;

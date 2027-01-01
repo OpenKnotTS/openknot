@@ -367,32 +367,44 @@ function graphLine(context: PlanContext, identity: string | undefined, knot?: Pl
 }
 
 /**
- * The graph with the plan in it, a line for each node. `around` keeps the nodes that it names, by reference or by name, and those
- * that they are linked to; without it every node is told.
+ * The graph with the plan in it, a line for each node, and for each knot that is of none. `around` keeps those that it names, by
+ * reference or by name, and those that they are linked to, in the code or by the plan, and says which of the names is of nothing;
+ * without it every line is told.
  */
 export function graphLines(context: PlanContext, plan: readonly PlanKnot[], around: readonly string[] = []): string[] {
   const { byIdentity, references, codeLinks, namesOf } = context;
   const planned = new Map(
     plan.flatMap((knot) => (knot.identity === undefined ? [] : [[knot.identity, knot] as const])),
   );
-  const wanted = new Set(around.map((text) => references.get(text) ?? text));
-  const named = (identity: string) => wanted.has(identity) || namesOf(identity).some((name) => wanted.has(name));
-  const shown = new Set([...byIdentity.keys()].filter((identity) => !wanted.size || named(identity)));
-  if (wanted.size) {
-    const centre = new Set(shown);
-    for (const [from, links] of codeLinks) {
-      for (const { to } of links) {
-        if (centre.has(from) || centre.has(to)) {
-          shown.add(from).add(to);
-        }
+  /** Each node and each knot that is of none, by what a link calls it: its identity, or its name when it has none. */
+  const all = [
+    ...[...byIdentity.keys()].map((id) => ({ id, identity: id, knot: planned.get(id) })),
+    ...plan
+      .filter(({ identity }) => identity === undefined || !byIdentity.has(identity))
+      .map((knot) => ({ id: knot.identity ?? knot.name, identity: knot.identity, knot })),
+  ];
+  const linesOf = (some: typeof all) => some.map(({ identity, knot }) => graphLine(context, identity, knot));
+  if (!around.length) {
+    return linesOf(all);
+  }
+  const isCalled = ({ id, knot }: (typeof all)[number], text: string) =>
+    id === (references.get(text) ?? text) || knot?.name === text || (byIdentity.has(id) && namesOf(id).includes(text));
+  const centre = new Set(all.filter((one) => around.some((text) => isCalled(one, text))).map(({ id }) => id));
+  const near = new Set<string>();
+  for (const { id: from, knot } of all) {
+    for (const { to } of [...(codeLinks.get(from) ?? []), ...(knot?.links ?? [])]) {
+      if (centre.has(from)) {
+        near.add(to);
+      }
+      if (centre.has(to)) {
+        near.add(from);
       }
     }
   }
   return [
-    ...[...shown].map((identity) => graphLine(context, identity, planned.get(identity))),
-    ...plan
-      .filter(({ identity }) => identity === undefined || !byIdentity.has(identity))
-      .map((knot) => graphLine(context, knot.identity, knot)),
+    ...around.filter((text) => !all.some((one) => isCalled(one, text))).map(texts.plan.unknownIdentity),
+    ...linesOf(all.filter(({ id }) => centre.has(id))),
+    ...linesOf(all.filter(({ id }) => near.has(id) && !centre.has(id))),
   ];
 }
 
@@ -564,8 +576,10 @@ function interpret(
     if (decision.status === "keep") {
       for (const text of decision.identities) {
         const knot = found(text);
-        if (knot?.identity === undefined) {
+        if (!knot) {
           unknown(text);
+        } else if (knot.identity === undefined) {
+          findings.push(texts.plan.finding(knot.name, texts.plan.keepOfNode));
         } else {
           keep(knot);
         }
@@ -577,6 +591,13 @@ function interpret(
       const links = linksOf(decision.links);
       for (const name of new Set(decision.names)) {
         const { kind, contract } = decision;
+        const subject = subjectOf({ name });
+        const had = standing(subject);
+        // Given again it is what it was, decided anew: another kind of the name, or a second one in one answer, is another knot.
+        if (had?.status === "new" && (had.kind !== kind || decided.has(subject))) {
+          findings.push(texts.plan.finding(name, texts.plan.nameTaken(had.kind)));
+          continue;
+        }
         decide({ status: "new", kind, name, description: does, links, ...(contract ? { contract } : {}) }, does);
         checkParts(name, kind, contract);
       }
